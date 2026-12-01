@@ -154,6 +154,22 @@ function readFindings(lines, target, errors) {
     return findings;
 }
 
+/** Recover finding identities even when other parts of a report are invalid. */
+export function inspectReviewFindings(markdown, {target = "plan"} = {}) {
+    const errors = [];
+    const lines = structuralLines(markdown, errors);
+    const [intro] = splitBlocks(lines, /^### (.+)$/);
+    const findings = readFindings(intro.lines, target, errors);
+    for (const line of lines) {
+        const match = line.match(FINDING);
+        if (match && !findings.some(finding => finding.id === match[1])) {
+            findings.push({id: match[1], severity: match[2]});
+            errors.push("Finding heading outside the findings section.");
+        }
+    }
+    return {findings, complete: errors.length === 0};
+}
+
 function readResolutions(lines, previousIds, errors) {
     const resolutions = new Map();
     for (const line of lines) {

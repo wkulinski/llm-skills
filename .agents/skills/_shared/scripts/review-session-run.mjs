@@ -8,7 +8,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {spawn} from "./file-process-async.mjs";
 import {execFileSync} from "./file-process.mjs";
-import {bindSession, recordFailure, recordInterruption} from "./review-session-job.mjs";
+import {bindSession, recordFailure, recordInterruption, responseFile} from "./review-session-job.mjs";
 import {isMainModule} from "./is-main-module.mjs";
 
 const ENV_LOADER = fileURLToPath(new URL("./env-load.sh", import.meta.url));
@@ -173,8 +173,9 @@ export async function runAttempt(jobPath) {
     if (process.platform === "win32") { throw new Error("Direct review requires a POSIX process-group runtime (use WSL on Windows)."); }
     const job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
     const attempt = job.attempts.find(entry => entry.outcome === null);
-    if (attempt?.session && !job.result) { return recoverInterrupted(jobPath, attempt); }
-    if (!attempt || job.result || attempt.session) { throw new Error("Expected an unbound, pending review attempt."); }
+    const responseRepair = attempt?.response_repair?.status === "pending";
+    if (attempt?.session && !job.result && !responseRepair) { return recoverInterrupted(jobPath, attempt); }
+    if (!attempt || job.result || (attempt.session && !responseRepair)) { throw new Error("Expected a pending review or response correction."); }
     const fail = reason => recordFailure({jobPath, reason});
     const runId = crypto.randomUUID();
     const directory = path.dirname(jobPath);
@@ -182,15 +183,17 @@ export async function runAttempt(jobPath) {
     let invocation;
     let tool;
     try {
-        invocation = harnessInvocation(attempt, {cwd: job.repo, outputFile,
-            prompt: fs.readFileSync(path.join(directory, "prompt.md"), "utf8")});
+        const promptFile = responseRepair ? attempt.response_repair.prompt_path : path.join(directory, "prompt.md");
+        const template = fs.readFileSync(promptFile, "utf8");
+        const prompt = job.response_mode === "file" ? template.replaceAll("{{RESPONSE_PATH}}", responseFile(job, attempt)) : template;
+        invocation = harnessInvocation(attempt, {cwd: job.repo, outputFile, prompt});
         tool = resolveTool(attempt.provider, job.repo);
     } catch (error) {
         return {...fail("LAUNCH_FAILED"), warning: error.message};
     }
     const identity = {id: runId, provider: attempt.provider, model: attempt.model,
         thinking: attempt.thinking, cwd: job.repo, pending_permissions: []};
-    const bound = bindSession({jobPath, inspect: identity});
+    const bound = bindSession({jobPath, inspect: identity, responseRepair});
     if (!bound.ok) { return bound; }
     const stdoutFile = path.join(directory, `stdout-${runId}.jsonl`);
     const stderrFile = path.join(directory, `stderr-${runId}.txt`);
@@ -207,10 +210,15 @@ export async function runAttempt(jobPath) {
     try {
         if (fs.statSync(stdoutFile).size > 16 * 1024 * 1024) { throw new Error("Harness output exceeds 16 MiB."); }
         const message = finalMessage(attempt.provider, fs.readFileSync(stdoutFile, "utf8"), outputFile);
-        const envelopePath = path.join(directory, `envelope-${runId}.txt`);
         const inspectPath = path.join(directory, `inspect-${runId}.json`);
-        fs.writeFileSync(envelopePath, message, {mode: 0o600});
         fs.writeFileSync(inspectPath, JSON.stringify(identity), {mode: 0o600});
+        if (job.response_mode === "file") {
+            return {ok: true, attempt: attempt.name, response_path: responseFile(job, attempt), inspect_path: inspectPath,
+                next: {action: "accept", attempt: attempt.name}};
+        }
+        // Previously prepared jobs retain their immutable final-message contract.
+        const envelopePath = path.join(directory, `envelope-${runId}.txt`);
+        fs.writeFileSync(envelopePath, message, {mode: 0o600});
         return {ok: true, attempt: attempt.name, envelope_path: envelopePath, inspect_path: inspectPath,
             next: {action: "accept", attempt: attempt.name}};
     } catch (error) {
@@ -220,7 +228,7 @@ export async function runAttempt(jobPath) {
 
 if (isMainModule(import.meta.url)) {
     if (process.argv.length === 3 && ["--help", "-h"].includes(process.argv[2])) {
-        console.log("Usage: review-session-run.mjs --job <job.json>\nExecutes one direct harness attempt; returns accept paths or the next launch/self decision.\nRe-running after an interrupted runner stops the leftover process and returns self.");
+        console.log("Usage: review-session-run.mjs --job <job.json>\nExecutes one prepared review or response correction; returns response/inspect paths or the next launch/self decision.\nRe-running after an interrupted runner stops the leftover process and returns self.");
     } else if (process.argv.length === 4 && process.argv[2] === "--job") {
         try { console.log(JSON.stringify(await runAttempt(path.resolve(process.argv[3])), null, 2)); }
         catch (error) { console.error(JSON.stringify({error: error.message})); process.exitCode = 1; }

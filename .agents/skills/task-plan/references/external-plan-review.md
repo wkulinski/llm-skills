@@ -105,12 +105,12 @@ Gdy runner został przerwany (limit czasu narzędzia, Ctrl+C, zamknięty termina
 uruchom to samo polecenie ponownie: runner zatrzyma pozostawiony proces i zwróci
 `self` (`INTERRUPTED`) bez wyłączania profilu w kolejnych rundach cyklu.
 
-Dla `next.action: accept` użyj dokładnych ścieżek `envelope_path` i
+Dla `next.action: accept` użyj dokładnych ścieżek `response_path` i
 `inspect_path` zwróconych przez runner:
 
 ```bash
 node <skill_dir>/scripts/review-cycle.mjs accept-session \
-  --job <job_path> --envelope <envelope_path> --inspect <inspect_path> \
+  --job <job_path> --response <response_path> --inspect <inspect_path> \
   --request <CACHE_PATH>/task-plan/review-request-<plan-id>-r<revision>.json \
   > <job_dir>/accept-<attempt>.json
 ```
@@ -124,8 +124,27 @@ Podczas review nie zmieniaj planu ani powiązanych wejść. Zmiana daje `STALE` 
 review bieżącego agenta dla aktualnego stanu.
 
 `accept-session` sprawdza także payload przez walidację `decide`, zanim helper
-zapisze wynik jako `ACCEPTED`. `REPORT_PAYLOAD_INVALID` przechodzi do kolejnego
-profilu albo `self`; nie zapisuj takiego wyniku przez `record-review`.
+zapisze wynik jako `ACCEPTED`. Błąd formatu czytelnego oryginału z pierwotnymi
+ocenami zwraca `next.action: repair`: uruchom ponownie ten sam runner. Wykona on jedno dodatkowe
+wywołanie tego samego profilu, wyłącznie w celu poprawienia odpowiedzi. Nie jest
+to nowa runda review ani próba naprawy findingu; liczniki pozostają bez zmian.
+Po nieudanej korekcie następuje kolejny profil albo `self`. Nie zapisuj
+nieprzyjętego wyniku przez `record-review`.
+Reviewer przygotowuje i sprawdza kompletną odpowiedź przez
+`<skill_dir>/scripts/review-response.mjs` zgodnie z zadaniem reviewera;
+walidacja Markdowna sama nie wystarcza. Helper nie przyjmuje joba ani nie
+uruchamia następnego profilu, więc błędy draftu są poprawiane przed oddaniem.
+Jeżeli mimo tej kontroli raport zostanie odrzucony, odczytaj jego treść i zachowaj
+zgłoszone uwagi do rozliczenia. `rejected_reports` wskazuje niezmienne kopie,
+ich SHA-256, powód odrzucenia i dostępne ID uwag; lista przechodzi do kolejnego
+profilu i przyjętego wyniku tej rundy. Błąd formatu nie unieważnia ich dowodów;
+sam odrzucony raport nadal nie jest podstawą `record-review`.
+Pusty, nieczytelny lub pozbawiony pierwotnego werdyktu i list uwag/rozstrzygnięć
+raport nie otrzymuje korekty: kolejny profil wykonuje pełne zlecone review, a po
+wyczerpaniu profili robi to owner. Korekta nie może dostarczyć pierwszej oceny.
+Korekta dostaje oryginał, diagnostykę i instrukcje formatu, a dla delta również
+bound request. Nie otrzymuje planu do ponownej analizy. Helper blokuje zmianę
+podanego werdyktu, usunięcie uwag i zmianę ich istniejących pól w korekcie.
 Poprawny `PLAN DISCUSS`/`PLAN BLOCKED` i findings wymagające naprawy kończą próby;
 nie są błędem protokołu. Błąd powiązania żądania pozostaje twardym błędem —
 nie rekonstruuj liczników ani hashy.
@@ -143,7 +162,54 @@ node <skill_dir>/scripts/store.mjs record-review --file ./docs/plans/<plan-id>.m
   --input <CACHE_PATH>/task-plan/review-decision-<uuid>.json --root "$PWD"
 ```
 
-Przed działaniem odczytaj pełne `report_markdown` i `payload` z `result.json`.
+Przed działaniem odczytaj pełne `report_markdown` i `payload` z `result.json`,
+a także oryginały wskazane w `rejected_reports`, jeżeli występują. Rozliczenie
+każdej odrzuconej uwagi zapisz w istniejącym pliku ownera `--reconciliation`
+(niezależnie od full/delta i od obecności wcześniejszych findings). Powiąż go
+z `binding_sha256` wyniku i SHA-256 `JSON.stringify(result.payload)`:
+
+```json
+{
+  "binding_sha256": "<z result.json>",
+  "payload_sha256": "<hash payloadu>",
+  "rejected_report_resolutions": [
+    {"report_sha256": "<z rejected_reports>", "finding_id": "F1", "status": "included", "current_id": "F2", "evidence": "Ten sam problem występuje jako F2 w przyjętym raporcie."},
+    {"report_sha256": "<z rejected_reports>", "finding_id": "F3", "status": "rejected", "evidence": "Konkretny wymóg i dowód wyjaśniają, dlaczego uwaga jest nietrafna."},
+    {"report_sha256": "<z rejected_reports>", "finding_id": "F4", "status": "current", "evidence": "WP2 nadal pomija odtworzenie po awarii; przyjęty raport nie uwzględnia tej uwagi."}
+  ]
+}
+```
+
+`current_id` wskazuje lokalne ID z przyjętego payloadu przed mapowaniem historii.
+Gdy zasadna uwaga nie występuje w przyjętym raporcie, użyj `status: current`
+z dowodem aktualności. `ingest` zachowuje oceny obu raportów i zwraca prawidłową
+decyzję `blocked` z powodem `rejected-report-findings-current` oraz rozliczeniami
+ownera. Zapisz ją przez `record-review`, przedstaw aktualną uwagę użytkownikowi
+i wznowienie cyklu uzależnij od jego odpowiedzi według reguły po `blocked`
+w `SKILL.md`. W rozliczeniu `current` zachowaj opis, klasyfikację i dowód problemu
+oraz jego referencję `(report_sha256, finding_id)`. Do następnego żądania przenieś
+tę uwagę jako `owner_finding` z własnym stabilnym ID `F<number>` i klasyfikacją
+zgodną z kontraktem `previous_findings`. Wybierz niewykorzystane ID z historii
+cyklu i zachowuj je dla tego samego problemu. Powiązanie z odrzuconym raportem
+i decyzję użytkownika zapisz w rozliczeniu ownera, a `owner_finding` dołącz
+do `previous_findings` kolejnej rundy. Przyjęty raport może mieć puste findings.
+W następnej rundzie delta dołącz rozliczenie ownera do powiązanych wejść obok
+raportu ostatniej rundy, aby reviewer otrzymał opis i źródło `owner_finding`.
+Gdy problem nie miał czytelnego ID, owner przypisuje mu ID po analizie oryginału
+i odpowiedzi użytkownika. Nie rekonstruuj uwagi z samego werdyktu.
+Nie dopisuj uwagi do payloadu przyjętego reviewera. ID w `rejected_reports`
+obejmują JSON i czytelne nagłówki Markdown. Gdy `requires_report_resolution`
+jest `true`, rozlicz także `finding_id: null` dla nieodczytanej części raportu,
+nawet jeśli inne ID są dostępne. Raport bez ID również wymaga wpisu z `null`.
+Identyczne kopie (ten sam hash i ID) rozlicz raz.
+`ingest` wymaga kompletnego rozliczenia; deklarowane uzasadnienia owner nadal
+odpowiada za sprawdzenie w dowodach. Te pola uzupełniają istniejące rozliczenie
+historii z sekcji 6, nie zmieniają ocen przyjętego reviewera. Przy `self` przekaż
+do `decide` oba pola `rejected_reports` z wyniku zakończonego joba i pełne
+`rejected_report_resolutions` ownera. Zapisz je także na najwyższym poziomie
+`review-self-<uuid>.json` obok payloadu. Wspólna walidacja wymaga kompletnego
+rozliczenia, a `current` zwraca `blocked` również dla self-review.
+Do `ingest` dodaj `--reconciliation <plik.json>`, gdy jest wymagane rozliczenie.
 Decyzja zawiera ID, ale nie opis naprawy: dla każdego actionable ID połącz
 finding z jego lokalizacją, dowodem i zaleceniem w raporcie. Nie odtwarzaj
 opisu z samego werdyktu. Zalecenia w podsumowaniu review nie zmieniają procedury:

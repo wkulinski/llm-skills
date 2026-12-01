@@ -86,7 +86,10 @@ validated Markdown as the report. The helper checks format and explicit
 consistency. Reviewers still own the evidence and the judgment behind it.
 
 For an external plan review, copy the validated Markdown into `report_markdown`
-in the existing envelope. The plan review acceptance step validates it again
+through the response-building helper into the assigned response file. The owner
+reads that file directly; the final chat message is only a completion notice. Validate
+the entire final JSON response as instructed there; Markdown validation alone
+does not check the payload or envelope. The plan review acceptance step validates it again
 against the target and checks agreement with the existing structured payload.
 Use the Markdown draft for a self-review too. The owner still uses the existing
 plan decision protocol for the workflow decision.

@@ -525,6 +525,12 @@ nie ma severity i rozstrzyga się wyłącznie jako `accepted` z `decision_ref:
 Q<number>`. Pusta lista jest dozwolona tylko po `finish-ready`. Po `blocked`
 otwarcie cyklu wymaga odpowiedzi użytkownika. Suma liczników nie może przekroczyć czterech; zakres review nie resetuje budżetu.
 
+Jeśli blokada pochodzi z aktualnej uwagi odrzuconego raportu, dołącz także
+`owner_finding` z rozliczenia ownera według sekcji 4
+`<skill_dir>/references/external-plan-review.md`. Jego stabilne ID, klasyfikacja,
+opis i dowód stanowią historię następnego review, także gdy przyjęty raport
+recenzenta nie zawierał żadnej uwagi.
+
 Tabela werdyktów:
 
 | Werdykt review | Działanie ownera |
@@ -771,12 +777,16 @@ node <skill_dir>/scripts/store.mjs load --source-identity 'owner/repository#123'
 node <skill_dir>/scripts/edit.mjs apply-operations --file ./docs/plans/<plan-id>.md --input ./plan-operations.json --root "$PWD"
 node <skill_dir>/scripts/review-cycle.mjs decide --input ./review-input.json
 node <skill_dir>/scripts/review-cycle.mjs delta-input --file ./docs/plans/<plan-id>.md --input ./delta-review.json --root "$PWD"
-node <skill_dir>/scripts/review-cycle.mjs accept-session --job <job_dir>/job.json --envelope <job_dir>/envelope.txt --inspect <job_dir>/inspect.json --request ./review-request.json
+# Użyj response_path i inspect_path zwróconych przez review-session-run.mjs.
+node <skill_dir>/scripts/review-cycle.mjs accept-session --job <job_dir>/job.json --response <response_path> --inspect <inspect_path> --request ./review-request.json
 node <skill_dir>/scripts/review-cycle.mjs ingest --result <job_dir>/result.json --request ./review-request.json
 node <skill_dir>/scripts/store.mjs record-review --file ./docs/plans/<plan-id>.md --input ./decision.json --root "$PWD"
 node <skill_dir>/scripts/store.mjs complete-wp --file ./docs/plans/<plan-id>.md --wp WP1 --evidence "focused test passed" --root "$PWD"
 node <skill_dir>/scripts/validate.mjs validate --file ./docs/plans/<plan-id>.md --root "$PWD"
 ```
+
+Wyłącznie dla wcześniejszych zleceń bez `response_mode: file` odbiór używa
+`--envelope <envelope_path>` zamiast `--response <response_path>`.
 
 Kontrakt danych wejściowych `store.mjs`, tokenu aktualizacji, paczki operacji
 `edit.mjs` oraz danych `review-cycle.mjs` zawiera

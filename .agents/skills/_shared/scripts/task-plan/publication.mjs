@@ -14,7 +14,7 @@ import {buildPlanId, loadPersistedSource} from "./source.mjs";
 import {parseExecutionContract, parsePlanDocument} from "./validate.mjs";
 
 export const PUBLICATION_SCHEMA_VERSION = 1;
-export const PUBLICATION_RULES_VERSION = 1;
+export const PUBLICATION_RULES_VERSION = 3;
 const statuses = ["current", "historical", "requires-reassessment"];
 const hash = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -329,6 +329,34 @@ export function renderPublication({markdown, record, sourceContents = {}, projec
         if (localTrace(normalized) && tooling(normalized)) { return {replacement: ""}; }
         fail("UNRESOLVED_REFERENCE", `Provide an assessed replacement or known versioned upstream for ${reference}.`);
     }
+    // Code delimiters bound the whole filename, so punctuation inside code is
+    // part of it. In prose, trailing sentence punctuation is outside the path.
+    // Use this same boundary rule during transformation and the final scan.
+    function mapLocalTraces(content, transform) {
+        const referencePattern = /(?<![A-Za-z0-9_])((?:\.\/)?(?:var|\.agents|\.claude|\.opencode|docs\/drafts|docs\/plans\/v2-[A-Za-z0-9_-]+)\/[^\s`"'<>]*)/g;
+        const proseReferencePattern = /(?<![A-Za-z0-9_])((?:\.\/)?(?:var|\.agents|\.claude|\.opencode|docs\/drafts|docs\/plans\/v2-[A-Za-z0-9_-]+)\/[^\s`"'<>|]*)/g;
+        const replace = (text, code) => text.replace(code ? referencePattern : proseReferencePattern, (whole) => {
+            const reference = code ? whole : whole.replace(/[.,;:!?)}\]]+$/, "");
+            if (/^(?:\.\/)?var\/$/.test(reference)) { return whole; }
+            return transform(reference) + whole.slice(reference.length);
+        });
+        const parts = [];
+        const protect = text => { parts.push(text); return `\u0000TRACE${parts.length - 1}\u0000`; };
+        const prose = content.replace(/(`+)([^`]*?)\1/g, (whole, delimiter, text) => {
+            const references = text.match(referencePattern);
+            const singleReference = references?.length === 1 && references[0] === text && !/^(?:\.\/)?var\/$/.test(text);
+            return protect(singleReference ? transform(text, delimiter) : `${delimiter}${replace(text, true)}${delimiter}`);
+        });
+        const replaceProse = text => {
+            const formatted = text.replace(/(?<![\w/\\])(\*{1,3}|_{1,3})(?=\S)([\s\S]*?\S)\1(?!\w)/g, (whole, delimiter, inner) => {
+                const replacement = replaceProse(inner);
+                return protect(restore(replacement).trim() ? `${delimiter}${replacement}${delimiter}` : "");
+            });
+            return replace(formatted, false);
+        };
+        const restore = text => text.replace(/\u0000TRACE([0-9]+)\u0000/g, (_, index) => restore(parts[Number(index)]));
+        return restore(replaceProse(prose));
+    }
     function transformLinks(content, origin) {
         const definitions = new Map();
         outsideFences(content, (chunk) => {
@@ -369,10 +397,10 @@ export function renderPublication({markdown, record, sourceContents = {}, projec
                 return protect(`${attribute}="${resolution.target}"`);
             });
             // Bare local traces (including inline code) must not survive outside fenced examples.
-            chunk = chunk.replace(/`?((?:\.\/)?(?:var|\.agents|\.claude|\.opencode|docs\/drafts|docs\/plans\/v2-[A-Za-z0-9_-]+)\/[A-Za-z0-9_./-]+)`?/g, (whole, reference) => {
+            chunk = mapLocalTraces(chunk, (reference, delimiter = "") => {
                 // Do not match the suffix of a freshly rebased project URL.
                 const resolution = resolveReference(reference, origin);
-                return "replacement" in resolution ? resolution.replacement : (whole.startsWith("`") ? `\`${resolution.target}\`` : resolution.target);
+                return "replacement" in resolution ? resolution.replacement : `${delimiter}${resolution.target}${delimiter}`;
             });
             return chunk.replace(/\u0000PUB([0-9]+)\u0000/g, (_, index) => protectedParts[Number(index)]);
         });
@@ -410,9 +438,12 @@ export function renderPublication({markdown, record, sourceContents = {}, projec
     for (const content of Object.values(rendered)) {
         outsideFences(content, (chunk) => {
             const prose = chunk.replace(/https?:\/\/[^\s<>]+/g, "");
-            if (/(?:^|[\s`"'(<\/])var\//m.test(prose)) {
-                fail("UNRESOLVED_REFERENCE", "Rendered content still contains a local work-state reference, including assessed replacement text. Correct the assessment.");
-            }
+            mapLocalTraces(prose, (reference, delimiter = "") => {
+                if (/^(?:\.\/)?var\//.test(reference)) {
+                    fail("UNRESOLVED_REFERENCE", "Rendered content still contains a local work-state reference, including assessed replacement text. Correct the assessment.");
+                }
+                return `${delimiter}${reference}${delimiter}`;
+            });
             return chunk;
         });
     }
