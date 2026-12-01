@@ -8,6 +8,7 @@ import {afterEach, it} from "vitest";
 import {normalizeGitHubIssue, normalizeUserInput, normalizeFileSource, persistSource, buildPlanId} from "../../../.agents/skills/task-plan/scripts/source.mjs";
 import {assessPublication, bindPublication, checkAssessment, checkPublication, loadPublication, publishPlan, refreshCommitPublication, renderPublication, selectCommitPublication, updatePublication} from "../../../.agents/skills/task-plan/scripts/publish.mjs";
 import {writeFileAtomic} from "../../../.agents/skills/task-plan/scripts/atomic-file.mjs";
+import {PUBLICATION_RULES_VERSION} from "../../../.agents/skills/_shared/scripts/task-plan/publication.mjs";
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) { fs.rmSync(root, {recursive: true, force: true}); } });
@@ -211,6 +212,7 @@ it("replaces assessed local reports in Markdown, reference links, HTML and plain
     const result = render(options)["plan.md"];
     assert.match(result, /Reason stays: Exact unique compromise/);
     assert.equal(result.split(replacement.text).length - 1, 5);
+    assert.ok(result.includes(`Trace: ${replacement.text}.`));
     assert.doesNotMatch(result, /var\/|manifest\.json|href=|\[local\]:/);
     assert.match(result, /Tooling proof/);
 });
@@ -533,6 +535,58 @@ it("never copies the canonical plan, tracked project documentation or identical 
     assessPublication({...options, input: {...empty(), sources: [source(filename, "material"), source(duplicate, "material")],
         materials: [material(filename), material(duplicate, {name: "different.md"})]}});
     assert.throws(() => render(options), {code: "INVALID_MATERIAL"});
+});
+
+it("preserves the bare writable var/ directory in the application specification", () => {
+    const options = fixture();
+    const specification = "Worker UID/GID 1000 requires writable `var/`.\nDirectory: var/\nThe directory is var/.\nUse var/, then continue.\n";
+    fs.appendFileSync(path.join(options.repoRoot, options.planPath), `\n${specification}`);
+    bind(options);
+    assessPublication({...options, input: empty()});
+    assert.ok(render(options)["plan.md"].includes(specification));
+});
+
+it("keeps emphasis and table boundaries outside prose paths while preserving filename punctuation in code", () => {
+    const options = fixture();
+    const text = "**var/** and _var/_ and ***var/***.\n| Directory |\n|---|\n|var/|\n**.agents/example.md**\n";
+    fs.appendFileSync(path.join(options.repoRoot, options.planPath), `\n${text}See *var/manifest.json* for details.\nRemoved: **\`var/manifest.json\`**.\n\`\`.agents/example*|_.md\`\`\n`);
+    bind(options);
+    assessPublication({...options, input: empty()});
+    const result = render(options, [".agents/example.md", ".agents/example*|_.md"])["plan.md"];
+    assert.ok(result.includes("**var/** and _var/_ and ***var/***.\n| Directory |\n|---|\n|var/|"));
+    assert.ok(result.includes("**../../../.agents/example.md**"));
+    assert.ok(result.includes("See  for details."));
+    assert.ok(result.includes("Removed: ."));
+    assert.ok(result.includes("``../../../.agents/example*|_.md``"));
+});
+
+it("still rejects descendant paths in confirmed summary text while allowing the bare var/ directory", () => {
+    const options = preparedPublication();
+    for (const localPath of ["var/agent/private.md", "var/.hidden", "var/zażółć", "var/%61gent",
+        "`var/,private`", "`var/;private`", "`var/:private`", "`var/!private`", "`var/)private`", "``var/]private``"]) {
+        assessPublication({...options, input: {...empty(), summaries: [
+            {text: `Writable var/; private artifact: ${localPath}`, status: "current", source_paths: []},
+        ]}});
+        assert.throws(() => render(options), {code: "UNRESOLVED_REFERENCE"});
+    }
+});
+
+it.each([1, 2])("requires a fresh assessment after upgrading publication rules from version %i", oldVersion => {
+    const options = preparedPublication();
+    publishPlan(options);
+    const before = fs.readFileSync(target(options));
+    const {context, record} = load(options);
+    assert.equal(record.rules_version, PUBLICATION_RULES_VERSION);
+    record.rules_version = oldVersion;
+    record.assessment.rules_version = oldVersion;
+    fs.writeFileSync(context.recordPath, JSON.stringify(record));
+    assert.equal(checkAssessment(context, record).current, false);
+    assert.throws(() => render(options), {code: "ASSESSMENT_STALE"});
+    assert.throws(() => publishPlan(options), {code: "ASSESSMENT_STALE"});
+    assert.deepEqual(fs.readFileSync(target(options)), before);
+    assessPublication({...options, input: empty()});
+    assert.equal(load(options).record.rules_version, PUBLICATION_RULES_VERSION);
+    publishPlan(options);
 });
 
 it("does not leak local traces introduced by otherwise confirmed replacement or summary text", () => {

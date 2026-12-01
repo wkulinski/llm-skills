@@ -51,9 +51,44 @@ review requires provenance for new findings and keeps recurring IDs.
 
 ## Result
 
-`report_markdown` is the validated Markdown for the `plan` target, using
-`<skills_root>/_shared/references/review-report-format.md`. The example below
-shows the `payload` that carries the draft's findings, resolutions and verdict.
+Build the final response with
+`<skills_root>/task-plan/scripts/review-response.mjs`; do not write an ad-hoc
+JSON serializer. Keep your draft files under the cache directory named above.
+`report_markdown` follows
+`<skills_root>/_shared/references/review-report-format.md`.
+
+For full independent review:
+
+```bash
+node <skills_root>/task-plan/scripts/review-response.mjs draft --scope full > PAYLOAD_JSON
+node <skills_root>/task-plan/scripts/review-response.mjs build --scope full --job-id JOB_ID --binding-sha256 BINDING_SHA256 --input PAYLOAD_JSON --report REPORT_MD --output RESPONSE_JSON
+node <skills_root>/task-plan/scripts/review-response.mjs validate --scope full --job-id JOB_ID --binding-sha256 BINDING_SHA256 --input RESPONSE_JSON
+```
+
+Use the exact Response file path from the prompt header as RESPONSE_JSON.
+Keep PAYLOAD_JSON and REPORT_MD under the supplied cache directory. Use the exact
+JOB_ID/BINDING_SHA256 from the prompt header. After `draft`, fill in the
+payload's verdict, findings and coverage from your review, and write REPORT_MD.
+The initial template is deliberately incomplete and cannot be submitted.
+
+For delta review, use `--scope delta --request OWNER_REQUEST_JSON` in all three
+commands; OWNER_REQUEST_JSON is the bound owner request already supplied to
+delta reviewers. Full review never passes or reads an owner request.
+
+`build --output` atomically writes the envelope to the assigned file with mode
+0600, fills required empty evidence arrays for
+NOT_RELEVANT/NOT_COVERED entries, and validates both JSON and Markdown using
+the acceptance validators. `validate` checks the final response without
+changing review-session state. On failure, fix the named draft errors and
+rerun; neither command returns a successful response with invalid fields.
+Both commands enforce the receiver's 16 MiB limit in UTF-8 bytes. The built
+JSON includes its trailing newline, and validation counts the actual file bytes.
+After both commands succeed, return only a short completion notice. The owner
+reads RESPONSE_JSON directly; do not copy it into your final message.
+For an unfinished review, `build --status INCOMPLETE|BLOCKED|STALE` preserves
+the status protocol and requires a nonempty explanation in REPORT_MD.
+
+The payload carries the draft's findings, resolutions and verdict:
 
 ```json
 {

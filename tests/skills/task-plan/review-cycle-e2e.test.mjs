@@ -1,20 +1,25 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {it} from "vitest";
+import {prepareJob, bindSession, responseFile} from "../../../.agents/skills/_shared/scripts/review-session-job.mjs";
 
 import {editPlan} from "../../../.agents/skills/task-plan/scripts/edit.mjs";
 import {
     buildDeltaReviewInput,
     buildDeltaReviewInputFromPlan,
     decideReviewCycle,
+    acceptPlanReview,
+    ingestExternalReview,
     REVIEW_ACTIONS,
 } from "../../../.agents/skills/task-plan/scripts/review-cycle.mjs";
 import {normalizeUserInput, persistSource} from "../../../.agents/skills/task-plan/scripts/source.mjs";
 import {loadPlan, loadPlanFile, recordReview, savePlan} from "../../../.agents/skills/task-plan/scripts/store.mjs";
 import {parsePlanDocument} from "../../../.agents/skills/task-plan/scripts/validate.mjs";
+import {PLAN_REVIEW_AREAS} from "../../../.agents/skills/task-plan/scripts/review-coverage.mjs";
 
 const NOW = "2026-09-16T12:00:00.000Z";
 
@@ -583,7 +588,188 @@ it("keeps explicit hash input as an override and rejects contradictory revisions
     }
 });
 
-it("walks the whole review cycle through to a recorded ready decision", () => {
+it("keeps a confirmed rejected observation blocked through record-review and plan readback", () => {
+    const fixture = createFixture();
+    try {
+        const request = reviewInput({plan: planReference(fixture, snapshot(fixture))});
+        const hash = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+        const payload = {verdict: "PLAN READY", findings: [], previous_resolutions: []};
+        const result = {decision: "ACCEPTED", binding_sha256: "b".repeat(64), payload,
+            reviewer: {mode: "external", attempt: "2", provider: "claude", model: "test", thinking: "high", session_id: "accepted-session"},
+            context_refs: [{path: "request.json", sha256: hash(request)}],
+            rejected_reports: [{path: "submitted-1.json", sha256: "c".repeat(64), finding_ids: ["F1"], requires_report_resolution: false}]};
+        const decision = ingestExternalReview({result, request, requestSha256: hash(request), reconciliation: {
+            binding_sha256: result.binding_sha256, payload_sha256: hash(payload), rejected_report_resolutions: [
+                {report_sha256: "c".repeat(64), finding_id: "F1", status: "current", evidence: "WP1 still omits recovery verification."},
+            ],
+        }});
+        assert.equal(decision.action, "blocked");
+        assert.equal(recordReview({repoRoot: fixture.root, planPath: fixture.planPath, decision}).status, "blocked");
+        const loaded = loadPlanFile({repoRoot: fixture.root, planPath: fixture.planPath});
+        assert.equal(loaded.status, "blocked");
+        assert.equal(loaded.metadata.reviewed_revision, null);
+        assert.equal(loaded.metadata.review_base_revision, request.plan.revision);
+        assert.equal(result.payload.verdict, "PLAN READY");
+        assert.deepEqual(result.payload.findings, []);
+    } finally { cleanup(fixture); }
+});
+
+function reviewMarkdown(payload, findings = payload.findings) {
+    const observations = findings.map(item => `#### ${item.id} [${item.severity}] Missing recovery verification — plan.md:12
+
+- **Behavior:** WP1 omits recovery verification.
+- **Impact:** A failed delivery can remain undiscovered.
+- **Evidence:** WP1 lists only successful delivery.
+- **Fix direction:** Verify recovery after a failed delivery.
+- **Confidence:** high
+- **Actionable:** true`).join("\n\n");
+    const resolutions = payload.previous_resolutions.map(row => `- ${row.id} — resolved — The repaired WP1 now verifies recovery.`);
+    return `${observations || "No findings."}
+
+### Target
+
+- **Type:** plan
+- **Artifact and revision:** The current fixture revision.
+- **Scope:** WP1 and its recovery verification.
+- **Requirements:** Preserve recoverable work after a delivery error.
+
+### Coverage
+
+- REVIEWED — Compared WP1 and the source requirement.
+- **Omitted axes:** Browser behavior because WP1 uses CLI only.
+${resolutions.length ? `\n### Finding resolutions\n\n${resolutions.join("\n")}\n` : ""}
+### Plan alignment
+
+WP1 owns the delivery and recovery checks.
+
+### Verification
+
+- **Checks:** Compared source and the current WP1 goal.
+- **Gaps:** No live model or application was used.
+
+### Verdict
+
+${payload.verdict} — WP1 has been assessed.
+
+### Summary and next step
+
+- **Summary:** ${findings.length ? "Recovery verification is missing." : "No findings."}
+- **Next step:** Record the owner decision.
+`;
+}
+
+function prepareFixtureReview(fixture, request, {fallback = false, context = []} = {}) {
+    const requestPath = path.join(fixture.root, `request-${crypto.randomUUID()}.json`);
+    const requestBytes = JSON.stringify(request);
+    fs.writeFileSync(requestPath, requestBytes);
+    const task = path.join(fixture.root, "review-task.md");
+    fs.writeFileSync(task, "Review the supplied plan and its source.");
+    const plan = path.join(fixture.root, fixture.planPath);
+    const metadata = parsePlanDocument(fs.readFileSync(plan, "utf8")).metadata;
+    const prepared = prepareJob({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
+        task, context: [plan, requestPath, path.join(fixture.root, metadata.source_artifact), ...context]},
+    {readConfig: () => Object.fromEntries((fallback ? [1, 2] : [1]).flatMap(number => [
+        [`REVIEW_${number}_HARNESS`, "claude"], [`REVIEW_${number}_MODEL`, "test"],
+        [`REVIEW_${number}_THINKING`, "high"], [`REVIEW_${number}_MODE`, "dontAsk"],
+    ]))});
+    const jobPath = path.join(fixture.root, prepared.job_path);
+    let inspect;
+    return {
+        jobPath,
+        requestSha256: crypto.createHash("sha256").update(requestBytes).digest("hex"),
+        bind(responseRepair = false) {
+            inspect = {id: crypto.randomUUID(), provider: "claude", model: "test", thinking: "high", cwd: fixture.root};
+            bindSession({jobPath, inspect, responseRepair});
+        },
+        submit(payload, reportMarkdown = reviewMarkdown(payload)) {
+            const job = JSON.parse(fs.readFileSync(jobPath));
+            const responsePath = responseFile(job, job.attempts.find(attempt => attempt.outcome === null));
+            fs.writeFileSync(responsePath, JSON.stringify({version: 1, job_id: job.job_id, binding_sha256: job.binding_sha256,
+                status: "COMPLETE", report_markdown: reportMarkdown, payload}));
+            return acceptPlanReview({jobPath, responsePath, inspect, request,
+                requestSha256: crypto.createHash("sha256").update(requestBytes).digest("hex")});
+        },
+    };
+}
+
+it.each(["external", "self"])("keeps rejected observations through %s fallback, recorded blocking and a new ready cycle", mode => {
+    const fixture = createFixture();
+    try {
+        const request = {review_scope: "full", full_review_count: 1, delta_review_count: 0,
+            plan: planReference(fixture, snapshot(fixture)), previous_findings: []};
+        const review = prepareFixtureReview(fixture, request, {fallback: mode === "external"});
+        const coverage = PLAN_REVIEW_AREAS.map(area => ({area, subject: area, outcome: "REVIEWED",
+            scenario: "Compared delivery and recovery criteria with WP1.", evidence: ["plan.md:12"]}));
+        const firstPayload = {verdict: "PLAN CHANGES REQUESTED", findings: [finding({severity: "MAJOR"})], previous_resolutions: [], coverage};
+        const report = reviewMarkdown(firstPayload, [finding({severity: "MAJOR"}), finding({id: "F2", severity: "MAJOR"})]);
+        review.bind();
+        assert.equal(review.submit(firstPayload, report).decision, "REPAIR");
+        review.bind(true);
+        const failed = review.submit(firstPayload, report);
+        assert.equal(failed.next.action, mode === "external" ? "launch" : "self");
+        assert.deepEqual(failed.rejected_reports[0].finding_ids, ["F1", "F2"]);
+        const payload = {verdict: "PLAN READY", findings: [], previous_resolutions: [], coverage};
+        let accepted;
+        if (mode === "external") {
+            review.bind();
+            accepted = review.submit(payload);
+            assert.equal(accepted.decision, "ACCEPTED");
+        }
+        const reports = failed.rejected_reports;
+        const resolutions = [{report_sha256: reports[0].sha256, finding_id: "F1", status: "rejected", evidence: "WP1 already checks delivery."}];
+        const reconciliation = {binding_sha256: accepted?.binding_sha256,
+            payload_sha256: crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex"), rejected_report_resolutions: resolutions};
+        const decide = () => mode === "external"
+            ? ingestExternalReview({result: accepted, request, requestSha256: review.requestSha256, reconciliation})
+            : decideReviewCycle({...request, ...payload, rejected_reports: reports, rejected_report_resolutions: resolutions});
+        if (mode === "external") {
+            assert.throws(decide, {code: "REJECTED_REPORT_RESOLUTION_REQUIRED"});
+        } else { assert.equal(decide().ok, false); }
+        const ownerFinding = finding({id: "F3", severity: "MAJOR"});
+        resolutions.push({report_sha256: reports[0].sha256, finding_id: "F2", status: "current",
+            evidence: "The accepted report omitted F2; WP1 still lacks recovery verification.", owner_finding: ownerFinding});
+        const blocked = decide();
+        assert.equal(blocked.action, "blocked");
+        assert.equal(blocked.reason, "rejected-report-findings-current");
+        recordReview({repoRoot: fixture.root, planPath: fixture.planPath, decision: blocked});
+        const loaded = loadPlanFile({repoRoot: fixture.root, planPath: fixture.planPath});
+        assert.equal(loaded.status, "blocked");
+        assert.equal(loaded.metadata.reviewed_revision, null);
+        assert.equal(loaded.metadata.review_base_revision, request.plan.revision);
+        assert.equal(loaded.metadata.review_reviewer, mode === "self" ? "self" : "external:2:claude/test/high");
+        assert.deepEqual(payload.findings, []);
+
+        // The user answers the owner observation. Carry its identity into the next cycle.
+        const ownerRecord = path.join(fixture.root, "owner-reconciliation.json");
+        fs.writeFileSync(ownerRecord, JSON.stringify({rejected_reports: reports, rejected_report_resolutions: resolutions,
+            user_response: {decision_ref: "Q1", text: "Add the recovery check for F3 and resume review."}}));
+        const lastReport = mode === "external" ? path.join(path.dirname(review.jobPath), "result.json")
+            : path.join(fixture.root, "review-self.json");
+        if (mode === "self") {
+            fs.writeFileSync(lastReport, JSON.stringify({reviewer: {mode: "self"}, plan: request.plan,
+                report_markdown: reviewMarkdown(payload), payload, rejected_reports: reports, rejected_report_resolutions: resolutions}));
+        }
+        const repaired = repairGoal(fixture, "Exercise delivery and recovery after failure, as requested in Q1 for F3.");
+        const delta = buildDeltaReviewInputFromPlan({repoRoot: fixture.root, planPath: fixture.planPath,
+            input: semanticDeltaInput({previous_finding_ids: [ownerFinding.id]})});
+        assert.equal(delta.ok, true);
+        const nextRequest = {review_scope: "delta", full_review_count: 1, delta_review_count: 1,
+            previous_findings: [ownerFinding], delta_review: delta.delta_review};
+        const nextReview = prepareFixtureReview(fixture, nextRequest, {context: [lastReport, ownerRecord]});
+        nextReview.bind();
+        const resolved = nextReview.submit({verdict: "PLAN READY", findings: [], previous_resolutions: [{id: ownerFinding.id, status: "resolved"}]});
+        assert.equal(resolved.decision, "ACCEPTED");
+        const ready = ingestExternalReview({result: resolved, request: nextRequest, requestSha256: nextReview.requestSha256});
+        assert.equal(ready.action, "finish-ready");
+        recordReview({repoRoot: fixture.root, planPath: fixture.planPath, decision: ready});
+        const finished = loadPlanFile({repoRoot: fixture.root, planPath: fixture.planPath});
+        assert.equal(finished.status, "ready");
+        assert.equal(finished.metadata.reviewed_revision, repaired.revision);
+        assert.equal(finished.metadata.review_base_sha256, delta.delta_review.current_sha256);
+    } finally { cleanup(fixture); }
+});
+
+it("walks a delta response from the reviewer CLI through acceptance and ingest to recorded ready and readback", () => {
     const fixture = createFixture();
     try {
         recordRepairReview(fixture);
@@ -592,12 +778,72 @@ it("walks the whole review cycle through to a recorded ready decision", () => {
         assert.equal(repaired.blocked_reason, "review_pending");
 
         const delta = buildDeltaReviewInputFromPlan({repoRoot: fixture.root, planPath: fixture.planPath, input: semanticDeltaInput()});
-        const decision = decideReviewCycle(reviewInput({
+        const request = reviewInput({
+            review_scope: "delta",
             delta_review_count: 1,
             previous_findings: [{id: "F1", severity: "MINOR"}],
-            previous_resolutions: [{id: "F1", status: "resolved"}],
             delta_review: delta.delta_review,
-        }));
+        });
+        const requestPath = path.join(fixture.root, "request.json");
+        const requestBytes = JSON.stringify(request);
+        fs.writeFileSync(requestPath, requestBytes);
+        const taskPath = path.join(fixture.root, "task.md");
+        fs.writeFileSync(taskPath, "Review the repaired WP1 goal and resolve F1.");
+        const prepared = prepareJob({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
+            task: taskPath, context: [path.join(fixture.root, fixture.planPath), requestPath]},
+        {readConfig: () => ({REVIEW_1_HARNESS: "claude", REVIEW_1_MODEL: "test", REVIEW_1_THINKING: "high", REVIEW_1_MODE: "dontAsk"})});
+        const jobPath = path.join(fixture.root, prepared.job_path);
+        const job = JSON.parse(fs.readFileSync(jobPath));
+        const inspect = {id: "delta-review", provider: "claude", model: "test", thinking: "high", cwd: fixture.root};
+        bindSession({jobPath, inspect});
+        const reportPath = path.join(fixture.root, "report.md");
+        fs.writeFileSync(reportPath, `No findings.
+
+### Target
+
+- **Type:** plan
+- **Artifact and revision:** The current canonical plan revision ${repaired.revision}.
+- **Scope:** Changed WP1 goal and earlier F1.
+- **Requirements:** Recovery verification after the repair.
+
+### Coverage
+
+- REVIEWED — WP1 goal, acceptance criteria and verification now agree.
+- **Omitted axes:** Browser behavior because WP1 changes CLI tooling only.
+
+### Finding resolutions
+
+- F1 — resolved — The repaired WP1 goal now covers recovery verification.
+
+### Plan alignment
+
+WP1 remains within the source requirement.
+
+### Verification
+
+- **Checks:** Compared changed WP1 and earlier F1.
+- **Gaps:** No live model or runtime environment used.
+
+### Verdict
+
+PLAN READY — The repaired goal and verification agree.
+
+### Summary and next step
+
+- **Summary:** No findings. F1 is resolved.
+- **Next step:** Record the owner decision.
+`);
+        const payloadPath = path.join(fixture.root, "payload.json");
+        fs.writeFileSync(payloadPath, JSON.stringify({verdict: "PLAN READY", findings: [], previous_resolutions: [{id: "F1", status: "resolved"}]}));
+        const responsePath = responseFile(job, job.attempts[0]);
+        const built = spawnSync(process.execPath, [path.resolve(".agents/skills/task-plan/scripts/review-response.mjs"), "build",
+            "--scope", "delta", "--job-id", job.job_id, "--binding-sha256", job.binding_sha256, "--request", requestPath,
+            "--input", payloadPath, "--report", reportPath, "--output", responsePath], {cwd: fixture.root, encoding: "utf8"});
+        assert.equal(built.status, 0, built.stderr);
+        const requestSha256 = crypto.createHash("sha256").update(requestBytes).digest("hex");
+        const result = acceptPlanReview({jobPath, inspect, request, requestSha256, responsePath});
+        assert.equal(result.decision, "ACCEPTED");
+        const decision = ingestExternalReview({result, request, requestSha256});
         assert.equal(decision.action, REVIEW_ACTIONS.FINISH_READY);
         assert.deepEqual(decision.plan, {
             plan_id: fixture.saved.plan_id,
@@ -609,6 +855,11 @@ it("walks the whole review cycle through to a recorded ready decision", () => {
         assert.equal(recorded.status, "ready");
         assert.equal(recorded.reviewed_revision, repaired.revision);
         assert.equal(recorded.review_base_revision, repaired.revision);
+        const loaded = loadPlanFile({repoRoot: fixture.root, planPath: fixture.planPath});
+        assert.equal(loaded.status, "ready");
+        assert.equal(loaded.metadata.reviewed_revision, repaired.revision);
+        assert.equal(loaded.metadata.review_base_sha256, delta.delta_review.current_sha256);
+        assert.equal(loaded.metadata.review_reviewer, "external:1:claude/test/high");
     } finally {
         cleanup(fixture);
     }

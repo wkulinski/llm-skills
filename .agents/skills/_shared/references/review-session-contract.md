@@ -18,7 +18,8 @@ operacja zwraca pole `next`:
 | --- | --- |
 | `launch` | Uruchom jedną próbę przez `review-session-run.mjs --job`; parametry pochodzą z joba. |
 | `wait` | Wewnętrzny stan po `bind-session`; runner czeka na zakończenie procesu. |
-| `accept` | Wynik runnera: przekaż `envelope_path` i `inspect_path` do walidatora konsumenta. |
+| `accept` | Wynik runnera: przekaż `response_path` i `inspect_path` do walidatora konsumenta. |
+| `repair` | Uruchom ten sam runner ponownie: jedna korekta odpowiedzi w tym samym profilu. |
 | `evaluate` | Raport przyjęty; oceń go według procedury skilla zlecającego. |
 | `self` | Zewnętrzne review nie dało wyniku; wykonaj review samodzielnie, jak bez tego mechanizmu. |
 
@@ -36,7 +37,8 @@ Helper sprawdza ten sam korzeń repo, prefix, kind i pierwszy powiązany plik
 (w task-plan jest nim kanoniczny plan). Poprzedni job musi być zakończony.
 
 Błąd uruchomienia/providera, timeout, niezgodna sesja, oczekujące uprawnienie,
-niepoprawny albo nieukończony raport wyłącza profil do końca cyklu. Job zapisuje
+nieukończony raport wyłącza profil do końca cyklu. Błędy formatu/schema raportu
+dopuszczają najpierw jedną korektę; dopiero jej niepowodzenie wyłącza profil. Job zapisuje
 `disabled_profiles`: numer profilu, hash jego HARNESS/MODEL/THINKING/MODE i powód.
 Zmiana tych ustawień ponownie dopuszcza profil, według zwykłej kolejności.
 Poprawny raport wymagający naprawy jest sukcesem i nie wyłącza reviewera.
@@ -119,11 +121,18 @@ Gdy runner zginął bez obsługi (SIGKILL, zamknięty terminal), ponowne
 startu, by nie ruszyć obcego procesu o tym samym PID) i zwraca to samo `self`;
 niepotwierdzone zatrzymanie oznacza `RUNNER_INTERRUPTED_STOP_UNCONFIRMED`.
 Kod wyjścia różny od zera oznacza porażkę nawet przy obecności raportu.
-Codex oddaje ostatnią wiadomość przez `--output-last-message`, Claude przez
-wynik JSON `--print`, a OpenCode przez zdarzenia JSON zakończone `step_finish`
-z powodem `stop`. Odrzucone uprawnienia Claude albo zdarzenie błędu OpenCode
+Runner weryfikuje zakończenie harnessu: Codex przez `--output-last-message`,
+Claude przez wynik JSON `--print`, a OpenCode przez zdarzenia JSON zakończone
+`step_finish` z powodem `stop`. Tekst końcowej wiadomości jest wyłącznie
+potwierdzeniem zakończenia, nie transportem recenzji. Odrzucone uprawnienia Claude albo zdarzenie błędu OpenCode
 kończą próbę jako błąd providera. Wynik runnera `next.action: accept` zawiera
-`envelope_path` i `inspect_path` do walidacji przez konsumenta; nie jest `ACCEPTED`.
+`response_path` i `inspect_path` do walidacji przez konsumenta; nie jest `ACCEPTED`.
+Profil musi pozwalać na zapis przypisanego pliku w cache. Runner nie rozszerza
+uprawnień MODE; błąd procesu pozostaje porażką także przy obecności pliku.
+Nowe zlecenia pomijają Codex `read-only` przed uruchomieniem z ostrzeżeniem
+`PROFILE_RESPONSE_UNWRITABLE` i wpisem w `skipped_profiles`; pozostałe profile
+są nadal próbowane. Wcześniejsze zlecenia z wynikiem tekstowym zachowują obsługę
+tego trybu.
 
 Stare klucze env `MAIN_*` i `FALLBACK_*` zastąp odpowiednio `1_*` i `2_*`.
 Helper nie odczytuje starych nazw. Istniejące zlecenia i wpisy review planów
@@ -145,7 +154,10 @@ Nie uruchamiaj kolejnego profilu w poszukiwaniu korzystniejszego werdyktu.
 | `context_refs` | Ścieżki i SHA-256 powiązanych wejść (pliki w repozytorium albo w cache). |
 | `binding_sha256` | Hash listy `context_refs`; reviewer odsyła go w kopercie. |
 | `prompt_sha256` | Hash `prompt.md`, wyrenderowanego z pliku zadania (`--task`). |
-| `attempts` | Próby skonfigurowanych profili `1`, `2`, `3`: parametry, powiązana sesja, wynik. |
+| `attempts` | Próby skonfigurowanych profili `1`, `2`, `3`: parametry, powiązana sesja, wynik i opcjonalna `response_repair`. |
+| `response_mode` | Nowe joby: `file`; owner odbiera przypisany plik zamiast tekstu sesji. |
+| `response_instructions`, `response_context_refs` | Instrukcje wyniku i wyłącznie żądanie delta potrzebne do korekty formatu; pełne review nie przekazuje historii ownera. |
+| `rejected_reports` | Kopie odrzuconych odpowiedzi: ścieżka, SHA-256, profil, powód i dostępne ID uwag; wymagają rozliczenia przez ownera. |
 | `result` | Wynik rundy: `ACCEPTED` z tożsamością reviewera albo `SELF` z powodem. |
 
 Plik zadania może używać `<skills_root>`; helper zastępuje go absolutną ścieżką
@@ -156,7 +168,10 @@ użytkownika, bez delegowania i bez zmian plików repozytorium.
 
 ## Koperta wyniku
 
-Reviewer zwraca w ostatniej wiadomości wyłącznie jeden obiekt JSON:
+Reviewer zapisuje jeden obiekt JSON pod dokładną ścieżką `Response file`
+z promptu. To `response-<profil>.json` w katalogu joba, a przy korekcie
+`response-<profil>-repair.json`. Końcowa wiadomość zawiera krótkie potwierdzenie.
+Runner nie próbuje z niej odtwarzać recenzji. Schemat pliku:
 
 ```json
 {"version":1,"job_id":"<uuid>","binding_sha256":"<sha256>","status":"COMPLETE","report_markdown":"...","payload":{}}
@@ -184,7 +199,9 @@ Niezgodność kończy próbę wynikiem `SESSION_MISMATCH`.
 | zmienione powiązane wejście albo prompt | `STALE` (`INPUT_CHANGED`) | `self` dla bieżącego stanu |
 | inna sesja niż powiązana | `REJECTED` (`SESSION_MISMATCH`) | kolejna próba albo `self` |
 | oczekujące uprawnienie w sesji | `BLOCKED` (`PERMISSION_PENDING`) | kolejna próba albo `self` |
-| koperta nie jest pojedynczym poprawnym obiektem (przyjmowana jest ostatnia linia będąca samodzielnie obiektem JSON, bo harnessy dodają separatory wokół wiadomości; tekst w tej samej linii jest odrzucany) | `REJECTED` (`REPORT_INVALID`) | kolejna próba albo `self` |
+| niebezpieczny artefakt pod przypisaną ścieżką (np. katalog, symlink, ponad 16 MiB) | `REJECTED` (`UNSAFE_RESPONSE_FILE`) bez odczytu | kolejny profil albo `self` |
+| brak pliku, pusty lub nieczytelny oryginał albo brak pierwotnych ocen | `REJECTED` (`REPORT_INVALID` lub `REPORT_PAYLOAD_INVALID`) | kolejny profil albo `self` |
+| błąd formatu czytelnego oryginału z pierwotnymi ocenami | `REPAIR`, po wykorzystaniu korekty `REJECTED` | `repair`, następnie kolejny profil albo `self` |
 | inny `job_id` albo `binding_sha256` | `REJECTED` (`JOB_MISMATCH`, `BINDING_MISMATCH`) | kolejna próba albo `self` |
 | reviewer zgłosił `STALE` | `STALE` (`EXECUTOR_REPORTED_STALE`) | `self` |
 | reviewer zgłosił `INCOMPLETE` albo `BLOCKED` | `REJECTED` (`EXECUTOR_<status>`) | kolejna próba albo `self` |
@@ -201,11 +218,71 @@ Wynik (`result.json` w katalogu zlecenia) zawiera `reviewer` (`attempt`,
 `provider`, `model`, `thinking`, `session_id`), `context_refs`, `report_markdown`
 i `payload`. Ocena raportu należy do skilla zlecającego.
 
-Konsument może przekazać do API `acceptResult` funkcję `validateReport`.
-Jest wykonywana przed finalizacją `ACCEPTED`; `ok: false` daje
-`REPORT_PAYLOAD_INVALID` i kolejny profil albo `self`. Task-plan używa
+Konsument może przekazać do API `acceptResponse` lub `acceptResult` funkcję
+`validateReport`. Jest wykonywana przed finalizacją `ACCEPTED`. W obiegu plikowym
+`ok: false` daje `REPORT_PAYLOAD_INVALID` i, gdy istnieją czytelne pierwotne
+oceny, jedną korektę odpowiedzi; bez nich albo po wykorzystaniu korekty następuje
+kolejny profil albo `self`. Starszy obieg koperty w pamięci
+zachowuje natychmiastowy fallback. Task-plan używa
 `review-cycle.mjs accept-session`, który sprawdza kompletny protokół `decide`.
 Ważny werdykt blokujący (`ok: true`, `action: blocked`) kończy próby normalnie.
+
+## Jedna korekta odpowiedzi
+
+`acceptResponse` odczytuje wyłącznie przypisany regularny plik (maksymalnie
+16 MiB), zachowuje jego kopię `submitted-<profil>[-repair].json` i uruchamia te
+same kontrole tożsamości co `acceptResult`. Plik musi w całości stanowić jeden
+obiekt JSON; odczyt ostatniej linii JSON pozostaje wyłącznie w historycznym
+transporcie wiadomości. Konsument waliduje oryginalny payload przed wyborem pól.
+Obca ścieżka jest błędem wywołania. Niebezpieczny artefakt pod właściwą ścieżką
+kończy próbę z `UNSAFE_RESPONSE_FILE` i zwykłym `next`, bez odczytu zawartości.
+Kopia zachowuje surowe bajty; SHA-256 dotyczy tych samych bajtów, także przy
+błędnym UTF-8. Jest tworzona wyłącznie jako nowy plik. Przy ponowieniu helper
+sprawdza typ i hash istniejącej kopii, bez ponownego zapisu i bez podążania za
+dowiązaniem. Tożsamość sesji, binding i aktualność wejść nadal muszą się zgadzać.
+Błędnego `job_id`/hasha nie poprawia się przez korektę formatu.
+
+Korekta wymaga czytelnego JSON-a z `status: COMPLETE`, niepustym Markdownem i
+werdyktem oraz listami findings i rozstrzygnięć. Pusty lub nieczytelny oryginał
+nie uruchamia korekty, ponieważ nie ma ocen do zachowania; próba przechodzi
+do następnego profilu albo `self` z zachowaniem surowej kopii.
+Niezależne pełne review wymaga też istniejącej listy ocen `coverage`; korekta
+może uzupełnić strukturę, ale nie może wymyślać tych ocen od początku.
+Przy pierwszym błędzie formatu spełniającym te warunki helper zapisuje
+w próbie `response_repair` z oryginałem i diagnostyką oraz zwraca `next: repair`.
+Profil pozostaje aktywny. Ponowne wywołanie runnera uruchamia ten sam profil
+w nowym lokalnym procesie, wyłącznie do korekty odpowiedzi. Jest to osobne
+wywołanie, nie wznowienie rozmowy i nie nowa runda recenzowania planu.
+Korekta dostaje oryginalną odpowiedź, błędy i instrukcje wyniku; tylko delta
+może dodatkowo czytać powiązane żądanie ownera. Nie analizuje ponownie planu,
+źródeł ani kodu. Nie może usuwać uwag ani zmieniać już podanego werdyktu,
+pól findings i rozstrzygnięć; dozwolone jest uzupełnienie brakującej struktury.
+Helper porównuje pola ocen w obu kierunkach. Dopuszcza uzupełnienie pustego
+`evidence: []` przy `NOT_RELEVANT` i `NOT_COVERED` oraz pustej listy coverage
+w protokole, który jej nie wymaga. Dopisanie flag wpływających na decyzję,
+np. `requires_user_decision` lub `accepted_decision_ref`, kończy korektę
+z `REPAIR_CHANGED_JUDGMENTS`.
+Jeśli brakuje oceny lub dowodu, zwraca `INCOMPLETE` zamiast je wymyślać.
+
+Nowa sesja jest wiązana z tą samą próbą; tożsamość pierwszej pozostaje
+w `response_repair.original_session`. Hash oryginału i promptu korekty jest
+kontrolowany przy odbiorze. Drugi błąd kończy próbę zwykłym fallbackiem;
+nie ma trzeciego podejścia. Budżet rund i liczniki napraw findings się nie zmieniają.
+`rejected_reports` przechodzi do następnego profilu, `ACCEPTED` albo wyniku
+fallbacku. Konsument określa sposób jawnego rozliczenia tych uwag przez ownera.
+Lista `finding_ids` łączy ID z payloadu i czytelnych nagłówków Markdown.
+`requires_report_resolution: true` wymaga również rozliczenia surowej części
+raportu, nawet jeśli pozostałe ID są czytelne. Dla starszych wpisów helper
+odtwarza tę informację z archiwalnych bajtów po sprawdzeniu SHA-256; przy braku
+kopii wymaga rozliczenia całego raportu.
+Obie ścieżki `STALE` również zwracają tę listę z
+`rejected_reports_require_reassessment: true`: owner musi ponownie sprawdzić
+aktualność wcześniejszych uwag względem bieżących wejść.
+
+Joby przygotowane wcześniej, bez `response_mode: file`, zachowują swój
+niezmienny prompt i odbiór ostatniej wiadomości przez `--envelope`. Nowe joby
+CLI wymagają `--response`. API `acceptResult` pozostaje walidatorem koperty
+w pamięci; nowy obieg plikowy i korektę realizuje `acceptResponse`.
 
 ## Granice
 

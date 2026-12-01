@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import {acceptResult} from "../../_shared/scripts/review-session-job.mjs";
+import {acceptResult, acceptResponse, inspectRejectedReport} from "../../_shared/scripts/review-session-job.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
 import {validateReviewReport} from "../../_shared/scripts/review-report.mjs";
 import {REVIEWER_LABEL_PATTERN} from "../../_shared/scripts/task-plan/validate.mjs";
@@ -51,17 +51,60 @@ const MAX_REVIEW_ROUNDS = 4;
  * @param {JsonObject} [input]
  * @returns {{ok: boolean, action: string, reason: string, actionable_finding_ids: string[], errors: ValidationIssue[], plan: JsonObject|null}}
  */
-export function decideReviewCycle(input = {}) {
-    const result = deriveAction(input);
+export function decideReviewCycle(input = {}, {reviewerFindings = input?.findings} = {}) {
+    const result = deriveAction(input, reviewerFindings);
     const reviewer = isRecord(input) && isRecord(input.reviewer) ? input.reviewer : {mode: "self"};
     return {...result, ...(result.ok && hasCoverage(input) ? {coverage: input.coverage} : {}),
         plan: result.ok ? reviewedPlan(input) : null, reviewer: result.ok ? reviewer : null,
-        review_scope: result.ok ? reviewScope(input) : null};
+        review_scope: result.ok ? reviewScope(input) : null,
+        ...(result.ok && input.rejected_reports?.length ? {
+            rejected_reports: input.rejected_reports,
+            rejected_report_resolutions: input.rejected_report_resolutions,
+        } : {})};
+}
+
+function validateRejectedReportResolutions(input, errors, reviewerFindings = input.findings) {
+    if (typeof input.rejected_reports === "undefined" && typeof input.rejected_report_resolutions === "undefined") { return; }
+    const reports = validateArray(input.rejected_reports, "rejected_reports", errors);
+    if (reports.some(report => !isRecord(report) || !validHash(report.sha256)
+        || !Array.isArray(report.finding_ids) || report.finding_ids.some(id => !validFindingId(id)))) {
+        errors.push(error("INVALID_REJECTED_REPORT", "Rejected reports require SHA-256 and a finding_ids array."));
+        return;
+    }
+    const required = reports.map(inspectRejectedReport).flatMap(report => {
+        const ids = [...report.finding_ids];
+        if (report.requires_report_resolution || ids.length === 0) { ids.push(null); }
+        return ids.map(id => ({sha256: report.sha256, id}));
+    }).filter((item, index, all) => all.findIndex(other => other.sha256 === item.sha256 && other.id === item.id) === index);
+    const resolutions = input.rejected_report_resolutions;
+    if (!Array.isArray(resolutions) || resolutions.length !== required.length
+        || required.some(item => resolutions.filter(row => row?.report_sha256 === item.sha256 && row.finding_id === item.id).length !== 1)
+        || resolutions.some(row => !["included", "rejected", "current"].includes(row?.status)
+            || typeof row.evidence !== "string" || !row.evidence.trim()
+            || (row.status === "included" && !(Array.isArray(reviewerFindings)
+                && reviewerFindings.some(finding => finding?.id === row.current_id))))) {
+        errors.push(error("REJECTED_REPORT_RESOLUTION_REQUIRED", "Resolve every rejected report finding and any unreadable part (finding_id:null) as included with current_id, rejected, or current, with evidence."));
+    }
 }
 
 /** Fields the external reviewer supplies; every other decide field comes from the bound request. */
 const REVIEWER_FIELDS = Object.freeze(["verdict", "findings", "previous_resolutions", "coverage"]);
 const REQUEST_FIELDS = Object.freeze(["review_scope", "full_review_count", "delta_review_count", "plan", "delta_review", "previous_findings"]);
+
+function assertBoundReviewRequest(refs, request, requestSha256) {
+    if (!isRecord(request)) {
+        throw new ReviewCycleError("EXTERNAL_REQUEST_INVALID", "The review request must be a JSON object.");
+    }
+    if (!Array.isArray(refs) || !refs.some(ref => isRecord(ref) && ref.sha256 === requestSha256)) {
+        throw new ReviewCycleError("EXTERNAL_REQUEST_UNBOUND", "The review request was not a bound input of this review session, or it changed since.");
+    }
+}
+
+function independentRepairHistoryErrors(findings) {
+    return Array.isArray(findings) && findings.some(finding => isRecord(finding) && finding.repair_attempts !== 0)
+        ? [error("INDEPENDENT_REPAIR_HISTORY_PRESENT", "Independent full reviewers must set repair_attempts: 0; the owner supplies repair history.")]
+        : [];
+}
 
 /**
  * Build the decide input from an accepted external review and decide it.
@@ -78,13 +121,7 @@ export function ingestExternalReview({result, request, requestSha256, reconcilia
     if (!isRecord(result) || result.decision !== "ACCEPTED" || !isRecord(result.payload) || !isRecord(result.reviewer)) {
         throw new ReviewCycleError("EXTERNAL_RESULT_NOT_ACCEPTED", "ingest requires the ACCEPTED result of review-session-job.mjs accept.");
     }
-    const refs = Array.isArray(result.context_refs) ? result.context_refs : [];
-    if (!refs.some((ref) => isRecord(ref) && ref.sha256 === requestSha256)) {
-        throw new ReviewCycleError("EXTERNAL_REQUEST_UNBOUND", "The review request was not a bound input of this review session, or it changed since.");
-    }
-    if (!isRecord(request)) {
-        throw new ReviewCycleError("EXTERNAL_REQUEST_INVALID", "The review request must be a JSON object.");
-    }
+    assertBoundReviewRequest(result.context_refs, request, requestSha256);
     const input = {};
     for (const field of REQUEST_FIELDS) {
         if (Object.hasOwn(request, field)) { input[field] = request[field]; }
@@ -93,11 +130,27 @@ export function ingestExternalReview({result, request, requestSha256, reconcilia
         input[field] = result.payload[field];
     }
     input.reviewer = result.reviewer;
+    if (!acceptanceOnly && result.rejected_reports?.length) {
+        if (!isRecord(reconciliation) || reconciliation.binding_sha256 !== result.binding_sha256
+            || reconciliation.payload_sha256 !== crypto.createHash("sha256").update(JSON.stringify(result.payload)).digest("hex")) {
+            throw new ReviewCycleError("OWNER_RECONCILIATION_REQUIRED", "Bind the disposition of rejected reports to this accepted result.");
+        }
+        input.rejected_reports = result.rejected_reports;
+        input.rejected_report_resolutions = reconciliation.rejected_report_resolutions;
+        const errors = [];
+        validateRejectedReportResolutions(input, errors);
+        if (errors.length > 0) { throw new ReviewCycleError(errors[0].code, errors[0].message); }
+    }
     if (result.independent_full_review === true) {
         const coverageErrors = validatePlanReviewCoverage(input.coverage, input.verdict);
         if (coverageErrors.length > 0) {
             return {ok: false, action: REVIEW_ACTIONS.BLOCK, reason: "invalid-review-coverage",
                 actionable_finding_ids: [], errors: coverageErrors, plan: null, reviewer: null, review_scope: null};
+        }
+        const historyErrors = independentRepairHistoryErrors(input.findings);
+        if (historyErrors.length > 0) {
+            return {ok: false, action: REVIEW_ACTIONS.BLOCK, reason: "invalid-independent-repair-history",
+                actionable_finding_ids: [], errors: historyErrors, plan: null, reviewer: null, review_scope: null};
         }
         const isolated = {...input, review_scope: "full", full_review_count: 1, delta_review_count: 0,
             plan: reviewedPlan(input), previous_findings: [], previous_resolutions: []};
@@ -137,13 +190,22 @@ export function ingestExternalReview({result, request, requestSha256, reconcilia
             }
         }
     }
-    return decideReviewCycle(input);
+    return decideReviewCycle(input, {reviewerFindings: result.payload.findings});
 }
 
 /** Accept the Markdown and the machine result together. */
-export function acceptPlanReview({jobPath, envelopeText, inspect, request, requestSha256}) {
-    return acceptResult({jobPath, envelopeText, inspect,
+export function acceptPlanReview({jobPath, envelopeText, responsePath, inspect, request, requestSha256}) {
+    const job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+    assertBoundReviewRequest(job.context_refs, request, requestSha256);
+    const accept = responsePath ? acceptResponse : acceptResult;
+    return accept({jobPath, envelopeText, responsePath, inspect,
         validateReport: (result) => {
+            if (responsePath) {
+                const errors = validatePlanReviewerPayload(result.payload, {
+                    scope: reviewScope(request), previousFindings: request.previous_findings, deltaReview: request.delta_review,
+                });
+                if (errors.length > 0) { return {ok: false, errors}; }
+            }
             const validation = ingestExternalReview({result, request, requestSha256, acceptanceOnly: true});
             if (!validation.ok) {
                 return validation;
@@ -154,7 +216,7 @@ export function acceptPlanReview({jobPath, envelopeText, inspect, request, reque
     });
 }
 
-function validatePlanReportMarkdown({report_markdown, payload}, previousIds) {
+export function validatePlanReportMarkdown({report_markdown, payload}, previousIds) {
     const report = validateReviewReport(report_markdown, {target: "plan", previousIds});
     const errors = report.errors.map(message => error("INVALID_REPORT_MARKDOWN", message));
     if (!report.ok) {
@@ -185,14 +247,18 @@ function validatePlanReportMarkdown({report_markdown, payload}, previousIds) {
  * @param {JsonObject} [input]
  * @returns {{ok: boolean, action: string, reason: string, actionable_finding_ids: string[], errors: ValidationIssue[]}}
  */
-function deriveAction(input = {}) {
-    const errors = validateReviewCycleInput(input);
+function deriveAction(input = {}, reviewerFindings = input?.findings) {
+    const errors = validateReviewCycleInput(input, {reviewerFindings});
     const source = isRecord(input) ? input : {};
     const findings = Array.isArray(source.findings) ? source.findings : [];
     const actionable = findings.filter(isActionableFinding);
 
     if (errors.length > 0) {
         return decision(REVIEW_ACTIONS.BLOCK, "invalid-review-input", actionable, errors);
+    }
+
+    if (source.rejected_report_resolutions?.some(row => row.status === "current")) {
+        return decision(REVIEW_ACTIONS.BLOCK, "rejected-report-findings-current", actionable);
     }
 
     if (findings.some(isApprovalAffectingQuestion)) {
@@ -256,7 +322,7 @@ function deriveAction(input = {}) {
  * @param {JsonObject} [input]
  * @returns {ValidationIssue[]}
  */
-export function validateReviewCycleInput(input = {}) {
+export function validateReviewCycleInput(input = {}, {reviewerFindings = input?.findings} = {}) {
     /** @type {ValidationIssue[]} */
     const errors = [];
     // An empty or null coverage is the schema placeholder, i.e. "not supplied";
@@ -289,6 +355,58 @@ export function validateReviewCycleInput(input = {}) {
         errors.push(error("REVIEW_SCOPE_COUNT_CONFLICT", "The current scope must be included in its counter; the first review is full."));
     }
 
+    const {findings, previous, previousById} = validateReviewContent(input, errors);
+
+    if (reviewRound(input) > 1) {
+        const deltaErrors = validateDeltaReviewInput(input.delta_review);
+        errors.push(...deltaErrors);
+        if (reviewRound(input) > 2 && previous.length === 0) {
+            errors.push(error("EMPTY_PREVIOUS_FINDINGS", "A continuation after round two requires at least one previous finding."));
+        }
+        validateDeltaPreviousIds(input.delta_review, previousById, errors);
+        if (scope === "delta") {
+            validateDeltaFindingProvenance(findings, previousById, input.delta_review, errors);
+        }
+    } else if (typeof input.delta_review !== "undefined" && input.delta_review !== null) {
+        errors.push(error("UNEXPECTED_DELTA_INPUT", "delta_review is only valid for a continuation after the first round."));
+    }
+    validatePlanReference(input, errors);
+    validateReviewer(input.reviewer, errors);
+    validateRejectedReportResolutions(input, errors, reviewerFindings);
+
+    return errors;
+}
+
+/** Reviewer-side protocol validation, without owner counters or plan metadata. */
+export function validatePlanReviewerPayload(payload, {scope, previousFindings = [], deltaReview} = {}) {
+    if (!isRecord(payload)) {
+        return [error("INVALID_INPUT", "Reviewer payload must be an object.")];
+    }
+    const errors = [];
+    if (!["full", "delta"].includes(scope)) {
+        errors.push(error("INVALID_REVIEW_SCOPE", "scope must be full or delta."));
+    }
+    if (!VERDICTS.has(payload.verdict)) {
+        errors.push(error("INVALID_VERDICT", "verdict must be a supported plan review verdict."));
+    }
+    if (Object.keys(payload).some(key => !REVIEWER_FIELDS.includes(key))) {
+        errors.push(error("INVALID_REVIEWER_FIELDS", "Payload accepts verdict, findings, previous_resolutions and coverage only."));
+    }
+    if (scope === "full" || hasCoverage(payload)) {
+        errors.push(...validatePlanReviewCoverage(payload.coverage, payload.verdict));
+    }
+    const input = {...payload, previous_findings: scope === "full" ? [] : previousFindings};
+    const {findings, previousById} = validateReviewContent(input, errors);
+    if (scope === "full") { errors.push(...independentRepairHistoryErrors(findings)); }
+    if (scope === "delta") {
+        errors.push(...validateDeltaReviewInput(deltaReview));
+        validateDeltaPreviousIds(deltaReview, previousById, errors);
+        validateDeltaFindingProvenance(findings, previousById, deltaReview, errors);
+    }
+    return errors;
+}
+
+function validateReviewContent(input, errors) {
     const findings = validateArray(input.findings, "findings", errors);
     const previous = validateArray(input.previous_findings, "previous_findings", errors);
     const resolutions = validateArray(input.previous_resolutions, "previous_resolutions", errors);
@@ -323,23 +441,7 @@ export function validateReviewCycleInput(input = {}) {
         }
     }
 
-    if (reviewRound(input) > 1) {
-        const deltaErrors = validateDeltaReviewInput(input.delta_review);
-        errors.push(...deltaErrors);
-        if (reviewRound(input) > 2 && previous.length === 0) {
-            errors.push(error("EMPTY_PREVIOUS_FINDINGS", "A continuation after round two requires at least one previous finding."));
-        }
-        validateDeltaPreviousIds(input.delta_review, previousById, errors);
-        if (scope === "delta") {
-            validateDeltaFindingProvenance(findings, previousById, input.delta_review, errors);
-        }
-    } else if (typeof input.delta_review !== "undefined" && input.delta_review !== null) {
-        errors.push(error("UNEXPECTED_DELTA_INPUT", "delta_review is only valid for a continuation after the first round."));
-    }
-    validatePlanReference(input, errors);
-    validateReviewer(input.reviewer, errors);
-
-    return errors;
+    return {findings, previous, previousById};
 }
 
 function hasCoverage(input) {
@@ -881,7 +983,7 @@ function parseArgs(argv) {
         } else if (token === "--result") {
             result.result = argv[index + 1];
             index += 1;
-        } else if (["--job", "--envelope", "--inspect", "--reconciliation"].includes(token)) {
+        } else if (["--job", "--envelope", "--response", "--inspect", "--reconciliation"].includes(token)) {
             result[token.slice(2)] = argv[index + 1];
             index += 1;
         } else if (token === "--request") {
@@ -908,7 +1010,7 @@ function usage() {
         "  review-cycle.mjs decide --input <file|->",
         "  review-cycle.mjs delta-input --input <file|->",
         "  review-cycle.mjs delta-input --file <plan> [--root <repo>] --input <file|->",
-        "  review-cycle.mjs accept-session --job <job.json> --envelope <file> --inspect <file> --request <file>",
+        "  review-cycle.mjs accept-session --job <job.json> --response <assigned-file> --inspect <file> --request <file>",
         "  review-cycle.mjs ingest --result <accept-result.json> --request <review-request.json> [--reconciliation <file>]",
         "",
         "decide, delta-input and ingest are stateless; accept-session records the session outcome.",
@@ -932,12 +1034,16 @@ function main(argv) {
         return;
     }
     if (args._command === "accept-session") {
-        for (const field of ["job", "envelope", "inspect", "request"]) {
+        for (const field of ["job", "inspect", "request"]) {
             if (typeof args[field] !== "string") { throw new TypeError(`accept-session requires --${field} <file>.`); }
+        }
+        if (!args.response && !args.envelope) { throw new TypeError("accept-session requires --response <assigned-file>."); }
+        if (!args.response && JSON.parse(fs.readFileSync(args.job, "utf8")).response_mode === "file") {
+            throw new TypeError("This job requires --response with the assigned file.");
         }
         const bytes = fs.readFileSync(path.resolve(args.request));
         const accepted = acceptPlanReview({jobPath: args.job,
-            envelopeText: fs.readFileSync(args.envelope, "utf8"),
+            ...(args.response ? {responsePath: args.response} : {envelopeText: fs.readFileSync(args.envelope, "utf8")}),
             inspect: JSON.parse(fs.readFileSync(args.inspect, "utf8")),
             request: JSON.parse(bytes.toString("utf8")),
             requestSha256: crypto.createHash("sha256").update(bytes).digest("hex"),
