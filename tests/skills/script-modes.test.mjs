@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {existsSync, readFileSync} from "node:fs";
+import {existsSync, readFileSync, statSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {it} from "vitest";
@@ -24,5 +24,18 @@ it("commits every tracked script with a shebang as executable", () => {
         .filter(match => match[1] !== "100755")
         .map(match => match[2]);
 
+    assert.deepEqual(missing, []);
+});
+
+// Include newly authored, unstaged skills: their source modes are the modes a
+// selective installer receives before the files enter Git's index.
+it("keeps every available skill script with a shebang executable on disk", () => {
+    const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".agents/skills", "distribution"], {
+        cwd: ROOT, encoding: "utf8",
+    }).split("\0").filter(Boolean);
+    const missing = [...new Set(files)]
+        .filter(file => /\.(?:mjs|cjs|js|sh)$/.test(file) && existsSync(path.join(ROOT, file)))
+        .filter(file => readFileSync(path.join(ROOT, file), "utf8").startsWith("#!"))
+        .filter(file => !(statSync(path.join(ROOT, file)).mode & 0o111));
     assert.deepEqual(missing, []);
 });

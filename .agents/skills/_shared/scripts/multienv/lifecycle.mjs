@@ -1,0 +1,1661 @@
+import {samePath} from "./git.mjs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+
+import {rm} from "node:fs/promises";
+
+import path from "node:path";
+
+import process from "node:process";
+
+import {randomUUID} from "node:crypto";
+
+
+export function createLifecycle(dependencies, configuration) {
+    const { exec, spawnDetached } = dependencies.exec;
+    const docker = dependencies.docker;
+    const commands = dependencies.commands;
+    const git = dependencies.git;
+    const naming = dependencies.naming;
+    const plans = dependencies.plans;
+    const {adapter, portsForKind} = dependencies.adapter;
+    const registry = dependencies.registry;
+    const {databaseState, ensureDatabaseCredentials, reconcileDatabaseLocked, recoverFailedEmptyLocked} = dependencies.database;
+    const {withInitialization} = dependencies.initialization;
+    const { withLock } = dependencies.lock;
+    const {phase, progressLog, withLifecycleProgress} = dependencies.progress;
+    const { preparePhpactorConfig } = dependencies.phpactor;
+    const {linkSharedAgentTools} = dependencies.agent_runtime;
+    const { withDatabasePreparation, withTemplateCopy } = dependencies.templates;
+    const {resourceLabels, labelsMatch, hasResourceIdentity, volumeGeneration, completionMarker} = dependencies.resources;
+    const {checkpointedEffect} = dependencies.checkpoints;
+    const {assertNotAborted, assertLocksHeld, heldLock, AbortError, isAborted} = dependencies.signals;
+    const {issueResources, inspectIssueContainers, issueContainerStatus, assertTestProjectOwned, assertOwnedResource, assertCurrentResource, resourceGeneration, sameGeneration, actOnResource, directoryEvidence, withinApprovedDirectory} = dependencies.teardown;
+    const {privateWorkers, stopPrivateWorkers} = dependencies.teardown_runtime;
+    const {joinCancelledIndex, processIdentity, sameProcess, stopIndexProcesses, withIndexPriority} = dependencies.index_control;
+    const {discoverAttemptProcesses, stopAttemptProcesses, stopAttemptContainers} = dependencies.resource_attempts;
+    const {withActivationAttempt} = dependencies.activation;
+
+     
+
+
+
+    const edge = dependencies.edge;
+    const {buildTemplate, environmentReferences, readTemplates} = dependencies.templates;
+
+    async function ensureProjectImage(context, step) {
+        if (await docker.imageExists(context.image)) { return {tag: context.image, built: false}; }
+        if (!commands.selected("ensureImage", context.kind).length) { throw new Error("Missing project command: ensureImage."); }
+        await commands.run("ensureImage", context, step);
+        if (!await docker.imageExists(context.image)) { throw new Error(`Project image build did not produce ${context.image}.`); }
+        return {tag: context.image, built: true};
+    }
+
+    function stackContext(paths, worktree, issue, kind, edgeEnabled, options = {}) {
+        const state = registry.readRegistry(paths), environment = registry.findEnvironment(state, issue);
+        return {paths, worktree, issue, kind, edgeEnabled, owner: state.installationId,
+            generation: environment?.runtimeResources?.[kind] ?? null, assertActive: assertNotAborted, ...options};
+    }
+
+    const BUILD_LOG_DIRECTORY = "var/agent/logs";
+    const ENVIRONMENT_JSON = "var/agent/env.json";
+
+    function notifyEvent(notify, event) {
+        notify(event);
+    }
+
+    function worktreePath(paths, issue) {
+        return path.join(paths.worktrees, naming.envAlias(issue));
+    }
+
+    function worktreeBranch(worktree) {
+        return git.currentBranch(worktree);
+    }
+
+    function worktreeForBranch(paths, branch) {
+        return git.worktreeList(paths.main).find(entry => entry.branch === `refs/heads/${branch}`)?.path ?? null;
+    }
+
+    function planEntriesForIssue(root, issue) {
+        return adapter.capabilities.plans ? adapter.operations.readPlans({worktree: root, issue}) : [];
+    }
+
+    function planForIssue(root, issue) {
+        return planEntriesForIssue(root, issue)[0] ?? null;
+    }
+
+    async function ghJson(paths, key, args, cwd = paths.main) {
+        if (!adapter.capabilities.github) { return null; }
+        const cached = registry.readGhCache(paths, key);
+        if (cached !== null) {
+            return cached;
+        }
+        const result = await adapter.operations.github({paths, worktree: cwd}, args);
+        if (result.code !== 0 || !result.stdout) {
+            return null;
+        }
+        const value = JSON.parse(result.stdout);
+        registry.writeGhCache(paths, key, value);
+        return value;
+    }
+
+    async function issueTitle(paths, issue) {
+        const data = await ghJson(paths, `issue-title-${issue}`, ["issue", "view", String(issue), "--json", "title"]);
+        return data?.title ?? null;
+    }
+
+    async function issueState(paths, issue) {
+        const data = await ghJson(paths, `issue-state-${issue}`, ["issue", "view", String(issue), "--json", "state"]);
+        return data?.state ?? null;
+    }
+
+    async function mergedPullRequest(paths, branch) {
+        const data = await ghJson(paths, `pr-merged-${branch}`, ["pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid"]);
+        return Array.isArray(data) && data.length > 0 ? data[0] : null;
+    }
+
+    async function pullRequest(paths, branch) {
+        return ghJson(paths, `pr-${branch}`, ["pr", "view", branch, "--json", "state,headRefOid"]);
+    }
+
+    async function assignIssue(paths, issue) {
+        if (!adapter.capabilities.github) { return false; }
+        const data = await ghJson(paths, `issue-assignees-${issue}`, ["issue", "view", String(issue), "--json", "assignees"]);
+        const viewer = await adapter.operations.github({paths, worktree: paths.main}, ["api", "user", "--jq", ".login"]);
+        const login = viewer.code === 0 ? viewer.stdout : null;
+        if (!login || (data?.assignees ?? []).some(item => item.login === login)) {
+            return false;
+        }
+        const result = await adapter.operations.github({paths, worktree: paths.main}, ["issue", "edit", String(issue), "--add-assignee", "@me"]);
+        return result.code === 0;
+    }
+
+    async function resolveBranch(paths, issue, options, notify) {
+        const snapshot = options.gitSnapshot ?? await git.fetchSnapshot(paths.main);
+        const prefix = "refs/remotes/origin/";
+        const branches = [...new Set([
+            ...git.issueBranches(paths.main, issue).filter(item => item.local).map(item => item.name),
+            ...[...snapshot.refs.keys()].filter(ref => ref.startsWith(prefix) && configuration.matchesBranch(ref.slice(prefix.length), issue)).map(ref => ref.slice(prefix.length)),
+        ])].sort().map(name => ({name}));
+        let branch = options.branch ?? null;
+        if (!branch && branches.length > 1) {
+            throw new Error(`Multiple issue branches: ${branches.map(item => item.name).join(", ")}. Use --branch.`);
+        }
+        if (!branch) {
+            branch = branches[0]?.name ?? null;
+        }
+        if (!branch) {
+            const title = await issueTitle(paths, issue);
+            if (!title) {
+                throw new Error(`Cannot read the title of issue ${issue}; provide --branch explicitly.`);
+            }
+            branch = naming.branchName(issue, title);
+            notifyEvent(notify, {step: "branch", branch, created: true});
+        }
+        if (!configuration.matchesBranch(branch, issue)) { throw new Error("Branch does not match the configured issue branch template."); }
+        const active = worktreeForBranch(paths, branch);
+        if (active) {
+            throw new Error(`Branch ${branch} is already checked out in ${active}.`);
+        }
+        const local = git.branchExists(paths.main, branch);
+        const remote = snapshot.refs.get(`refs/remotes/origin/${branch}`);
+        const warnings = [];
+        if (!local && !remote) {
+            git.git(paths.main, "branch", branch, snapshot.base);
+            warnings.push(`Created ${branch} from ${configuration.baseRef}.`);
+            return {branch, target: branch, head: snapshot.base, kind: "new_branch", warnings, created: true};
+        }
+        if (!local) {
+            return {branch, target: `origin/${branch}`, head: remote, kind: "remote_only", warnings, created: false};
+        }
+        return {branch, target: branch, warnings, created: false};
+    }
+
+
+
+    function coldDatabaseReason(worktree, baseCommit) {
+        return naming.migrationChanges(git.diffNameStatus(worktree, baseCommit, "HEAD"));
+    }
+
+    function assertVolumeOwner(existing, volume, issue, paths, kind) {
+        if (existing && existing[`${configuration.labelPrefix}issue`] !== String(issue)) {
+            throw new Error(`Volume ${volume} is not owned by issue ${issue}.`);
+        }
+        if (hasResourceIdentity(existing)) {
+            resourceLabels(volumeGeneration({labels: existing}));
+            const roles = volume === `${naming.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}` ? ["database-copy", "database-empty"] : ["environment"];
+            if (existing[`${configuration.labelPrefix}protocol`] !== "1"
+                || existing[`${configuration.labelPrefix}installation`] !== registry.readRegistry(paths).installationId
+                || existing[`${configuration.labelPrefix}kind`] !== kind || !roles.includes(existing[`${configuration.labelPrefix}role`])
+                || existing[`${configuration.labelPrefix}template`]) {
+                throw new Error(`Volume ${volume} is not owned by this installation and environment kind.`);
+            }
+        }
+    }
+
+    async function prepareVolumes(paths, issue, kind, template, cold, log) {
+        const state = {};
+        await registry.installationId(paths);
+        const worktree = worktreePath(paths, issue);
+        const lease = heldLock(registry.issueLock(paths, issue));
+        const edgeEnabled = runtimeConfig(paths).tailscaleEnabled;
+        const binding = await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled);
+        const model = await docker.composeModel(worktree, issue, kind, edgeEnabled);
+        for (const name of configuration.volumeNames[kind]) {
+            const labels = model.volumes?.[name]?.labels ?? {};
+            const volume = model.volumes?.[name]?.name ?? `${naming.projectName(issue, kind)}_${name}`;
+            if (volume !== `${naming.projectName(issue, kind)}_${name}` || name === binding.volumeKey && volume !== binding.name || model.volumes?.[name]?.external) {
+                throw new Error("Private volume name does not match the declared Compose binding.");
+            }
+            if (await reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state)) { continue; }
+            const attemptId = randomUUID();
+            const identity = {
+                installationId: await registry.installationId(paths), attemptId, issue, kind,
+                role: name === configuration.database.kinds[kind].volumeKey ? (cold ? "database-empty" : "database-copy") : "environment",
+            };
+            const ownedLabels = {...labels, ...resourceLabels(identity),
+                "com.docker.compose.project": naming.projectName(issue, kind), "com.docker.compose.volume": name};
+            await registry.checkpointAttempt(paths, issue, {
+                id: attemptId, installationId: identity.installationId, operation: "create-volume",
+                volume, identity, applicationExposed: false, templateKey: template.key, databaseImage: template.image,
+            });
+            if (name === configuration.database.kinds[kind].volumeKey) {
+                const database = {stage: cold ? "credentials-pending" : "copying", origin: cold ? "empty" : "template", templateKey: template.key, databaseImage: template.image, identity, applicationExposed: false};
+                Object.assign(state, {db: database});
+                // Persist intent before volume creation/copy, not after preparing TEST.
+                await registry.checkpointDatabase(paths, issue, kind, state.db, template.key);
+            }
+            await docker.ensureVolume(volume, ownedLabels);
+            const created = await docker.inspectVolume(volume);
+            if (created?.status !== "present" || !labelsMatch(created.volume.labels, ownedLabels)) {
+                throw new Error(`Cannot confirm created volume generation: ${volume}`);
+            }
+            if (name === configuration.database.kinds[kind].volumeKey) {
+                await registry.checkpointAttempt(paths, issue, {
+                    ...registry.findEnvironment(registry.readRegistry(paths), issue).attempts[attemptId],
+                    generation: completionMarker(created.volume).generation, creationConfirmed: true,
+                });
+                state.db = {...state.db, generation: created.volume};
+                await registry.checkpointDatabase(paths, issue, kind, state.db, template.key);
+                docker.setDatabaseGeneration(worktree, issue, kind, created.volume);
+            }
+            if (name === configuration.database.kinds[kind].volumeKey && !cold) {
+                await checkpointedEffect("database-copy", async () => {
+                    await withTemplateCopy(paths, template.key, async () => {
+                        await docker.assertTemplateCopySource(template, identity.installationId);
+                        try {
+                            await phase("database-copy", () => docker.copyVolume(template.volume, volume, template.image, log, {generation: created.volume, template, installationId: identity.installationId}), {resource: volume, kind});
+                        } finally {
+                            const attempt = registry.findEnvironment(registry.readRegistry(paths), issue).attempts[attemptId];
+                            await stopAttemptContainers(attempt, {onlyRoles: ["copy-task"]});
+                            await docker.assertTemplateCopySource(template, identity.installationId, {cleanup: true});
+                        }
+                        await docker.publishCompletion(created.volume, template.image, log);
+                    });
+                }, async () => {
+                    state.db = {...state.db, stage: "credentials-pending"};
+                    await registry.checkpointDatabase(paths, issue, kind, state.db, template.key);
+                });
+            }
+        }
+        return state;
+    }
+
+    async function startDatabase(paths, worktree, issue, kind, edgeEnabled, image, log) {
+        const validate = async () => {
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (kind === "test") { await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, environment); }
+            return docker.validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind]);
+        };
+        const start = () => docker.compose(worktree, issue, kind, edgeEnabled, ["up", "-d", "--wait", configuration.stack.services[kind].database], {env: docker.imageEnvironment(kind, image), log});
+        await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled);
+        await validate();
+        let result;
+        try { result = await start(); } catch (error) {
+            if (error instanceof AbortError || isAborted() || error.code === "COMPOSE_PORT_CONFLICT") { throw error; }
+            const template = await recoverFailedEmptyLocked(paths, issue, kind, {lease: heldLock(registry.issueLock(paths, issue)), image});
+            if (!template) { throw error; }
+            await withDatabasePreparation(paths, () => prepareVolumes(paths, issue, kind, template, true, log));
+            await validate();
+            result = await start();
+        }
+        // A mount mismatch after creation must never trigger database recovery.
+        await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent: false});
+        return result;
+    }
+
+    async function prepareProjectDatabase(paths, worktree, issue, kind, edgeEnabled, log, step, image = docker.imageTag(worktree, kind)) {
+        const changes = coldDatabaseReason(worktree, git.mergeBase(worktree, "HEAD", configuration.baseRef));
+        const template = {key: null, image: await docker.databaseImage(worktree, kind, issue, edgeEnabled)};
+        await step(`database-${kind}-volumes`, () => prepareVolumes(paths, issue, kind, template, true, log));
+        await commands.run("prepareDatabase", stackContext(paths, worktree, issue, kind, edgeEnabled, {image, log, cold: changes.changed}), step);
+        return changes;
+    }
+
+    async function prepareDatabases(paths, worktree, issue, baseCommit, notify, log, kinds = ["dev", "test"], step = (_stage, action) => action()) {
+        if (!adapter.capabilities.templates) {
+            const states = {};
+            for (const kind of kinds) {
+                await docker.assertDatabaseMount(worktree, issue, kind, false);
+                states[kind] = await prepareProjectDatabase(paths, worktree, issue, kind, false, log, step);
+            }
+            return {templates: {}, cold: Object.values(states).some(state => state.changed),
+                reasons: [...new Set(Object.values(states).flatMap(state => state.files))], states};
+        }
+        const changes = coldDatabaseReason(worktree, baseCommit);
+        const templates = {};
+        const states = {};
+        await withDatabasePreparation(paths, async preparationLease => {
+            if (kinds.includes("test")) { await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)); }
+            await stopIssueTasks(paths, issue, await registry.installationId(paths), registry.findEnvironment(registry.readRegistry(paths), issue), {kinds});
+            for (const kind of kinds) {
+                const template = await step(`database-${kind}-template`, () => buildTemplate(paths, baseCommit, kind, event => notifyEvent(notify, event), {preparationLease}));
+                templates[kind] = template.key;
+                states[kind] = (await step(`database-${kind}-volumes`, () => prepareVolumes(paths, issue, kind, template, changes.changed, log))).db;
+                await registry.upsertEnvironment(paths, {issue, templates: {...registry.findEnvironment(registry.readRegistry(paths), issue)?.templates, [kind]: template.key}});
+            }
+        });
+        return {templates, cold: changes.changed, reasons: changes.files, states};
+    }
+
+    async function prepareDevDatabases(paths, worktree, issue, notify, log, step) {
+        const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+        const previous = registry.findEnvironment(registry.readRegistry(paths), issue);
+        const kinds = ["dev"];
+        const databases = await prepareDatabases(paths, worktree, issue, baseCommit, notify, log, kinds, step);
+        return {
+            databases,
+            templates: {dev: null, test: null, ...previous?.templates, ...databases.templates},
+        };
+    }
+
+    function runtimeConfig(paths, {activation = false} = {}) {
+        const config = registry.readConfig(paths);
+        if (config.tailscaleEnabled && !adapter.capabilities.edge) {
+            const reason = "Saved edge configuration is enabled but the adapter disables edge; migrate the configuration before activation.";
+            if (activation) { throw new Error(reason); }
+            return {...config, tailscaleEnabled: false, warnings: [reason]};
+        }
+        return config;
+    }
+
+    async function ensureEdgeStarted(paths, config, log) {
+        if (!adapter.capabilities.edge || !config.tailscaleEnabled) {
+            return;
+        }
+        const ready = await edge.edgeReady(paths);
+        if (!ready.ready) {
+            throw new Error("Tailscale is enabled but no auth key or saved node state exists. See docs/ENVIRONMENTS.md.");
+        }
+        await edge.startEdge(paths, log);
+    }
+
+    async function startDev(paths, issue, worktree, edgeEnabled, image, log, step, cold = false) {
+        const environment = {env: docker.imageEnvironment("dev", image), log};
+        await step("database-dev-start", () => startDatabase(paths, worktree, issue, "dev", edgeEnabled, image, log));
+        await step("database-dev-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "dev", edgeEnabled, image));
+        await docker.validateEnvironmentIdentity(worktree, issue, "dev", edgeEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.dev);
+        await step("services-dev", () => docker.compose(worktree, issue, "dev", edgeEnabled, [...configuration.stack.profiles.dev.flatMap(profile => ["--profile", profile]), "up", "-d", "--remove-orphans"], environment));
+        await commands.run("devDependencies", stackContext(paths, worktree, issue, "dev", edgeEnabled, {image, log, cold}), step);
+    }
+
+
+    function readEnvJson(worktree) {
+        const filename = path.join(worktree, ENVIRONMENT_JSON);
+        return existsSync(filename) ? JSON.parse(readFileSync(filename, "utf8")) : {};
+    }
+
+    function writeEnvironmentJson(worktree, issue, details) {
+        const filename = path.join(worktree, ENVIRONMENT_JSON);
+        mkdirSync(path.dirname(filename), {recursive: true});
+        registry.atomicWrite(filename, `${JSON.stringify({version: 1, issue, worktree, ...details}, null, 2)}\n`);
+    }
+
+    function ensureBuildLog(paths, issue) {
+        if (progressLog()) { return progressLog(); }
+        const directory = path.join(paths.main, BUILD_LOG_DIRECTORY);
+        mkdirSync(directory, {recursive: true, mode: 0o700});
+        return path.join(directory, `env-${issue}-${Date.now()}.log`);
+    }
+
+    async function serveIssues(paths) {
+        const environments = registry.readRegistry(paths).environments;
+        const running = [];
+        for (const environment of environments) {
+            if (!environment.removal && await docker.containerRunning(naming.projectName(environment.issue, "dev"), configuration.stack.services.dev.web)) {
+                running.push(environment.issue);
+            }
+        }
+        return running;
+    }
+
+    async function refreshServe(paths, edgeEnabled) {
+        if (!edgeEnabled) {
+            return null;
+        }
+        return edge.writeServeConfiguration(paths, () => serveIssues(paths));
+    }
+
+    async function memoryWarning(paths, config) {
+        const available = docker.availableMemoryMb();
+        if (available === null || available >= config.memoryWarnMb) {
+            return null;
+        }
+        const environments = registry.readRegistry(paths).environments;
+        const running = [];
+        for (const environment of environments) {
+            if ((await docker.runningContainersForIssue(environment.issue)).length > 0) {
+                running.push(environment.issue);
+            }
+        }
+        const suffix = running.length ? ` Running environments: ${running.map(issue => naming.envAlias(issue)).join(", ")}.` : "";
+        return `Available memory ${available} MiB is below ${config.memoryWarnMb} MiB.${suffix} Run bin/env down <n> to free memory.`;
+    }
+
+    function checkPorts(paths, issue, kind = "dev") {
+        return dependencies.port_admission.checkPorts(adapter, registry, docker, paths, issue, kind);
+    }
+
+    async function cleanupCandidates(paths, inspectDocker = true, warnings = null) {
+        const environments = registry.readRegistry(paths).environments;
+        const candidates = [];
+        for (const environment of environments) {
+            const reasons = environment.removal ? ["unfinished removal"] : [];
+            const merged = await mergedPullRequest(paths, environment.branch);
+            if (merged) {
+                reasons.push(`merged pull request #${merged.number}`);
+            }
+            if ((await issueState(paths, environment.issue)) === "CLOSED") {
+                reasons.push("closed issue");
+            }
+            try {
+                if (git.tracksOwnRemoteBranch(paths.main, environment.branch) && !(await git.remoteBranchExists(paths.main, environment.branch))) {
+                    reasons.push("remote branch deleted");
+                }
+            } catch (error) {
+                if (!warnings) { throw error; }
+                warnings.push(`Cleanup candidates incomplete for issue ${environment.issue}: ${error.message}`);
+            }
+            if (reasons.length > 0) {
+                candidates.push({type: "environment", issue: environment.issue, reasons});
+            }
+        }
+        const known = new Set(environments.map(item => Number(item.issue)));
+        for (const issue of inspectDocker && (adapter.capabilities.dev || adapter.capabilities.test) ? await docker.labeledIssues() : []) {
+            if (!known.has(issue)) {
+                candidates.push({type: "orphan", issue, reasons: ["labeled resources without registry entry"]});
+            }
+        }
+        try {
+            if (!adapter.capabilities.templates) { return candidates; }
+            const used = environmentReferences(registry.readRegistry(paths), registry.worktreeIssueNames(paths));
+            for (const item of git.gcCandidates(readTemplates(paths), used)) {
+                candidates.push({type: "template", kind: item.kind, key: item.key, reasons: ["unused template"]});
+            }
+        } catch {
+        // A broken catalog is reported by gc; listing commands stay read-only.
+        }
+        return candidates;
+    }
+
+    async function safetyReasons(paths, issue, worktree, branch) {
+        const reasons = [];
+        const dirty = git.statusEntries(worktree);
+        if (dirty.length > 0) {
+            const sample = dirty.slice(0, 5).map(line => line.slice(3));
+            reasons.push(`${dirty.length} uncommitted change(s): ${sample.join(", ")}`);
+        }
+        const head = git.headOid(worktree);
+        let remote;
+        try { remote = await git.confirmedRemoteTip(paths.main, branch); }
+        catch (error) { reasons.push(`Cannot confirm remote branch history: ${error.message}`); return reasons; }
+        if (remote) {
+            if (!git.isAncestor(worktree, head, remote)) {
+                const count = git.gitOptional(worktree, "rev-list", "--count", `${remote}..HEAD`) ?? "?";
+                reasons.push(`${count} unpushed commit(s)`);
+            }
+        } else if (adapter.capabilities.github) {
+            const pr = await pullRequest(paths, branch);
+            const merged = pr?.state === "MERGED" && pr.headRefOid === head ? pr : await mergedPullRequest(paths, branch);
+            if (!merged || merged.headRefOid !== head) {
+                reasons.push("local HEAD is not the head of a merged pull request");
+            }
+        }
+        const plan = planForIssue(worktree, issue) ?? planForIssue(paths.main, issue);
+        const next = plan ? naming.nextUnfinishedWp(plan.content) : null;
+        if (next) {
+            reasons.push(`plan has unfinished work package ${next}`);
+        }
+        return reasons;
+    }
+
+    function stashConflictFiles(worktree) {
+        const entries = git.statusEntries(worktree);
+        return entries.map(line => line.slice(3).trim()).filter(Boolean).slice(0, 20);
+    }
+
+    async function removeWorktree(paths, worktree, {approval, excluded = [], log, cleanup} = {}) {
+        await exec("git", ["worktree", "remove", "--force", worktree], {cwd: paths.main, allowFailure: true});
+        if (existsSync(worktree)) {
+            assertLocksHeld();
+            try { await rm(worktree, {recursive: true, force: true}); }
+            catch (error) { await recoverWorktreePermissions(paths, worktree, {approval, excluded, log, cleanup}, error); }
+            await exec("git", ["worktree", "remove", "--force", worktree], {cwd: paths.main, allowFailure: true});
+        }
+        if (git.worktreeList(paths.main).some(entry => samePath(entry.path, worktree))) { throw new Error(`Worktree registration remains: ${worktree}`); }
+        if (existsSync(worktree)) { throw new Error(`Worktree remains: ${worktree}`); }
+    }
+
+    function changedFiles(root) {
+        return git.statusEntries(root).map(line => line.slice(3));
+    }
+
+    function stashMessage(issue) { return `bin/env: przeniesienie do issue ${issue}`; }
+
+    // Snapshots include ignored-independent tracked and untracked changes, with Git
+    // doing the quoting. They let retry prove application without applying twice.
+    function moveSnapshot(root) {
+        const files = git.gitRaw(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0").filter(Boolean);
+        return git.digest([...new Set(files)].sort().map(relative => {
+            const filename = path.join(root, relative);
+            if (!existsSync(filename)) { return [relative, null]; }
+            const info = lstatSync(filename);
+            return [relative, info.isSymbolicLink() ? `symlink:${readlinkSync(filename)}` : git.digest(readFileSync(filename).toString("base64")), info.mode & 0o777];
+        }));
+    }
+
+    async function moveIsApplied(paths, worktree, intent) {
+        if (git.git(worktree, "ls-files", "--unmerged")) { return false; }
+        const patch = git.gitRaw(paths.main, "diff", "--binary", `${intent.stash}^1`, intent.stash);
+        if (patch) {
+            const result = await exec("git", ["apply", "--check", "--reverse", "-"], {cwd: worktree, input: patch, allowFailure: true});
+            if (result.code !== 0) { return false; }
+        }
+        const untracked = git.gitOptional(paths.main, "rev-parse", "--verify", `${intent.stash}^3`);
+        if (!untracked) { return true; }
+        return git.gitRaw(paths.main, "ls-tree", "-rz", untracked).split("\0").filter(Boolean).every(entry => {
+            const [meta, relative] = entry.split("\t"), filename = path.join(worktree, relative);
+            return existsSync(filename) && !lstatSync(filename).isSymbolicLink() && git.git(worktree, "hash-object", "--", relative) === meta.split(" ")[2];
+        });
+    }
+
+    function stashesByToken(root, token) {
+        return git.gitRaw(root, "stash", "list", "--format=%H %gs").split("\n")
+            .filter(line => line.split(" ").slice(1).includes(token)).map(line => line.split(" ")[0]);
+    }
+
+    async function moveChangesToWorktree(paths, worktree, issue, observe = async () => { return; }) {
+        let intent = registry.findEnvironment(registry.readRegistry(paths), issue)?.move;
+        if (intent && intent.stage !== "complete") {
+            if (intent.worktree !== worktree) { throw new Error("Move target differs from recorded intent; stash preserved."); }
+            // Recover the specific stash even if the process died before recording its SHA.
+            if (!intent.stash) { intent = await recoverMoveStash(paths, issue, intent); }
+            if (intent.stage === "applied") {
+            // A durable applied checkpoint proves we must never reapply, even
+            // when the user subsequently edits the destination.
+                await registry.checkpointIntent(paths, issue, "move", {stage: "complete"});
+                return intent.files;
+            }
+            if (await moveIsApplied(paths, worktree, intent)) {
+                await registry.checkpointIntent(paths, issue, "move", {stage: "complete"});
+                return intent.files;
+            }
+            if (moveSnapshot(worktree) !== intent.before) {
+            // Partial or conflicting application never authorizes reset/clean.
+                throw new Error(`Interrupted move to ${worktree} needs confirmation; stash ${intent.stash} preserved. Nothing was overwritten.`);
+            }
+        } else {
+            const files = changedFiles(paths.main);
+            if (!files.length) { return []; }
+            const own = changedFiles(worktree);
+            if (own.length) { throw new Error(`Cannot move changes to ${worktree}: it has its own uncommitted changes (${own.slice(0, 5).join(", ")}). Nothing was moved.`); }
+            const token = randomUUID();
+            await registry.checkpointIntent(paths, issue, "move", {token, worktree, files, source: moveSnapshot(paths.main), before: moveSnapshot(worktree), stage: "intent", stash: null});
+            await git.stashPush(paths.main, `${stashMessage(issue)} ${token}`);
+            await observe("move:after-stash");
+            // The stash stack is shared with other worktrees and sessions: identify
+            // our entry by its token, never by whatever is on top of refs/stash.
+            const matches = stashesByToken(paths.main, token);
+            if (matches.length !== 1) { throw new Error(`Cannot identify the move stash (token ${token}); both checkouts preserved.`); }
+            intent = await registry.checkpointIntent(paths, issue, "move", {stash: matches[0], stage: "stashed"});
+        }
+        try { await git.stashApply(worktree, intent.stash); }
+        catch (error) { throw new Error(`Cannot move changes to ${worktree}; stash ${intent.stash} preserved. Conflicting files: ${changedFiles(worktree).join(", ")}. ${String(error.stderr ?? "").trim()}`); }
+        await observe("move:after-apply");
+        await registry.checkpointIntent(paths, issue, "move", {stage: "applied", after: moveSnapshot(worktree)});
+        // The retained stash is the recovery copy; it is never dropped implicitly.
+        await registry.checkpointIntent(paths, issue, "move", {stage: "complete"});
+        return intent.files;
+    }
+
+    async function finishCreation(paths, issue, worktree, intent, observe) {
+        const entry = git.worktreeList(paths.main).find(item => samePath(item.path, worktree));
+        if (!entry || entry.branch !== `refs/heads/${intent.branch}` || git.headOid(worktree) !== intent.head) {
+            throw new Error(`Cannot confirm partial worktree ${worktree}; existing files preserved.`);
+        }
+        const entries = git.gitRaw(worktree, "ls-tree", "-rz", intent.head).split("\0").filter(Boolean);
+        const managed = new Map(entries.map(treeEntry => { const [meta, relative] = treeEntry.split("\t"); return [relative, meta.split(" ")]; }));
+        const visit = directory => {
+            readdirSync(directory).forEach(name => {
+                const filename = path.join(directory, name), relative = path.relative(worktree, filename);
+                if (relative === ".git") { return; }
+                const info = lstatSync(filename);
+                if (info.isDirectory()) {
+                    if (![...managed.keys()].some(item => item.startsWith(`${relative}/`))) { throw new Error(`Unconfirmed directory ${relative}; files preserved.`); }
+                    visit(filename); return;
+                }
+                const expected = managed.get(relative);
+                if (!expected || (expected[0] === "120000"
+                    ? !info.isSymbolicLink() || readlinkSync(filename) !== git.gitRaw(worktree, "show", `${intent.head}:${relative}`)
+                    : !info.isFile() || git.git(worktree, "hash-object", "--", relative) !== expected[2] || Boolean(info.mode & 0o111) !== (expected[0] === "100755"))) {
+                    throw new Error(`Cannot repair partial checkout: ${relative} contains unconfirmed work. Files preserved.`);
+                }
+            });
+        };
+        visit(worktree);
+        await exec("git", ["read-tree", intent.head], {cwd: worktree});
+        const missing = [...managed.keys()].filter(relative => !existsSync(path.join(worktree, relative)));
+        if (missing.length) { await exec("git", ["checkout-index", "-z", "--stdin"], {cwd: worktree, input: `${missing.join("\0")}\0`}); }
+        await observe("creation:after-checkout");
+        restoreIssueUpstream(paths.main, intent);
+        await registry.checkpointIntent(paths, issue, "creation", {stage: "complete"});
+    }
+
+    // Resume from the recorded source, but never accept a changed branch tip.
+    function resumedBranch(paths, intent) {
+        const branch = intent.branch;
+        const target = git.branchExists(paths.main, branch) ? branch : (intent.source ?? `origin/${branch}`);
+        if (git.git(paths.main, "rev-parse", target) !== intent.head) {
+            throw new Error("Branch head differs from creation intent; existing files preserved.");
+        }
+        return {branch, target, warnings: [], created: false};
+    }
+
+    async function createEnvironment(paths, issue, options, notify = () => null) {
+        const worktree = worktreePath(paths, issue), observe = options.observe ?? (async () => { return; });
+        let intent = registry.findEnvironment(registry.readRegistry(paths), issue)?.creation;
+        if (existsSync(worktree) && (!intent || intent.stage === "complete")) { throw new Error(`Worktree ${worktree} already exists.`); }
+        const resolved = intent && intent.stage !== "complete" ? resumedBranch(paths, intent) : await resolveBranch(paths, issue, options, notify);
+        if (!intent || intent.stage === "complete") {
+            intent = await registry.checkpointIntent(paths, issue, "creation", {stage: "intent", setupComplete: false, worktree, branch: resolved.branch, source: resolved.target, head: resolved.head ?? git.git(paths.main, "rev-parse", resolved.target)});
+        }
+        await observe("creation:after-intent");
+        if (intent.worktree !== worktree) { throw new Error("Worktree path differs from creation intent."); }
+        if (!existsSync(worktree)) {
+            const args = ["worktree", "add", "--no-checkout"];
+            if (resolved.target.startsWith("origin/")) { args.push("-b", resolved.branch, worktree, intent.head); }
+            else { args.push(worktree, resolved.branch); }
+            await exec("git", args, {cwd: paths.main});
+            await observe("creation:after-worktree");
+        }
+        restoreIssueUpstream(paths.main, intent);
+        await finishCreation(paths, issue, worktree, intent, observe);
+        if (options.updateGit) { await options.updateGit(worktree, resolved.branch, resolved.kind); }
+        const moved = options.moveChanges ? await moveChangesToWorktree(paths, worktree, issue, observe) : [];
+        if (adapter.capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
+        await commands.prepareWorkspace({paths, worktree, issue});
+        await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true});
+        return {metadata: resolved, worktree, moved};
+    }
+
+    function restoreIssueUpstream(main, intent) {
+    // A pinned SHA start point sets no upstream; restore the tracking a remote-only branch had before.
+        if (intent.source?.startsWith("origin/") && !git.tracksOwnRemoteBranch(main, intent.branch) && git.remoteHead(main, intent.branch)) {
+            git.git(main, "branch", `--set-upstream-to=${intent.source}`, intent.branch);
+        }
+    }
+
+    function validateExistingWorktree(main, worktree, environment, requestedBranch) {
+        const entry = git.worktreeList(main).find(item => samePath(item.path, worktree));
+        if (!entry || entry.branch !== `refs/heads/${worktreeBranch(worktree)}` || environment?.branch && entry.branch !== `refs/heads/${environment.branch}`) { throw new Error(`Directory ${worktree} is not a registered issue worktree; files preserved.`); }
+        const branch = worktreeBranch(worktree);
+        if (!branch || requestedBranch && requestedBranch !== branch || environment?.worktree && path.resolve(environment.worktree) !== worktree) {
+            throw new Error("Existing worktree identity does not match the requested issue branch.");
+        }
+        return branch;
+    }
+
+    async function existingWorktree(paths, worktree, issue, options) {
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        if (lstatSync(worktree).isSymbolicLink()) { throw new Error("Worktree path is a symlink; files preserved."); }
+        const intent = environment?.creation;
+        if (intent && intent.stage !== "complete") { await finishCreation(paths, issue, worktree, intent, options.observe ?? (async () => { return; })); }
+        const branch = validateExistingWorktree(paths.main, worktree, environment, options.branch);
+        if (intent) { restoreIssueUpstream(paths.main, intent); }
+        if (options.updateGit) { await options.updateGit(worktree, branch); }
+        if (!environment?.runtimeMode) { await restoreEnvironmentDescription(paths, worktree, issue); }
+        if (intent && !intent.setupComplete) {
+            if (adapter.capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
+        }
+        await commands.prepareWorkspace({paths, worktree, issue});
+        if (intent && !intent.setupComplete) { await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true}); }
+    }
+
+    function mainDirtyHint(issue, worktree, dirty) {
+        if (dirty.length === 0) {
+            return null;
+        }
+        if (changedFiles(worktree).length > 0) {
+            return "Uncommitted main-checkout changes stay in the main checkout; --move-changes requires a clean issue worktree.";
+        }
+        return `Uncommitted main-checkout changes stay in the main checkout; run bin/env up ${issue} --move-changes to move them.`;
+    }
+
+    // Worktree preparation deliberately has no Docker dependency.
+    async function prepare(paths, issueValue, options = {}, notify = () => null) {
+        await commands.validate(paths.main);
+        return withLifecycleProgress(paths, naming.assertIssue(issueValue), "prepare", () => withGitUpdate(paths, issueValue, options, notify, (p, i, o, n) => priorityActivation(p, i, "prepare", () => prepareLocked(p, i, o, n), n)));
+    }
+
+    async function priorityActivation(paths, issue, kind, callback, notify = () => null) {
+        const worktree = worktreePath(paths, issue);
+        if (!adapter.capabilities.indexing) { return callback(); }
+        const enqueue = (generation, state) => phase("index-queue", () => queueIndexBuild(paths, worktree, issue, generation, state));
+        return withIndexPriority(worktree, kind, callback, {notify, resumeIndex: enqueue, completeActivation: enqueue});
+    }
+
+    async function withGitUpdate(paths, issueValue, options, notify, callback) {
+        const result = git.gitUpdateResult();
+        let branch = null, worktree = null;
+        let currentSnapshot;
+        try {
+            return await callback(paths, issueValue, {...options, gitPreflight: async () => {
+                try {
+                    const snapshot = await phase("git-fetch", () => git.fetchSnapshot(paths.main));
+                    currentSnapshot = snapshot;
+                    result.fetch = "ok"; result.base_sha = snapshot.base;
+                    return snapshot;
+                } catch (error) { result.fetch = "error"; result.reason = "fetch_failed"; throw error; }
+            }, updateGit: async (root, name, kind) => {
+                worktree = root; branch = name;
+                await phase("git-update", () => git.updateIssueBranch(root, currentSnapshot, name, result, kind));
+            }, gitResult: result}, notify);
+        } catch (error) {
+            if (!result.continued && result.sync === "not_needed") { result.sync = "error"; }
+            if (!result.continued) { result.message = `Branch update stopped: ${error.message}`; }
+            else { result.message += ` Setup stopped: ${error.message}`; }
+            error.gitUpdatePayload = {issue: issueValue, branch, worktree, git_update: result, error: error.message};
+            throw error;
+        }
+    }
+
+    function prepareInfrastructureEnabled(issue) {
+        return Object.assign(new Error(`Environment ${issue} has runtime state or an unfinished activation/removal; reconcile that state before prepare can rewrite its files.`), {code: "PREPARE_INFRASTRUCTURE_ENABLED"});
+    }
+
+    async function prepareLocked(paths, issueValue, inputOptions = {}, notify = () => null) {
+        const issue = naming.assertIssue(issueValue);
+        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const worktree = worktreePath(paths, issue);
+            const previous = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (previous && !purePrepared(previous) && (previous.runtimeMode || previous.infrastructureAttempted || previous.activation || previous.removal)) {
+                throw prepareInfrastructureEnabled(issue);
+            }
+            const gitSnapshot = await inputOptions.gitPreflight();
+            const options = {...inputOptions, gitSnapshot};
+            let branch;
+            let moved = [];
+            if (existsSync(worktree)) {
+                await existingWorktree(paths, worktree, issue, options);
+                const restored = registry.findEnvironment(registry.readRegistry(paths), issue);
+                if (restored && !purePrepared(restored) && (restored.runtimeMode || restored.infrastructureAttempted || restored.activation || restored.removal)) { throw prepareInfrastructureEnabled(issue); }
+                branch = worktreeBranch(worktree);
+                if (!branch) {
+                    throw new Error("Existing worktree is detached; refusing to reuse it.");
+                }
+                if (options.moveChanges) {
+                    moved = await moveChangesToWorktree(paths, worktree, issue, options.observe);
+                }
+            } else {
+                const result = await createEnvironment(paths, issue, options, notify);
+                branch = result.metadata.branch;
+                moved = result.moved;
+            }
+            if (adapter.capabilities.indexing) { linkSharedAgentTools(worktree, paths.main); }
+            if (adapter.capabilities.indexing) { await phase("configuration-phpactor", () => preparePhpactorConfig(paths, worktree, {log: progressLog()})); }
+            const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+            await commands.environmentFiles({paths, worktree, issue, edgeEnabled: false, nodeName: null, images, title: await issueTitle(paths, issue) ?? "", runtimeMode: "prepared"});
+            const details = {
+                branch, worktree, projectBase: naming.projectBase(issue), runtimeMode: "prepared",
+                templates: previous?.templates ?? {dev: null, test: null}, createdAt: previous?.createdAt ?? new Date().toISOString(),
+            };
+            await registry.upsertEnvironment(paths, {issue, ...details});
+            writeEnvironmentJson(worktree, issue, details);
+            return {issue, ...details, environment: "prepared", moved_changes: moved, git_update: options.gitResult,
+                main_dirty: git.statusEntries(paths.main).map(line => line.slice(3))};
+        });
+    }
+
+    async function up(paths, issueValue, options = {}, notify = () => null) {
+        await commands.validate(paths.main);
+        runtimeConfig(paths, {activation: true});
+        return withLifecycleProgress(paths, naming.assertIssue(issueValue), "up", () => withGitUpdate(paths, issueValue, options, notify, (p, i, o, n) => priorityActivation(p, i, "up", () => upLocked(p, i, o, n), n)));
+    }
+
+    async function upLocked(paths, issueValue, inputOptions = {}, notify = () => null) {
+        const issue = naming.assertIssue(issueValue);
+        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const config = runtimeConfig(paths, {activation: true});
+            const gitSnapshot = await inputOptions.gitPreflight?.();
+            const options = {...inputOptions, gitSnapshot};
+            const worktree = worktreePath(paths, issue);
+            if (!options.gitPreflight && !existsSync(worktree)) { throw new Error("Issue worktree missing; run explicit prepare or up before changing edge configuration."); }
+            let resolved;
+            let moved = [];
+            if (existsSync(worktree)) {
+                await existingWorktree(paths, worktree, issue, options);
+                const branch = worktreeBranch(worktree);
+                if (!branch) {
+                    throw new Error("Existing worktree is detached; refusing to reuse it.");
+                }
+                resolved = {branch, target: branch, warnings: [], created: false};
+                if (options.moveChanges) {
+                    moved = await moveChangesToWorktree(paths, worktree, issue, options.observe);
+                }
+            } else {
+                const result = await createEnvironment(paths, issue, options, notify);
+                resolved = result.metadata;
+                moved = result.moved;
+            }
+            const log = ensureBuildLog(paths, issue);
+            await registry.upsertEnvironment(paths, {issue, branch: resolved.branch, worktree, projectBase: naming.projectBase(issue)});
+            return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "dev", log, async step => {
+                const currentDirty = git.statusEntries(paths.main).map(line => line.slice(3));
+                if (adapter.capabilities.indexing) { linkSharedAgentTools(worktree, paths.main); }
+                await step("configuration", async () => {
+                    if (adapter.capabilities.indexing) { await preparePhpactorConfig(paths, worktree, {log}); }
+                    await commands.prepareFiles({paths, worktree, issue, kind: "dev", log}, step);
+                });
+                await registry.checkpointIntent(paths, issue, "activation", {mode: "full", stage: "intent"});
+                await registry.upsertEnvironment(paths, {issue, infrastructureAttempted: true});
+                const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+                await step("edge", () => ensureEdgeStarted(paths, config, log));
+                const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
+                await commands.environmentFiles({paths, worktree, issue, kind: "dev", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title: await issueTitle(paths, issue) ?? ""}, step);
+                await step("image-dev", () => ensureProjectImage(stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}), step));
+                await step("ports", () => checkPorts(paths, issue));
+                const cache = {kind: "cache", status: "initialized"};
+                await step("dependency-caches", () => withLock(registry.cacheLock(paths), "shared", async () => {
+                    await commands.run("initializeCaches", stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}), step);
+                }));
+                notifyEvent(notify, cache);
+                await step("identity-dev", () => docker.prepareEnvironmentIdentity(paths, worktree, issue, "dev", config.tailscaleEnabled));
+                const {databases, templates} = await prepareDevDatabases(paths, worktree, issue, notify, log, step);
+                await registry.upsertEnvironment(paths, {
+                    issue,
+                    branch: resolved.branch,
+                    worktree,
+                    projectBase: naming.projectBase(issue),
+                    templates,
+                });
+                await startDev(paths, issue, worktree, config.tailscaleEnabled, images.dev, log, step, databases.cold);
+                await step("http-dev", async () => {
+                    if (!(await docker.readiness({issue, kind: "dev"}))) {
+                        throw new Error(`Application did not respond at ${docker.readinessAddress(issue, "dev")}.`);
+                    }
+                });
+                const tailnet = config.tailscaleEnabled ? naming.tailnetAddress(nodeName, issue) : null;
+                await step("finalize", () => registry.upsertEnvironment(paths, {issue, runtimeMode: "full"}));
+                const details = {
+                    runtimeMode: "full",
+                    branch: resolved.branch,
+                    projectBase: naming.projectBase(issue),
+                    projects: {dev: naming.projectName(issue, "dev"), test: naming.projectName(issue, "test")},
+                    ports: naming.ports(issue),
+                    addresses: {local: naming.localAddress(issue), tailnet},
+                    edge: config.tailscaleEnabled,
+                    plans: planEntriesForIssue(worktree, issue).map(entry => entry.relative),
+                    createdAt: new Date().toISOString(),
+                };
+                writeEnvironmentJson(worktree, issue, details);
+                await refreshServe(paths, config.tailscaleEnabled);
+                await registry.checkpointIntent(paths, issue, "activation", {stage: "complete"});
+                const warnings = [...resolved.warnings];
+                const memory = await memoryWarning(paths, config);
+                if (memory) {
+                    warnings.push(memory);
+                }
+                const assignee = await assignIssue(paths, issue);
+                const result = {
+                    issue,
+                    ...(options.gitResult ? {git_update: options.gitResult} : {}),
+                    worktree,
+                    branch: resolved.branch,
+                    ...details,
+                    main_dirty: currentDirty,
+                    main_dirty_hint: mainDirtyHint(issue, worktree, currentDirty),
+                    moved_changes: moved,
+                    assignee_added: assignee,
+                    cold_database: databases.cold,
+                    cold_database_reasons: databases.reasons,
+                    warnings,
+                    log: path.relative(paths.main, log),
+                };
+                const candidates = await cleanupCandidates(paths);
+                result.cleanup_candidates = candidates;
+                result.cleanup_hint = candidates.length ? "bin/env gc --apply" : null;
+                return result;
+            }));
+        });
+    }
+
+    async function stopIssueTasks(paths, issue, installationId, environment, {kinds = ["dev", "test"]} = {}) {
+        const attempts = new Map();
+        for (const kind of kinds) {
+            const identity = {issue, kind, volume: `${naming.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}`, project: naming.projectName(issue, kind)};
+            const found = await discoverAttemptProcesses(installationId, identity);
+            for (const id of await docker.databaseTaskAttempts(installationId, issue, kind)) { attempts.set(id, {id, installationId, identity}); }
+            // Only project-only read commands are ignored. Untagged exec, run and
+            // other commands block an unfinished attempt until the user stops them.
+            for (const item of found.filter(value => !value.ambiguous && value.attemptId)) {
+                attempts.set(item.attemptId, {id: item.attemptId, installationId, identity});
+            }
+            for (const item of Object.values(environment?.attempts ?? {}).filter(value => value.installationId === installationId && value.identity?.kind === kind)) {
+                attempts.set(item.id, {id: item.id, installationId, identity});
+            }
+        }
+        if (kinds.includes("dev") && environment?.removal?.cleanup) {
+            attempts.set(environment.removal.id, {id: environment.removal.id, installationId, nativeOnly: true, identity: {issue, kind: "dev", volume: `${naming.projectName(issue, "dev")}_${configuration.database.kinds.dev.volumeKey}`, project: naming.projectName(issue, "dev")}});
+        }
+        for (const attempt of attempts.values()) {
+            await stopAttemptProcesses(attempt);
+            if (!attempt.nativeOnly) { await stopAttemptContainers(attempt, {onlyRoles: ["copy-task"]}); }
+        }
+    }
+
+    async function stopPrivateTools(paths, issue, worktree) {
+        if (!adapter.capabilities.indexing) { return; }
+        const evidence = await privateWorkers(worktree);
+        if (evidence.length) { await registry.upsertEnvironment(paths, {issue, privateWorkers: evidence}); }
+        if (existsSync(worktree) && git.gitOptional(worktree, "rev-parse", "--show-toplevel") === worktree) { await stopAgentTools(worktree); }
+        await stopPrivateWorkers(worktree, evidence);
+    }
+
+    function purePrepared(environment) {
+        return environment?.runtimeMode === "prepared" && !environment.infrastructureAttempted && !environment.activation && !environment.removal;
+    }
+
+    async function down(paths, issueValue) {
+        const issue = naming.assertIssue(issueValue);
+        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const worktree = worktreePath(paths, issue), config = runtimeConfig(paths);
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            const installationId = purePrepared(environment) ? null : await registry.installationId(paths);
+            const preflight = purePrepared(environment) ? null : await inspectIssueContainers(issue);
+            const errors = [...(preflight?.inspectionErrors ?? []).map(error => JSON.stringify(error))];
+            for (const item of preflight?.containers ?? []) {
+                try { await assertCurrentResource(item, issue, installationId, environment); }
+                catch (error) {
+                    errors.push(JSON.stringify({name: item.value.Name?.replace(/^\//, "") ?? item.id,
+                        kind: item.labels[`${configuration.labelPrefix}kind`] ?? dependencies.teardown.containerProjectKind(item, issue), reason: error.message}));
+                }
+            }
+            if (errors.length) { throw new Error(`Environment ${issue} stop incomplete: ${errors.join("; ")}`); }
+            const attempt = async action => { try { await action(); } catch (error) { errors.push(error.message); } };
+            await attempt(() => stopPrivateTools(paths, issue, worktree));
+            if (purePrepared(environment)) {
+                if (errors.length) { throw new Error(errors.join("; ")); }
+                return {issue, status: "prepared"};
+            }
+            await attempt(() => stopIssueTasks(paths, issue, installationId, environment));
+            const snapshot = preflight;
+            errors.push(...snapshot.inspectionErrors.map(error => JSON.stringify(error)));
+            for (const item of snapshot.containers) {
+                await attempt(async () => {
+                    await assertCurrentResource(item, issue, installationId, environment);
+                    await actOnResource(item, "stop", {issue, installationId, environment});
+                });
+            }
+            const remaining = await issueContainerStatus(issue, installationId, environment);
+            errors.push(...remaining.inspectionErrors.map(error => JSON.stringify(error)));
+            for (const item of remaining.containers.filter(container => container.value.State.Running)) {
+                const residual = remaining.residuals.find(value => value.id === item.id);
+                errors.push(JSON.stringify(residual ?? {id: item.id, name: item.value.Name ?? item.id, reason: "Container remains running."}));
+            }
+            await attempt(() => refreshServe(paths, config.tailscaleEnabled));
+            if (errors.length) { throw new Error(`Environment ${issue} stop incomplete: ${errors.join("; ")}`); }
+            return {issue, status: "stopped"};
+        });
+    }
+
+    async function stopAgentTools(...args) {
+        if (!adapter.capabilities.indexing) { return; }
+        return dependencies.index_control.stopAgentTools(...args);
+    }
+
+    async function deleteIndex(...args) {
+        if (!adapter.capabilities.indexing) { return; }
+        return dependencies.index_control.deleteIndex(...args);
+    }
+
+    async function destroyLocked(paths, issue, options, log) {
+        const worktree = worktreePath(paths, issue), config = runtimeConfig(paths);
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        const offline = removalIsOffline(environment);
+        const installationId = await registry.installationId(paths);
+        const errors = [], owned = [];
+        const attempt = async action => { try { await action(); return true; } catch (error) { errors.push(error.message); return false; } };
+        const resources = offline ? [] : await phase("resources-inspect", () => issueResources(issue));
+        for (const item of resources) {
+            await attempt(async () => { await assertCurrentResource(item, issue, installationId, environment); owned.push(item); });
+        }
+        const previous = environment?.removal;
+        let removal;
+        try { removal = await phase("safety-assessment", () => assessRemovalDirectory(paths, issue, options, worktree, previous, errors), {resource: worktree}); }
+        catch (error) { if (!previous) { error.code = "DESTROY_SAFETY_REFUSAL"; } throw error; }
+        const {recoveredPlans, approval, assessment, removeDirectory} = removal;
+        const permitted = permittedRemovalResources(owned, previous, worktree, options, errors);
+        const state = {id: previous?.id ?? randomUUID(), stage: "removing", installationId, offline,
+            resources: permitted.map(resourceGeneration), directory: approval, assessment, plans: recoveredPlans, errors: []};
+        state.cleanup = {name: `${naming.projectName(issue, "dev")}-cleanup-${state.id}`, token: `${installationId}:${state.id}`,
+            labels: {...resourceLabels({installationId, attemptId: state.id, issue, kind: "dev", role: "environment"}), "com.docker.compose.project": naming.projectName(issue, "dev")}};
+        await registry.checkpointIntent(paths, issue, "removal", state);
+        const tasksStopped = offline || await attempt(() => phase("tasks-stop", () => stopIssueTasks(paths, issue, installationId, environment)));
+        const toolsStopped = await attempt(() => phase("tools-stop", () => stopPrivateTools(paths, issue, worktree), {resource: worktree}));
+        await removeApprovedResources(permitted, tasksStopped, {issue, installationId, environment, log}, attempt);
+        if (removeDirectory && toolsStopped && tasksStopped) {
+            await removeApprovedDirectory(paths, issue, worktree, {recoveredPlans, assessment, approval, offline, state, options, log}, attempt);
+        }
+        if (!existsSync(worktree) && git.worktreeList(paths.main).some(entry => samePath(entry.path, worktree))) { await attempt(() => removeWorktree(paths, worktree)); }
+        if (existsSync(worktree)) { errors.push(`Worktree remains: ${worktree}`); }
+        if (!offline) {
+            await attempt(() => phase("resources-verify", async () => {
+                const remaining = await issueResources(issue);
+                if (remaining.length) { throw new Error(`Remaining Docker resources: ${remaining.map(value => `${value.type}:${value.id}`).join(", ")}`); }
+            }));
+        }
+        await attempt(() => phase("serve-refresh", () => refreshServe(paths, config.tailscaleEnabled)));
+        if (errors.length) {
+            await registry.checkpointIntent(paths, issue, "removal", {errors, stage: "incomplete"});
+            throw new Error(`Environment ${issue} removal incomplete: ${errors.join("; ")}`);
+        }
+        await registry.removeEnvironment(paths, issue);
+        return {issue, status: "destroyed"};
+    }
+
+    async function destroy(paths, issueValue, options = {}) {
+        const issue = naming.assertIssue(issueValue);
+        const remove = () => withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const log = ensureBuildLog(paths, issue);
+            return destroyLocked(paths, issue, options, log);
+        });
+        return withLifecycleProgress(paths, issue, "destroy", () => adapter.capabilities.indexing
+            ? withIndexPriority(worktreePath(paths, issue), "destroy", remove, {resumeIndex: (generation, state) => phase("index-queue", () => queueIndexBuild(paths, worktreePath(paths, issue), issue, generation, state))})
+            : remove());
+    }
+
+    // The checkpoint selects candidates, but never authorizes deletion. The same
+    // generation/marker guard is used by automatic startup and this explicit command.
+    async function recoverIncompleteDatabases(paths, issue) {
+        return withLock(registry.issueLock(paths, issue), "exclusive", async lease => {
+            const worktree = worktreePath(paths, issue);
+            if (!existsSync(worktree)) {
+                throw new Error(`Environment ${issue} does not exist.`);
+            }
+            const kinds = ["dev", "test"].filter(kind => databaseState(paths, issue, kind)?.stage === "copying");
+            if (kinds.length === 0) {
+                throw new Error(`Environment ${issue} has no database with an incomplete copy; nothing to recover.`);
+            }
+            const log = ensureBuildLog(paths, issue);
+            const recovered = [], preserved = [];
+            for (const kind of kinds) {
+                await withInitialization(paths, issue, kind, log, async step => {
+                    await step(`database-${kind}-recovery`, async () => {
+                        const state = databaseState(paths, issue, kind);
+                        const current = await reconcileDatabaseLocked(paths, worktree, issue, kind, {
+                            lease, image: state?.databaseImage, templateKey: state?.templateKey,
+                        });
+                        if (current.exists) { preserved.push(kind); }
+                        else {
+                            await registry.clearDatabaseCheckpoint(paths, issue, kind);
+                            recovered.push(kind);
+                        }
+                    });
+                    return {issue};
+                }, {status: "pending", stage: kind === "dev" ? "awaiting-up" : "awaiting-test-start"});
+            }
+            return {issue, status: "recovered", databases: recovered, ...(preserved.length ? {preserved} : {})};
+        });
+    }
+
+    async function resetDb(paths, issueValue, {incomplete = false} = {}) {
+        await commands.validate(paths.main);
+        const issue = naming.assertIssue(issueValue);
+        if (!adapter.capabilities.templates) { throw new Error("Unsupported adapter capability: templates."); }
+        if (incomplete) {
+            return recoverIncompleteDatabases(paths, issue);
+        }
+        if (!adapter.capabilities.dev || !adapter.capabilities.test) { throw new Error("Database reset requires both DEV and TEST capabilities."); }
+        if (!commands.selected("migrateDatabase", "dev").length) { throw new Error("Missing project command: migrateDatabase (required for database reset)."); }
+        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const worktree = worktreePath(paths, issue);
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (environment?.runtimeMode !== "full") {
+                throw new Error(`Run bin/env up ${issue} explicitly before resetting both databases.`);
+            }
+            if (!existsSync(worktree)) {
+                throw new Error(`Environment ${issue} does not exist.`);
+            }
+            validateExistingWorktree(paths.main, worktree, environment);
+            const config = runtimeConfig(paths, {activation: true});
+            const log = ensureBuildLog(paths, issue);
+            const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+            await ensureProjectImage(stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}));
+            const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+            const changes = coldDatabaseReason(worktree, baseCommit);
+            for (const item of await issueResources(issue)) { assertOwnedResource(item, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)); }
+            const currentEnvironment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            const templates = {dev: currentEnvironment?.templates?.dev ?? null, test: currentEnvironment?.templates?.test ?? null};
+            for (const kind of ["dev", "test"]) {
+                await withInitialization(paths, issue, kind, log, async step => {
+                    await step(`identity-${kind}`, () => docker.prepareEnvironmentIdentity(paths, worktree, issue, kind, config.tailscaleEnabled));
+                    await step(`image-${kind}`, () => ensureProjectImage(stackContext(paths, worktree, issue, kind, config.tailscaleEnabled, {image: images[kind], log}), step));
+                    const template = await withDatabasePreparation(paths, async preparationLease => {
+                        const selected = await step(`database-${kind}-template`, () => buildTemplate(paths, baseCommit, kind, () => null, {preparationLease}));
+                        templates[kind] = selected.key;
+                        // Persist the source reference before releasing the catalog
+                        // and slot for deletion, which is outside the new limit.
+                        await registry.upsertEnvironment(paths, {issue, templates});
+                        return selected;
+                    });
+                    await step(`database-${kind}-reset`, async () => {
+                        const name = `${naming.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}`;
+                        const inspected = await docker.inspectVolume(name);
+                        if (inspected.status === "error") { throw new Error(`Cannot inspect reset volume ${name}.`); }
+                        const generation = inspected.status === "present" ? inspected.volume : null;
+                        if (generation) {
+                            assertOwnedResource({type: "volume", id: name, created: generation.createdAt, labels: generation.labels, value: {Name: name}}, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
+                        }
+                        await docker.compose(worktree, issue, kind, config.tailscaleEnabled, ["rm", "-f", "-s", configuration.stack.services[kind].database], {cleanup: true, log});
+                        if (generation) { await docker.removeVolume(name, {generation}); }
+                    });
+                    await step(`database-${kind}-volumes`, () => withDatabasePreparation(paths, () => prepareVolumes(paths, issue, kind, template, changes.changed, log)));
+                    await step(`database-${kind}-start`, () => startDatabase(paths, worktree, issue, kind, config.tailscaleEnabled, images[kind], log));
+                    await step(`database-${kind}-credentials`, () => ensureDatabaseCredentials(paths, worktree, issue, kind, config.tailscaleEnabled, images[kind]));
+                    if (kind === "dev") {
+                        await commands.run("migrateDatabase", stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}), step);
+                    } else {
+                        await step("stop-test", () => docker.compose(worktree, issue, "test", config.tailscaleEnabled, ["stop"], {cleanup: true, log}));
+                    }
+                    return {issue};
+                }, {status: "pending", stage: kind === "dev" ? "awaiting-up" : "awaiting-test-start"});
+            }
+            return {issue, status: "reset", cold_database: changes.changed, reasons: changes.files};
+        });
+    }
+
+    async function prepareTestDatabase(paths, worktree, issue, environment, config, image, log, step) {
+        if (!adapter.capabilities.templates) {
+            await docker.assertDatabaseMount(worktree, issue, "test", config.tailscaleEnabled);
+            const changes = await prepareProjectDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, log, step, image);
+            await step("database-test-start", () => startDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, image, log));
+            await step("database-test-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "test", config.tailscaleEnabled, image));
+            return changes;
+        }
+        const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+        const changes = coldDatabaseReason(worktree, baseCommit);
+        await step("database-test-recovery", async () => stopIssueTasks(
+            paths, issue, await registry.installationId(paths), registry.findEnvironment(registry.readRegistry(paths), issue), {kinds: ["test"]},
+        ));
+        await withDatabasePreparation(paths, async preparationLease => {
+            const template = await step("database-test-template", () => buildTemplate(paths, baseCommit, "test", () => null, {preparationLease}));
+            await registry.upsertEnvironment(paths, {issue, templates: {dev: environment.templates?.dev ?? null, test: template.key}});
+            await step("database-test-volumes", () => prepareVolumes(paths, issue, "test", template, changes.changed, log));
+        });
+        await step("database-test-start", () => startDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, image, log));
+        await step("database-test-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "test", config.tailscaleEnabled, image));
+        return changes;
+    }
+
+    async function testReadiness(paths, issueValue) {
+        const issue = naming.assertIssue(issueValue), state = registry.readRegistry(paths);
+        const environment = registry.findEnvironment(state, issue);
+        if (!environment || !["test", "full"].includes(environment.runtimeMode ?? "full")) { return {current: false, reason: "activation-required"}; }
+        const saved = environment.initialization?.test;
+        if (saved?.status !== "ready" || !saved.composeFingerprint) { return {current: false, reason: "unconfirmed-configuration"}; }
+        try {
+            const fingerprint = await docker.environmentFingerprint(environment.worktree, issue, "test", runtimeConfig(paths).tailscaleEnabled, environment.runtimeResources?.test);
+            if (!sameFingerprint(saved.composeFingerprint, fingerprint)) { return {current: false, reason: "configuration-changed"}; }
+            await assertTestProjectOwned(issue, state.installationId, environment);
+            const project = naming.projectName(issue, "test");
+            if (!await docker.containerRunning(project, configuration.stack.services.test.application) || !await docker.containerRunning(project, configuration.stack.services.test.database)) { return {current: false, reason: "services-stopped"}; }
+            return {current: true};
+        } catch { return {current: false, reason: "configuration-or-ownership-unconfirmed"}; }
+    }
+
+    function sameFingerprint(left, right) {
+        return left?.version === 1 && right?.version === 1 && /^[a-f0-9]{64}$/.test(left.sha256) && left.sha256 === right.sha256;
+    }
+
+    async function testCompletion(paths, worktree, issue, config, expected) {
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, environment);
+        const current = await docker.environmentFingerprint(worktree, issue, "test", config.tailscaleEnabled, environment.runtimeResources?.test);
+        if (!sameFingerprint(expected, current)) { throw new Error("TEST Compose configuration changed during initialization; retry test-start."); }
+        return {status: "ready", stage: "complete", composeFingerprint: current};
+    }
+
+    async function initializeTest(paths, worktree, issue, config, image, log, step, {preparedChanges = null, previousReady = false} = {}) {
+        await step("ports-test", () => checkPorts(paths, issue, "test"));
+        await step("test-ownership", () => assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)));
+        await step("identity-test", () => docker.prepareEnvironmentIdentity(paths, worktree, issue, "test", config.tailscaleEnabled));
+        const project = naming.projectName(issue, "test");
+        const fast = commands.readyFiles(worktree, "testDependencies", "test")
+            && await docker.containerRunning(project, configuration.stack.services.test.application) && await docker.containerRunning(project, configuration.stack.services.test.database);
+        await step("image-test", () => ensureProjectImage(stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log}), step));
+        await step("dependency-caches", () => withLock(registry.cacheLock(paths), "shared", async () => {
+            await commands.run("initializeCaches", stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log}), step);
+        }));
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        let changes = preparedChanges;
+        let present = Boolean(preparedChanges);
+        if (!present && fast && adapter.capabilities.templates) {
+            const current = await step("database-test-volumes", () => withDatabasePreparation(paths, async () => reconcileDatabaseLocked(paths, worktree, issue, "test", {
+                lease: heldLock(registry.issueLock(paths, issue)), image: databaseState(paths, issue, "test")?.databaseImage ?? await docker.databaseImage(worktree, "test", issue, config.tailscaleEnabled),
+                templateKey: environment.templates?.test,
+            })));
+            present = current.exists;
+            if (present) { changes = coldDatabaseReason(worktree, git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef)); }
+        }
+        if (present) {
+            if (preparedChanges) { await step("database-test-start", () => startDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, image, log)); }
+            await step("database-test-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "test", config.tailscaleEnabled, image));
+        } else {
+            changes = await prepareTestDatabase(paths, worktree, issue, environment, config, image, log, step);
+        }
+        // Running services and declared ready files do not prove dependency commands completed;
+        // command evidence is checked separately by the installation protocol.
+        const fixtures = changes.changed && (!adapter.capabilities.templates || !fast || !previousReady);
+        await docker.validateEnvironmentIdentity(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
+        await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
+        const fingerprint = await docker.environmentFingerprint(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
+        await commands.run("testDependencies", stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, cold: fixtures, log}), step);
+        return {...changes, fingerprint};
+    }
+
+    async function testStart(paths, issueValue, {ifNeeded = false} = {}) {
+        await commands.validate(paths.main);
+        const issue = naming.assertIssue(issueValue);
+        runtimeConfig(paths, {activation: true});
+        return withLifecycleProgress(paths, issue, "test-start", () => testStartWithPriority(paths, issue, ifNeeded));
+    }
+
+    async function testStartWithPriority(paths, issue, ifNeeded) {
+        if (ifNeeded) {
+            const current = await withLock(registry.issueLock(paths, issue), "shared", () => {
+                const worktree = worktreePath(paths, issue);
+                if (existsSync(worktree)) {
+                    if (lstatSync(worktree).isSymbolicLink()) { throw new Error("Worktree path is a symlink; files preserved."); }
+                    validateExistingWorktree(paths.main, worktree, registry.findEnvironment(registry.readRegistry(paths), issue));
+                }
+                return testReadiness(paths, issue);
+            });
+            if (current.current) { return {issue, status: "running", reused: true}; }
+        }
+        return priorityActivation(paths, issue, "test-start", () => withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const config = runtimeConfig(paths, {activation: true});
+            const worktree = worktreePath(paths, issue);
+            if (!existsSync(worktree)) {
+                throw new Error(`Environment ${issue} does not exist.`);
+            }
+            await existingWorktree(paths, worktree, issue, {});
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (!environment) {
+                throw new Error(`Environment ${issue} is not registered; run bin/env prepare ${issue} first.`);
+            }
+            if (ifNeeded && (await testReadiness(paths, issue)).current) { return {issue, status: "running", reused: true}; }
+            const log = ensureBuildLog(paths, issue);
+            let confirmed;
+            return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "test", log, async step => {
+                await step("configuration", () => commands.prepareFiles({paths, worktree, issue, kind: "test", log}, step));
+                await registry.checkpointIntent(paths, issue, "activation", {mode: environment.runtimeMode === "full" ? "full" : "test", stage: "intent"});
+                await registry.upsertEnvironment(paths, {issue, infrastructureAttempted: true});
+                const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+                await step("edge", () => ensureEdgeStarted(paths, config, log));
+                const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
+                const mode = environment.runtimeMode === "prepared" ? "test" : (environment.runtimeMode ?? (environment.creation ? "test" : "full"));
+                const title = await issueTitle(paths, issue) ?? "";
+                await commands.environmentFiles({paths, worktree, issue, kind: "test", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title, runtimeMode: environment.runtimeMode ?? "full"}, step);
+                const activate = async () => {
+                    await commands.environmentFiles({paths, worktree, issue, kind: "test", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title, runtimeMode: mode}, step);
+                    await registry.upsertEnvironment(paths, {issue, runtimeMode: mode});
+                    const details = readEnvJson(worktree);
+                    writeEnvironmentJson(worktree, issue, {...details, runtimeMode: mode});
+                };
+                const changes = await initializeTest(paths, worktree, issue, config, images.test, log, step, {
+                    previousReady: environment.initialization?.test?.status === "ready",
+                });
+                confirmed = changes.fingerprint;
+                await step("finalize", activate);
+                await registry.checkpointIntent(paths, issue, "activation", {stage: "complete"});
+                return {issue, status: "running", cold_database: changes.changed};
+            }, () => testCompletion(paths, worktree, issue, config, confirmed)));
+        }));
+    }
+
+    async function testStop(paths, issueValue) {
+        const issue = naming.assertIssue(issueValue);
+        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            const worktree = worktreePath(paths, issue);
+            if (!existsSync(worktree)) {
+                return {issue, status: "missing"};
+            }
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (environment?.runtimeMode === "prepared" && !environment.infrastructureAttempted) {
+                return {issue, status: "prepared"};
+            }
+            const config = runtimeConfig(paths);
+            await docker.compose(worktree, issue, "test", config.tailscaleEnabled, ["stop"], {cleanup: true});
+            return {issue, status: "stopped"};
+        });
+    }
+
+    function candidatePlan(worktree, mainRoot, issue) {
+        const root = existsSync(worktree) ? worktree : mainRoot;
+        const entries = planEntriesForIssue(root, issue);
+        const plan = entries[0] ?? null;
+        return {
+            plan,
+            plans: entries.map(entry => entry.relative),
+            next_wp: plan ? naming.nextUnfinishedWp(plan.content) : null,
+            planTimestamp: plan ? statSync(plan.filename).mtimeMs : 0,
+        };
+    }
+
+    async function candidateStatus(paths, environment, worktree) {
+        const issue = Number(environment.issue);
+        const prepared = purePrepared(environment), present = existsSync(worktree);
+        const status = prepared || !present ? null : await issueContainerStatus(issue, registry.readRegistry(paths).installationId, environment);
+        const index = registry.readIndexState(paths, issue);
+        return {
+            environment: present ? (prepared ? "prepared" : status.environment) : "missing",
+            runtime_mode: environment.runtimeMode ?? "full",
+            test_stack: status?.testStack ?? "stopped",
+            residuals: status?.residuals ?? [],
+            inspection_errors: status?.inspectionErrors ?? [],
+            index: index.status ?? "missing",
+            initialization: environment.initialization ?? {},
+        };
+    }
+
+    async function candidateFor(paths, environment, config, nodeName) {
+        const issue = Number(environment.issue);
+        const worktree = environment.worktree ?? worktreePath(paths, issue);
+        const plan = adapter.capabilities.plans ? candidatePlan(worktree, paths.main, issue) : {plan: null, plans: [], next_wp: null, planTimestamp: 0};
+        const status = await candidateStatus(paths, environment, worktree);
+        const commitTimestamp = existsSync(worktree) ? git.lastCommitTime(worktree, "HEAD") : 0;
+        const branch = environment.branch ?? (existsSync(worktree) ? worktreeBranch(worktree) : null);
+        return {
+            issue,
+            title: await issueTitle(paths, issue),
+            branch,
+            worktree,
+            plan: plan.plan?.relative ?? null,
+            plans: plan.plans,
+            next_wp: plan.next_wp,
+            last_activity: new Date(Math.max(plan.planTimestamp, commitTimestamp)).toISOString(),
+            ...status,
+            addresses: {
+                local: naming.localAddress(issue),
+                tailnet: config.tailscaleEnabled && nodeName ? naming.tailnetAddress(nodeName, issue) : null,
+            },
+            active_plan: adapter.capabilities.plans ? (existsSync(worktree) ? plans.readPlanPointer(worktree) : plans.readPlanPointer(paths.main)) : null,
+        };
+    }
+
+    async function allCandidates(paths, config, nodeName) {
+        const environments = registry.readRegistry(paths).environments;
+        const candidates = [];
+        for (const environment of environments) {
+            candidates.push(await candidateFor(paths, environment, config, nodeName));
+        }
+        return candidates.sort((a, b) => b.last_activity.localeCompare(a.last_activity));
+    }
+
+    async function resolveContext(paths, issue = null) {
+        const config = runtimeConfig(paths);
+        const environments = registry.readRegistry(paths).environments;
+        const selected = issue === null ? null : registry.findEnvironment({environments}, issue);
+        const preparedOnly = selected?.runtimeMode === "prepared" || (environments.length > 0 && environments.every(item => item.runtimeMode === "prepared"));
+        const nodeName = config.tailscaleEnabled && !preparedOnly ? await edge.tailnetNodeName(paths) : null;
+        const candidates = selected
+            ? [await candidateFor(paths, selected, config, nodeName)]
+            : await allCandidates(paths, config, nodeName);
+        const dirty = git.statusEntries(paths.main).map(line => line.slice(3));
+        const warnings = config.warnings ?? [];
+        const cleanup = await cleanupCandidates(paths, !preparedOnly, warnings);
+        return {config, nodeName, candidates, dirty, cleanup, warnings};
+    }
+
+    function withCleanup(payload, cleanup, warnings = []) {
+        return {...payload, ...(warnings.length ? {warnings} : {}), cleanup_candidates: cleanup, cleanup_hint: cleanup.length ? "bin/env gc --apply" : null};
+    }
+
+    function isInside(root, cwd) {
+        const relative = path.relative(root, cwd);
+        return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+    }
+
+    function selectResolution({candidates, environments, cwd, withPlan = false}) {
+        const local = environments.find(environment => isInside(environment.worktree, cwd));
+        if (local) {
+            return {ambiguous: false, candidates: candidates.filter(candidate => candidate.issue === Number(local.issue))};
+        }
+        const filtered = withPlan ? candidates.filter(candidate => candidate.next_wp !== null) : candidates;
+        return {ambiguous: filtered.length !== 1, candidates: filtered};
+    }
+
+    async function resolve(paths, issueValue = null, options = {}) {
+        const context = await resolveContext(paths, issueValue);
+        if (issueValue !== null) {
+            const issue = naming.assertIssue(issueValue);
+            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+            if (!environment) {
+                return {exitCode: 1, payload: {issue, environment: "missing", ...withCleanup({main_dirty: context.dirty}, context.cleanup, context.warnings)}};
+            }
+            const candidate = context.candidates.find(entry => entry.issue === issue);
+            return {exitCode: 0, payload: withCleanup({...candidate, main_dirty: context.dirty}, context.cleanup, context.warnings)};
+        }
+        const environments = registry.readRegistry(paths).environments.map(environment => ({
+            issue: environment.issue,
+            worktree: environment.worktree ?? worktreePath(paths, environment.issue),
+        }));
+        const selection = selectResolution({candidates: context.candidates, environments, cwd: dependencies.callerRoot, withPlan: options.withPlan});
+        if (!selection.ambiguous) {
+            return {exitCode: 0, payload: withCleanup({...selection.candidates[0], main_dirty: context.dirty}, context.cleanup, context.warnings)};
+        }
+        return {
+            exitCode: 1,
+            payload: withCleanup({ambiguous: true, candidates: selection.candidates, main_dirty: context.dirty}, context.cleanup, context.warnings),
+        };
+    }
+
+    async function list(paths) {
+        const context = await resolveContext(paths);
+        return withCleanup({environments: context.candidates, main_dirty: context.dirty}, context.cleanup, context.warnings);
+    }
+
+    async function destroyCandidate(paths, candidate, options) {
+        try {
+            await destroy(paths, candidate.issue, {force: options.force});
+            return {removed: candidate.issue};
+        } catch (error) {
+            return {skipped: {issue: candidate.issue, reasons: [error.message]}};
+        }
+    }
+
+    function recordCandidate(result, removed, skipped) {
+        if (result.removed) {
+            removed.push(result.removed);
+            return;
+        }
+        skipped.push(result.skipped);
+    }
+
+    async function gc(paths, options = {}) {
+        const candidates = await cleanupCandidates(paths);
+        if (!options.apply) {
+            return {apply: false, candidates, hint: candidates.length ? "bin/env gc --apply" : null};
+        }
+        const removed = [];
+        const skipped = [];
+        for (const candidate of candidates) {
+            if (candidate.type === "environment") {
+                recordCandidate(await destroyCandidate(paths, candidate, options), removed, skipped);
+            } else if (candidate.type === "orphan") {
+                recordCandidate(await destroyCandidate(paths, candidate, options), removed, skipped);
+            }
+        }
+        const {collectTemplates} = dependencies.templates;
+        let removedTemplates = [];
+        try { removedTemplates = adapter.capabilities.templates ? await collectTemplates(paths) : []; }
+        catch (error) { skipped.push({type: "templates", reasons: [error.message]}); }
+        return {apply: true, removed, removed_templates: removedTemplates, skipped, candidates};
+    }
+
+
+    async function edgeControl(paths, action) {
+        return withLock(path.join(paths.locks, "edge.lock"), "exclusive", async () => {
+            const config = runtimeConfig(paths);
+            if (action === "enable") {
+                const ready = await edge.edgeReady(paths);
+                if (!ready.ready) {
+                    throw new Error("Tailscale requires an auth key or saved node state. See docs/ENVIRONMENTS.md.");
+                }
+                await edge.startEdge(paths);
+                registry.writeConfig(paths, {...config, tailscaleEnabled: true});
+            } else {
+                await edge.stopEdge(paths);
+                registry.writeConfig(paths, {...config, tailscaleEnabled: false});
+            }
+            const results = [];
+            for (const environment of registry.readRegistry(paths).environments) {
+                if (environment.runtimeMode && environment.runtimeMode !== "full") {
+                    results.push({issue: environment.issue, status: "skipped", reason: "Explicit infrastructure activation required."});
+                    continue;
+                }
+                try {
+                    results.push(await priorityActivation(paths, environment.issue, "up", () => upLocked(paths, environment.issue)));
+                } catch (error) {
+                    results.push({issue: environment.issue, error: error.message});
+                }
+            }
+            if (action === "enable") {
+                await refreshServe(paths, true);
+            }
+            return {action, environments: results};
+        });
+    }
+
+    async function queueIndexBuild(...args) {
+        if (!adapter.capabilities.indexing) { return; }
+        return dependencies.index_control.queueIndexBuild(...args);
+    }
+
+    async function buildIndex(...args) {
+        if (!adapter.capabilities.indexing) { return; }
+        return dependencies.index_control.buildIndex(...args);
+    }
+
+    async function recoverWorktreePermissions(paths, worktree, {approval, excluded, log, cleanup}, error) {
+        if (!["EACCES", "EPERM"].includes(error.code)) { throw error; }
+        const current = await removalDirectoryEvidence(paths, worktree, excluded, approval);
+        if (!approval || !withinApprovedDirectory(approval, current)) { throw new Error("Cannot confirm permission-recovery scope; directory preserved."); }
+        if (!cleanup) { throw new Error("Cannot remove prepared worktree without host permission; Docker was not used."); }
+        await exec("docker", ["run", "--rm", "--network", "none", "--user", "0", "--name", cleanup.name,
+            ...Object.entries(cleanup.labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
+            "--mount", `type=bind,source=${worktree},target=/target`,
+            "--entrypoint", "sh", "node:22-alpine", "-ec", "find /target -mindepth 1 -delete"], {log, env: {...process.env, [configuration.attemptEnvironment]: cleanup.token}});
+        assertLocksHeld(); await rm(worktree, {recursive: true, force: true});
+    }
+
+    async function reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state) {
+        if (name === configuration.database.kinds[kind].volumeKey) {
+            const current = await reconcileDatabaseLocked(paths, worktree, issue, kind, {lease, image: template.image, templateKey: template.key});
+            if (current.exists) { Object.assign(state, {db: current.state}); return true; }
+        } else {
+            const existing = await docker.volumeLabels(volume);
+            assertVolumeOwner(existing, volume, issue, paths, kind);
+            if (existing) { return true; }
+        }
+        return false;
+    }
+
+    async function recoverMoveStash(paths, issue, intent) {
+        let matches = stashesByToken(paths.main, intent.token);
+        if (!matches.length && intent.source === moveSnapshot(paths.main)) {
+            await git.stashPush(paths.main, `${stashMessage(issue)} ${intent.token}`);
+            matches = stashesByToken(paths.main, intent.token);
+        }
+        if (matches.length !== 1) { throw new Error("Cannot identify interrupted stash; both checkouts preserved."); }
+        return registry.checkpointIntent(paths, issue, "move", {stash: matches[0], stage: "stashed"});
+    }
+
+    async function restoreEnvironmentDescription(paths, worktree, issue) {
+        const description = readEnvJson(worktree);
+        if (Object.keys(description).length) {
+            if (description.issue !== issue || description.worktree !== worktree || description.branch && description.branch !== worktreeBranch(worktree)
+                || !["prepared", "test", "full"].includes(description.runtimeMode)) { throw new Error("Environment description does not match its worktree; files preserved."); }
+            await registry.upsertEnvironment(paths, {issue, branch: worktreeBranch(worktree), worktree, runtimeMode: description.runtimeMode, projectBase: naming.projectBase(issue)});
+        }
+    }
+
+    async function assessRemovalDirectory(paths, issue, options, worktree, previous, errors) {
+        const prior = {recoveredPlans: previous?.plans ?? [], approval: previous?.directory ?? null, assessment: previous?.assessment ?? null, removeDirectory: false};
+        if (!existsSync(worktree)) { return prior; }
+        const registered = git.worktreeList(paths.main).find(entry => samePath(entry.path, worktree));
+        if (!previous && (!registered?.branch || lstatSync(worktree).isSymbolicLink())) {
+            errors.push(`Unconfirmed surviving directory ${worktree}; preserved.`);
+            return prior;
+        }
+        if (adapter.capabilities.plans) { plans.assertPlansRestorable(paths.main, worktree, relative => git.isTracked(worktree, relative)); }
+        const recoveredPlans = [...new Set([...prior.recoveredPlans, ...(adapter.capabilities.plans ? plans.planEntries(worktree, relative => git.isTracked(worktree, relative)).filter(item => !item.tracked).map(item => item.relative) : [])])];
+        if (previous && !options.force && recoveredPlans.some(relative => !previous.plans.includes(relative))) { throw new Error("New plan files require fresh removal approval."); }
+        const current = await removalDirectoryEvidence(paths, worktree, recoveredPlans, prior.assessment);
+        if (previous && withinApprovedDirectory(prior.approval, current)) { return {...prior, recoveredPlans, removeDirectory: true}; }
+        return approveRemovalDirectory(paths, issue, options, worktree, previous, errors, registered, current, {...prior, recoveredPlans});
+    }
+    async function approveRemovalDirectory(paths, issue, options, worktree, previous, errors, registered, current, prior) {
+        if (!registered?.branch) {
+            errors.push(`Unconfirmed remaining directory ${worktree}; preserved.`);
+            return prior;
+        }
+        const branch = registered.branch.replace("refs/heads/", "");
+        const reasons = await safetyReasons(paths, issue, worktree, branch);
+        if ((reasons.length || previous) && !options.force) { throw new Error(`Refusing to destroy environment ${issue}: ${reasons.join("; ") || "directory changed since previous approval"}.`); }
+        const assessment = {branch: registered.branch, head: current.head, reasons, approvedWithForce: Boolean(options.force), checkedAt: new Date().toISOString()};
+        return {...prior, assessment, approval: current, removeDirectory: true};
+    }
+    async function removalDirectoryEvidence(paths, worktree, recoveredPlans, assessment, scan = "directory-scan-assessment") {
+        const current = await directoryEvidence(worktree, recoveredPlans, scan);
+        if (current) {
+            current.branch = git.worktreeList(paths.main).find(entry => samePath(entry.path, worktree))?.branch ?? assessment?.branch;
+            current.head = current.branch ? git.branchHead(paths.main, current.branch.replace("refs/heads/", "")) : null;
+            current.index = removalIndex(paths, worktree);
+        }
+        return current;
+    }
+
+    function removalIndex(paths, worktree) {
+    // The administration directory survives partial worktree deletion, including
+    // removal of its .git pointer. Never read the main checkout's index instead.
+        const directory = path.join(paths.main, ".git/worktrees");
+        const matches = (existsSync(directory) ? readdirSync(directory) : []).filter(name => {
+            try { return readFileSync(path.join(directory, name, "gitdir"), "utf8").trim() === path.join(worktree, ".git"); }
+            catch (error) { if (error.code === "ENOENT") { return false; } throw error; }
+        });
+        if (matches.length > 1 || !matches.length && existsSync(path.join(worktree, ".git"))) {
+            throw new Error("Cannot confirm the worktree index; directory preserved.");
+        }
+        if (!matches.length) { return null; } // Git administration was already removed.
+        // Stat-cache refreshes do not change staged work; modes, blobs and stages do.
+        return git.digest(git.gitRaw(paths.main, `--git-dir=${path.join(directory, matches[0])}`, `--work-tree=${worktree}`, "ls-files", "--stage", "-z"));
+    }
+
+    function permittedRemovalResources(owned, previous, worktree, options, errors) {
+        const previousResources = new Map((previous?.resources ?? []).map(item => [`${item.type}:${item.id}`, item]));
+        const permitted = owned.filter(item => {
+            const prior = previousResources.get(`${item.type}:${item.id}`);
+            const plannedCleanup = item.type === "container" && previous?.cleanup
+                && item.value.Name?.replace(/^\//, "") === previous.cleanup.name && labelsMatch(item.labels, previous.cleanup.labels)
+                && item.value.Mounts.some(mount => mount.Type === "bind" && mount.Source === worktree && mount.Destination === "/target");
+            if (previous && !plannedCleanup && (!prior || !sameGeneration(prior, item)) && !options.force) {
+                errors.push(`Resource scope changed: ${item.type}:${item.id}; fresh approval required.`); return false;
+            }
+            return true;
+        });
+        return permitted;
+    }
+
+    async function removeApprovedDirectory(paths, issue, worktree, {recoveredPlans, assessment, approval, offline, state, options, log}, attempt) {
+        let recovered = true;
+        if (existsSync(worktree) && adapter.capabilities.plans) {
+            recovered = await attempt(() => phase("plans-recover", () => plans.restorePlansFromWorktree(paths.main, worktree, relative => git.isTracked(worktree, relative), options.observe)));
+        }
+        if (recovered && await attempt(() => phase("index-remove", () => deleteIndex(paths, issue, log)))) {
+            await attempt(async () => {
+                if (adapter.capabilities.indexing) { await stopIndexProcesses(worktree, {destroy: true}); }
+                await stopPrivateTools(paths, issue, worktree);
+                const current = await removalDirectoryEvidence(paths, worktree, recoveredPlans, assessment, "directory-scan-recheck");
+                if (!withinApprovedDirectory(approval, current)) { throw new Error("Worktree changed during removal; directory preserved."); }
+                if (current) { await phase("worktree-remove", () => removeWorktree(paths, worktree, {approval, excluded: recoveredPlans, log, cleanup: offline ? null : state.cleanup}), {resource: worktree}); }
+            });
+        }
+    }
+
+    async function removeApprovedResources(permitted, tasksStopped, context, attempt) {
+        for (const item of permitted.filter(value => value.type === "container")) {
+            const stopped = await attempt(() => phase("container-stop", () => actOnResource(item, "stop", context), {resource: item.id}));
+            if (stopped && tasksStopped) { await attempt(() => phase("container-remove", () => actOnResource(item, "remove", context), {resource: item.id})); }
+        }
+        if (tasksStopped) {
+            for (const item of permitted.filter(value => value.type !== "container")) { await attempt(() => phase("resource-remove", () => actOnResource(item, "remove", context), {resource: `${item.type}:${item.id}`})); }
+        }
+    }
+
+    function removalIsOffline(environment) {
+        return purePrepared(environment) || environment?.removal?.offline === true
+            && environment.runtimeMode === "prepared" && !environment.infrastructureAttempted && !environment.activation;
+    }
+
+    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
+}

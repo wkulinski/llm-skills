@@ -40,3 +40,10 @@ jobs:
       # Do not replace this with npm test: that also selects tool integrations.
       - name: Run offline unit and instruction/documentation contracts
         run: npm run test:unit -- --maxWorkers=1
+      - name: Run multienv process coordination regressions
+        run: |
+          command -v git
+          command -v flock
+          test -f tests/skills/multienv/lock.integration.test.mjs
+          test -f tests/skills/multienv/recovery.integration.test.mjs
+          npx --no-install vitest run --project integration tests/skills/multienv/lock.integration.test.mjs tests/skills/multienv/recovery.integration.test.mjs

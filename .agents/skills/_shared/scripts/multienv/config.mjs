@@ -1,0 +1,304 @@
+import {readFileSync, mkdirSync, writeFileSync} from "node:fs";
+import path from "node:path";
+
+// Only objects produced here may enter the engine. JSON data is immutable after validation.
+const normalized = new WeakSet();
+export const INDEX_STORAGE_VERSION = 2;
+const optional = schema => ({optional: schema});
+const array = item => ({array: item});
+const record = item => ({record: item});
+const choice = (...values) => ({choice: values});
+const kinds = item => ({dev: item, test: item});
+const credentials = {role: "string", database: "string", passwordEnvironment: "environment"};
+const evidence = {
+    inputs: array({path: "path", include: optional(array("string"))}),
+    readyFiles: array("path"), sharedDirectories: array("path"), allowedSymlinkTargets: array("path"),
+    environmentPrefixes: array("environment"), ownershipDirectories: array("path"),
+    wrappers: array({path: "path", marker: "string"}),
+    qualificationHook: optional("identifier"), readinessHook: optional("identifier"),
+};
+const schema = {
+    version: choice(1),
+    git: {baseRef: "string", branchPrefix: "string", branchName: "string"},
+    worktreesDirectory: "path", namespace: "name", marker: "path", labelPrefix: "string",
+    attemptEnvironment: "environment", maxIssue: "positive",
+    names: {envAlias: "string", projectBase: "string", projectName: "string", templateVolumeName: "string", localAddress: "string", tailnetAddress: "string"},
+    ports: {base: "nonnegative", issueStep: "positive", offsets: record("nonnegative"), dev: array("identifier"), test: array("identifier")},
+    features: {dev: "boolean", test: "boolean", templates: "boolean", edge: "boolean", cmm: "boolean", serena: "boolean", phpactor: "boolean", github: "boolean", plans: "boolean"},
+    stack: {
+        composeFiles: kinds({local: array("path"), ci: array("path"), edge: array("path")}),
+        environmentFiles: kinds(array("path")), unsetEnvironment: array("environment"), profiles: kinds(array("name")),
+        imageTag: kinds("string"), imageInputs: kinds(array("path")), readiness: kinds("string"),
+        services: kinds({database: "name", application: "name", web: "name"}),
+        volumes: kinds(array("name")), sharedVolumes: array("name"), sharedNetworks: array("name"),
+        imageEnvironment: kinds("environment"),
+    },
+    workspace: {
+        copy: array("path"), copyIfMissing: array("path"), links: array({source: "path", target: "path"}),
+        environmentFiles: array({path: "path", template: "string"}), generatedDirectories: array("path"),
+    },
+    commands: array({id: "identifier", operation: choice("prepareWorkspace", "prepareFiles", "environmentFiles", "ensureImage", "initializeCaches", "devDependencies", "testDependencies", "migrateDatabase", "prepareDatabase", "templateSeed"),
+        mode: choice("service", "host", "hook"), kind: optional(choice("dev", "test")), when: optional(choice("cold")),
+        service: optional("name"), action: optional(choice("exec", "run")), user: optional("string"), env: optional(record("text")),
+        args: optional(array("text")), hook: optional("identifier"), completion: "string", resume: "string", evidence: optional(evidence)}),
+    database: optional({driver: choice("postgresql"), kinds: kinds({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: credentials})}),
+    templates: optional({projectName: "string", imageTag: "string", kinds: kinds({composeFile: "path", migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})})}),
+    edge: optional({composeFile: "path", projectName: "name", service: "name", stateVolume: "name", network: "name", configDirectory: "path", configEnvironment: "environment", webAlias: "string", webPort: "port"}),
+    hooks: optional({module: "path"}), launcherName: optional("string"), migrationPaths: array("pattern"),
+};
+
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const safePath = value => !path.posix.isAbsolute(value) && !value.includes("\\") && !/[\x00-\x1f]/.test(value)
+    && value.split("/").every(part => part && part !== "." && part !== "..");
+const predicates = {
+    string: value => typeof value === "string" && value.length > 0 && !value.includes("\0"),
+    text: value => typeof value === "string" && !value.includes("\0"),
+    boolean: value => typeof value === "boolean",
+    positive: value => Number.isSafeInteger(value) && value > 0,
+    nonnegative: value => Number.isSafeInteger(value) && value >= 0,
+    port: value => Number.isInteger(value) && value >= 1 && value <= 65535,
+    identifier: value => typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
+    environment: value => typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value),
+    name: value => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(value),
+    path: value => typeof value === "string" && safePath(value),
+    absolute: value => typeof value === "string" && value.startsWith("/") && value !== "/" && safePath(value.slice(1)),
+    pattern: value => { try { return typeof value === "string" && value.length > 0 && Boolean(new RegExp(value)); } catch { return false; } },
+};
+function inspect(value, definition, field, errors) {
+    const fail = message => errors.push({path: field, message});
+    if (definition.optional && Object.keys(definition).length === 1) { if (value !== undefined) { inspect(value, definition.optional, field, errors); } return; }
+    if (typeof definition === "string") { if (!predicates[definition](value)) { fail(`Expected ${definition}.`); } return; }
+    if (definition.choice) { if (!definition.choice.includes(value)) { fail(`Expected ${definition.choice.join(" or ")}.`); } return; }
+    if (definition.array) {
+        if (!Array.isArray(value)) { fail("Expected array."); return; }
+        value.forEach((entry, index) => inspect(entry, definition.array, `${field}[${index}]`, errors)); return;
+    }
+    if (!object(value)) { fail("Expected object."); return; }
+    for (const [key, entry] of Object.entries(value)) {
+        if (key === "_comment") { if (typeof entry !== "string") { errors.push({path: `${field}._comment`, message: "Expected string."}); } continue; }
+        if (definition.record) {
+            if (!predicates.identifier(key) || ["__proto__", "constructor", "prototype"].includes(key)) { errors.push({path: `${field}.${key}`, message: "Invalid key."}); }
+            inspect(entry, definition.record, `${field}.${key}`, errors);
+        } else if (!Object.hasOwn(definition, key)) { errors.push({path: `${field}.${key}`, message: "Unknown field."}); }
+    }
+    if (!definition.record) { for (const [key, entry] of Object.entries(definition)) { inspect(value[key], entry, `${field}.${key}`, errors); } }
+}
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function variables(template) { return [...template.matchAll(/\{([^{}]+)\}/g)].map(match => match[1]); }
+function checkTemplate(value, field, allowed, required, errors) {
+    const tokens = variables(value);
+    if (/[{}]/.test(value.replace(/\{[^{}]+\}/g, "")) || tokens.some(token => !allowed.includes(token))) {
+        errors.push({path: field, message: `Allowed template variables: ${allowed.join(", ")}.`});
+    }
+    for (const token of required) {
+        if (tokens.filter(item => item === token).length !== 1) { errors.push({path: field, message: `Expected exactly one {${token}}.`}); }
+    }
+}
+// Numeric identifiers must be bounded by literals that cannot absorb another digit.
+function issuePattern(template, field, errors, slug = false) {
+    const parts = template.split("{issue}");
+    if (parts.length !== 2 || /[0-9}]$/.test(parts[0]) || /^[0-9{]/.test(parts[1])) {
+        errors.push({path: field, message: "The issue variable must have unambiguous literal boundaries."});
+    }
+    if (!slug && /[{}\/\\]/.test(parts.join(""))) { errors.push({path: field, message: "Alias must be one directory name containing only {issue}."}); }
+    return new RegExp(`^${template.split(/(\{issue\}|\{slug\})/).map(part => part === "{issue}" ? "([1-9]\\d*)" : part === "{slug}" ? "[a-z0-9]+(?:-[a-z0-9]+)*" : escapeRegExp(part)).join("")}$`);
+}
+function semanticErrors(data, errors) {
+    const add = (field, message) => errors.push({path: field, message});
+    checkTemplate(data.git.branchName, "$.git.branchName", ["issue", "slug"], ["issue", "slug"], errors);
+    if (!data.git.branchName.startsWith(`${data.git.branchPrefix}{issue}`) || /[{}]/.test(data.git.branchPrefix)) { add("$.git.branchPrefix", "Must be the literal prefix immediately before {issue} in branchName."); }
+    if (!data.git.baseRef.startsWith("origin/")) { add("$.git.baseRef", "Expected an origin tracking ref."); }
+    if (/[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|\/\/|(?:^|\/)\.|\.lock(?:\/|$)/.test(data.git.branchName) || data.git.branchName.endsWith("/") || data.git.branchName.endsWith(".")) { add("$.git.branchName", "Invalid Git branch template."); }
+    issuePattern(data.git.branchName, "$.git.branchName", errors, true);
+    const allowed = {
+        envAlias: [["issue"], ["issue"]], projectBase: [["issue", "alias"], []], projectName: [["issue", "alias", "projectBase", "kind"], ["kind"]],
+        templateVolumeName: [["kind", "key"], ["kind", "key"]], localAddress: [["issue", "alias", ...Object.keys(data.ports.offsets).filter(name => name !== "_comment").map(name => `port.${name}`)], []],
+        tailnetAddress: [["nodeName", "issue", "alias", ...Object.keys(data.ports.offsets).filter(name => name !== "_comment").map(name => `port.${name}`)], ["nodeName"]],
+    };
+    for (const [name, [tokens, required]] of Object.entries(allowed)) { checkTemplate(data.names[name], `$.names.${name}`, tokens, required, errors); }
+    issuePattern(data.names.envAlias, "$.names.envAlias", errors);
+    if (!safePath(data.names.envAlias.replace("{issue}", "7"))) { add("$.names.envAlias", "Expected a safe directory alias."); }
+    if (!variables(data.names.projectBase).some(name => ["issue", "alias"].includes(name))) { add("$.names.projectBase", "Project base must identify the issue."); }
+    if (!variables(data.names.projectName).some(name => ["issue", "alias", "projectBase"].includes(name))) { add("$.names.projectName", "Project name must identify the issue."); }
+    data.workspace.environmentFiles.forEach((file, index) => checkTemplate(file.template, `$.workspace.environmentFiles[${index}].template`,
+        ["issue", "title", "alias", "projectBase", "edgeEnabled", "appImage", "appImageTest", "defaultUri", "runtimeMode", ...Object.keys(data.ports.offsets).filter(name => name !== "_comment").map(name => `port.${name}`)], [], errors));
+    const samples = {issue: 7, alias: "i7", kind: "test", key: "a".repeat(64), commit: "b".repeat(40)};
+    // Skip rendering after a template error; diagnostics must remain field-addressable.
+    if (!errors.length) {
+        samples.alias = renderTemplate(data.names.envAlias, {issue: 7});
+        samples.projectBase = renderTemplate(data.names.projectBase, samples);
+        for (const name of ["projectBase", "projectName", "templateVolumeName"]) {
+            if (!/^[a-z0-9][a-z0-9_.-]*$/.test(renderTemplate(data.names[name], samples))) { add(`$.names.${name}`, "Expected a valid resource name."); }
+        }
+    }
+    const offsets = Object.entries(data.ports.offsets).filter(([name]) => name !== "_comment");
+    if (!offsets.length) { add("$.ports.offsets", "At least one named port is required."); }
+
+    for (const [name, offset] of offsets) {
+        const field = `$.ports.offsets.${name}`, first = data.ports.base + data.ports.issueStep + offset;
+        if (!Number.isSafeInteger(first) || first < 1 || first > 65535) { add(field, "Port for issue 1 is outside 1..65535."); }
+        if (offsets.some(([other, value]) => other !== name && (offset - value) % data.ports.issueStep === 0
+            && Math.abs(offset - value) / data.ports.issueStep < data.maxIssue)) { add(field, "Port collides with another named port or issue."); }
+    }
+    for (const kind of ["dev", "test"]) {
+        checkTemplate(data.stack.imageTag[kind], `$.stack.imageTag.${kind}`, ["kind", "hash"], [], errors);
+        checkTemplate(data.stack.readiness[kind], `$.stack.readiness.${kind}`, ["issue", "alias", ...offsets.map(([name]) => `port.${name}`)], [], errors);
+        if (variables(data.stack.imageTag[kind]).includes("hash") && !data.stack.imageInputs[kind].length) { add(`$.stack.imageInputs.${kind}`, "Image hash requires declared input paths."); }
+        const names = data.ports[kind];
+        if (new Set(names).size !== names.length || names.some(name => !offsets.some(([key]) => key === name))) { add(`$.ports.${kind}`, "Duplicate or unknown named port."); }
+        if (data.features[kind] && !names.length) { add(`$.ports.${kind}`, "Enabled environment requires ports."); }
+        if (data.features[kind] && (!data.stack.composeFiles[kind].local.length || !data.stack.composeFiles[kind].ci.length)) { add(`$.stack.composeFiles.${kind}`, "Enabled environment requires local and CI Compose files."); }
+    }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.$/.test(data.labelPrefix)) { add("$.labelPrefix", "Expected a label prefix ending with a dot."); }
+    const runtime = data.features.dev || data.features.test || data.features.templates;
+    if (runtime && !data.database) { add("$.database", "Database binding is required for enabled stacks or templates."); }
+    if (data.database) {
+        for (const kind of ["dev", "test"]) {
+            if (!data.stack.volumes[kind].includes(data.database.kinds[kind].volumeKey)) { add(`$.database.kinds.${kind}.volumeKey`, "Database volume must be declared in stack.volumes."); }
+        }
+    }
+    if (data.features.templates && !data.templates) { add("$.templates", "Template build configuration is required."); }
+    if (data.templates) {
+        checkTemplate(data.templates.projectName, "$.templates.projectName", ["key", "kind", "commit"], ["key"], errors);
+        checkTemplate(data.templates.imageTag, "$.templates.imageTag", ["commit", "kind"], ["commit", "kind"], errors);
+    }
+    if (data.features.edge && !data.edge) { add("$.edge", "Enabled edge requires its separate stack configuration."); }
+    if (data.edge) { checkTemplate(data.edge.webAlias, "$.edge.webAlias", ["issue", "alias"], [], errors); }
+    data.workspace.environmentFiles.forEach((file, index) => {
+        const keys = new Set();
+        for (const line of file.template.split("\n")) {
+            if (!line.trim() || line.trimStart().startsWith("#")) { continue; }
+            const key = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=/)?.[1];
+            if (!key || keys.has(key)) { add(`$.workspace.environmentFiles[${index}].template`, "Expected unique KEY=value declarations, comments or empty lines."); }
+            keys.add(key);
+        }
+    });
+    const ids = new Set();
+    data.commands.forEach((command, index) => {
+        const field = `$.commands[${index}]`;
+        if (ids.has(command.id)) { add(`${field}.id`, "Duplicate step identifier."); } ids.add(command.id);
+        if (command.mode === "hook") {
+            if (!command.hook) { add(`${field}.hook`, "Hook command requires an export name."); }
+            if (!data.hooks?.module) { add(`${field}.hook`, "Hook command requires hooks.module."); }
+            for (const key of ["args", "service", "action", "user"]) { if (command[key] !== undefined) { add(`${field}.${key}`, "Field is not valid for hook commands."); } }
+        } else {
+            if (!command.args?.length || !command.args[0]) { add(`${field}.args`, "Command requires a nonempty executable and arguments."); }
+            if (command.hook) { add(`${field}.hook`, "Only hook commands may name a hook."); }
+            if (command.mode === "service" && !command.service) { add(`${field}.service`, "Service command requires a service."); }
+            if (command.mode === "host") {
+                for (const key of ["service", "action", "user"]) { if (command[key] !== undefined) { add(`${field}.${key}`, "Field is not valid for host commands."); } }
+            }
+        }
+        if (command.operation === "devDependencies" && command.kind === "test" || command.operation === "testDependencies" && command.kind === "dev") { add(`${field}.kind`, "Dependency operation conflicts with environment kind."); }
+        if (command.when && !["devDependencies", "testDependencies", "prepareDatabase", "templateSeed"].includes(command.operation)) { add(`${field}.when`, "Cold condition requires a database or dependency operation."); }
+        if (command.evidence && !data.hooks?.module) {
+            for (const name of ["qualificationHook", "readinessHook"]) {
+                if (command.evidence[name]) { add(`${field}.evidence.${name}`, "Step hook requires hooks.module."); }
+            }
+        }
+    });
+}
+function freeze(value) {
+    if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); }
+    return value;
+}
+export function renderTemplate(template, values) {
+    return template.replace(/\{([^{}]+)\}/g, (_, key) => {
+        if (values[key] === undefined || values[key] === null) { throw new Error(`Missing template value: ${key}.`); }
+        return String(values[key]);
+    });
+}
+export function branchSlug(title) {
+    const letters = {ą: "a", ć: "c", ę: "e", ł: "l", ń: "n", ó: "o", ś: "s", ź: "z", ż: "z"};
+    const mapped = [...String(title ?? "").toLowerCase()].map(char => letters[char] ?? char).join("");
+    return mapped.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 -]/g, "").replace(/[ -]+/g, "-").replace(/^-+|-+$/g, "") || "issue";
+}
+function namingPolicy(data) {
+    const assertIssue = issue => {
+        if (!/^[1-9]\d*$/.test(String(issue)) || !Number.isSafeInteger(Number(issue)) || Number(issue) > data.maxIssue) { throw new Error(`Issue must be an integer between 1 and ${data.maxIssue}.`); }
+        return Number(issue);
+    };
+    const assertKind = kind => { if (!["dev", "test"].includes(kind)) { throw new Error("Environment kind must be dev or test."); } return kind; };
+    const envAlias = issue => renderTemplate(data.names.envAlias, {issue: assertIssue(issue)});
+    const projectBase = issue => renderTemplate(data.names.projectBase, {issue: assertIssue(issue), alias: envAlias(issue)});
+    const projectName = (issue, kind) => renderTemplate(data.names.projectName, {issue: assertIssue(issue), alias: envAlias(issue), projectBase: projectBase(issue), kind: assertKind(kind)});
+    const portFor = (issue, offset) => {
+        const value = data.ports.base + assertIssue(issue) * data.ports.issueStep + offset;
+        if (!Number.isSafeInteger(value) || value < 1 || value > 65535) { throw new Error(`Port ${value} for issue ${issue} is outside 1..65535.`); }
+        return value;
+    };
+    const ports = issue => Object.fromEntries(Object.entries(data.ports.offsets).filter(([name]) => name !== "_comment").map(([name, offset]) => [name, portFor(issue, offset)]));
+    const address = (template, issue, nodeName) => renderTemplate(template, {issue: assertIssue(issue), alias: envAlias(issue), nodeName,
+        ...Object.fromEntries(Object.entries(ports(issue)).map(([name, value]) => [`port.${name}`, value]))});
+    const branchPattern = issuePattern(data.git.branchName, "", [], true), aliasPattern = issuePattern(data.names.envAlias, "", []);
+    const issueFromAlias = value => {
+        const match = aliasPattern.exec(value); if (!match) { return null; }
+        try { return assertIssue(match[1]); } catch { return null; }
+    };
+    const matchesBranch = (branch, issue) => {
+        const match = branchPattern.exec(branch); return Boolean(match && match[1] === String(assertIssue(issue)));
+    };
+    const migrations = data.migrationPaths.map(pattern => new RegExp(pattern));
+    const isMigrationPath = file => migrations.some(pattern => pattern.test(file));
+    const migrationChanges = diff => {
+        const files = String(diff ?? "").split("\n").flatMap(line => { const [status, ...paths] = line.split("\t"); return status === "A" ? [] : paths.filter(isMigrationPath); });
+        return {changed: files.length > 0, files: [...new Set(files)].sort()};
+    };
+    const templateVolumeName = (kind, key) => renderTemplate(data.names.templateVolumeName, {kind: assertKind(kind), key});
+    const targetsTemplateProcess = (value, identity) => {
+        if (!data.templates) { return false; }
+        const base = renderTemplate(data.templates.projectName, identity), image = renderTemplate(data.templates.imageTag, identity);
+        return value === base || value.startsWith(`${base}-`) || value === image;
+    };
+    const environmentFile = ({issue, edgeEnabled, appImage, appImageTest, defaultUri, title = "", runtimeMode = "full"}) => {
+        const port = ports(issue);
+        const values = {issue: assertIssue(issue), title: title.replace(/[\r\n]+/g, " ").replaceAll("'", "\\'"), alias: envAlias(issue), projectBase: projectBase(issue),
+            edgeEnabled: edgeEnabled ? 1 : 0, appImage, appImageTest, defaultUri, runtimeMode,
+            ...Object.fromEntries(Object.entries(port).map(([name, value]) => [`port.${name}`, value]))};
+        return data.workspace.environmentFiles.map(file => ({path: file.path, content: renderTemplate(file.template, values)}));
+    };
+    return {assertIssue, envAlias, projectBase, projectName, portFor, ports, branchSlug, branchName: (issue, title) => renderTemplate(data.git.branchName, {issue: assertIssue(issue), slug: branchSlug(title)}),
+        matchesBranch, issueFromAlias, localAddress: issue => address(data.names.localAddress, issue), tailnetAddress: (nodeName, issue) => {
+            if (!nodeName) { throw new Error("Tailnet node name is required."); } return address(data.names.tailnetAddress, issue, nodeName);
+        }, templateVolumeName, targetsTemplateProcess, isMigrationPath, migrationChanges, environmentFile};
+}
+export class ConfigurationError extends Error {
+    constructor(errors) { super(errors.map(error => `${error.path}: ${error.message}`).join("\n")); this.name = "ConfigurationError"; this.errors = errors; }
+}
+export function validateConfiguration(input) {
+    const errors = [];
+    inspect(input, schema, "$", errors);
+    if (!errors.length) { semanticErrors(input, errors); }
+    if (errors.length) { return {valid: false, configuration: null, errors}; }
+    const data = freeze(JSON.parse(JSON.stringify(input))), naming = namingPolicy(data);
+    const features = data.features;
+    const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});
+    const configuration = freeze({...data, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
+        assertIssue: naming.assertIssue, ports: naming.ports, projectName: naming.projectName, branchName: naming.branchName,
+        matchesBranch: naming.matchesBranch, issueFromAlias: naming.issueFromAlias, templateVolumeName: naming.templateVolumeName, targetsTemplateProcess: naming.targetsTemplateProcess,
+        portNames: {dev: data.ports.dev, test: data.ports.test}, portFormula: data.ports,
+        sharedVolumes: data.stack.sharedVolumes, sharedNetworks: data.stack.sharedNetworks, volumeNames: data.stack.volumes, indexStorageVersion: INDEX_STORAGE_VERSION});
+    normalized.add(configuration);
+    return {valid: true, configuration, errors: []};
+}
+export function normalizeConfiguration(input) {
+    const result = validateConfiguration(input);
+    if (!result.valid) { throw new ConfigurationError(result.errors); } return result.configuration;
+}
+export function assertConfiguration(configuration) {
+    if (!normalized.has(configuration)) { throw new ConfigurationError([{path: "$", message: "Engine requires normalized configuration from config.mjs."}]); }
+    return configuration;
+}
+export function loadConfiguration(file) {
+    let input;
+    try { input = JSON.parse(readFileSync(file, "utf8")); }
+    catch (error) { throw new ConfigurationError([{path: "$", message: `Cannot read JSON configuration ${file}: ${error.message}`}]); }
+    return normalizeConfiguration(input);
+}
+export function initConfiguration(file, templateFile) {
+    const contents = readFileSync(templateFile, "utf8");
+    normalizeConfiguration(JSON.parse(contents));
+    mkdirSync(path.dirname(file), {recursive: true});
+    writeFileSync(file, contents, {flag: "wx", mode: 0o600});
+    return {configuration: file};
+}

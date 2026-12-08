@@ -124,6 +124,7 @@ function history(git, pr, sources, store, cache) {
         if (!cache.has(key)) { cache.set(key, work()); }
         return cache.get(key);
     };
+    const requireCommit = (sha) => cached(`commit:${sha}`, () => git(["cat-file", "-e", `${sha}^{commit}`]));
     const versions = [{role: "base", sha: pr.baseSha}, {role: "pr_head", sha: pr.headSha}, {role: "merged", sha: pr.mergeSha}];
     for (const source of sources) {
         for (const field of ["commitSha", "originalCommitSha"]) {
@@ -134,7 +135,7 @@ function history(git, pr, sources, store, cache) {
     for (const sha of [...new Set(versions.map((v) => v.sha).filter(Boolean))].sort(order)) {
         validSha(sha);
         materials.push(material(`commit:${sha}`, "commit_inventory", `git tree ${sha}; exact object`, () => {
-            git(["cat-file", "-e", `${sha}^{commit}`]);
+            requireCommit(sha);
             const payload = cached(`tree:${sha}`, () => {
                 const tree = gitText(git, ["ls-tree", "-r", "-z", sha]).split("\0").filter(Boolean).map((line) => {
                     const tab = line.indexOf("\t");
@@ -168,7 +169,8 @@ function history(git, pr, sources, store, cache) {
     for (const pair of pairs) {
         materials.push(material(`diff:${pair.role}:${pair.sourceId ?? "pr"}:${pair.from}:${pair.to}`, "diff", `git diff exact ${pair.from} ${pair.to}; ${pair.role}`, () => {
             validSha(pair.from); validSha(pair.to);
-            git(["cat-file", "-e", `${pair.from}^{commit}`]); git(["cat-file", "-e", `${pair.to}^{commit}`]);
+            requireCommit(pair.from);
+            requireCommit(pair.to);
             const payload = cached(`diff:${pair.from}:${pair.to}`, () => {
                 const diff = git(["diff", "--no-ext-diff", "--no-textconv", "--binary", pair.from, pair.to, "--"]);
                 return {hash: bytesHash(diff), ...(store ? {artifact: store(diff)} : {bytes: diff.toString("base64"), text: diff.toString("utf8")})};

@@ -56,12 +56,30 @@ describe("review material preparation", () => {
         const f=fixture(); const originalPr=f.sources.prs[0], originalSource=f.sources.sources[0];
         f.sources.prs=Array.from({length:20},(_,i)=>({...originalPr,id:`PR${i}`,number:i+1}));
         f.sources.sources=f.sources.prs.flatMap(pr=>Array.from({length:10},(_,i)=>({...originalSource,prId:pr.id,id:`S_${pr.id}_${i}`})));
-        const real=createGitReader(f.root), payload=Buffer.from("+same large diff\n".repeat(300000));let calls=0;
-        const output=prepare({...f.options,externalizeMaterials:true,git(args){ if(args[0]==="diff"){ calls++;return payload; }return real(args); }});
+        const real = createGitReader(f.root);
+        const payload = Buffer.from("+same large diff\n".repeat(300000));
+        const commitChecks = new Map();
+        let diffCalls = 0;
+        const output = prepare({
+            ...f.options,
+            externalizeMaterials: true,
+            git(args) {
+                if (args[0] === "cat-file" && args[1] === "-e") {
+                    const revision = args[2];
+                    commitChecks.set(revision, (commitChecks.get(revision) ?? 0) + 1);
+                }
+                if (args[0] === "diff") {
+                    diffCalls++;
+                    return payload;
+                }
+                return real(args);
+            },
+        });
         expect(output.items).toHaveLength(20);
         expect(output.items.flatMap(x=>x.materials.filter(m=>m.role==="reviewed_to_pr_head"))).toHaveLength(200);
         expect(new Set(output.items.flatMap(x=>x.materials.filter(m=>m.role==="reviewed_to_pr_head").map(m=>m.sourceId))).size).toBe(200);
-        expect(calls).toBe(4);
+        expect(diffCalls).toBe(4);
+        expect(commitChecks).toEqual(new Map([f.base, f.reviewed, f.head, f.merged].map((sha) => [`${sha}^{commit}`, 1])));
         expect(JSON.stringify(output).length).toBeLessThan(2*1024*1024);
         validatePrepared(output,f.sources);validateMaterialArtifacts(output,{cwd:f.root});
         const material=output.items[0].materials.find(m=>m.role==="reviewed_to_pr_head");
@@ -199,11 +217,12 @@ describe("review material preparation", () => {
     it("isolates context from installation A and independent worktrees B/C", () => {
         const f = fixture(); const worktree = path.join(f.parent, "other");
         f.git(["worktree", "add", "--detach", worktree, f.merged]);
-        const first = prepare(f.options);
+        const options = {...f.options, prs: []};
+        const first = prepare(options);
         fs.appendFileSync(path.join(worktree, "README.md"), "worktree-only\n");
-        const other = prepare({...f.options, cwd: worktree, cacheRoot: path.join(worktree, "var/agent/cache")});
+        const other = prepare({...options, cwd: worktree, cacheRoot: path.join(worktree, "var/agent/cache")});
         expect(other.context.fingerprint).not.toBe(first.context.fingerprint);
-        expect(prepare(f.options).context.fingerprint).toBe(first.context.fingerprint);
+        expect(prepare(options).context.fingerprint).toBe(first.context.fingerprint);
         const cli = path.resolve(".agents/skills/gh-review-learn/scripts/prepare.mjs");
         const result = JSON.parse(execFileSync(process.execPath, [cli, "--read-file", "README.md", "--sha", f.merged], {cwd: worktree, encoding: "utf8"}));
         expect(result.data.text).toBe("Rules\n");

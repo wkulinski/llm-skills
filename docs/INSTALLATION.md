@@ -33,6 +33,43 @@ OpenCode/MCP/provider config, permissions and secrets) are never copied. On firs
 installation even an existing byte-identical payload file is a conflict, because
 its ownership cannot be inferred; this includes an existing role adapter or plugin.
 
+The optional [`multienv` skill](../.agents/skills/multienv/SKILL.md) is outside
+the default skill set above. A selective installer delivers its directory and
+the exact `shared_files` declared by that definition, preserving executable
+modes. This includes the engine closure and the single adapter API v1 contract;
+it does not require the full source checkout. The adapter and configuration
+remain consumer-owned. Skill installation does not activate DEV or TEST.
+
+### multienv delivery and updates
+
+The [multienv skill](../.agents/skills/multienv/SKILL.md) owns environment
+selection and lifecycle operations; its
+[adapter contract](../.agents/skills/multienv/references/adapter-contract.md)
+is the single API v1 specification. The engine coordinates registry writes,
+locks, checkpoints and ownership checks. Application commands and optional
+indexing, GitHub, plan and edge integrations belong to the consumer adapter.
+Supported operation is Linux with Git worktrees and `flock`, plus Docker
+Compose for the declared stack. Windows and macOS support and an additional
+consumer acceptance are outside this delivery.
+
+Use a reviewed, delivered source commit for the consumer's manifest and
+generated lock. The installer workflow belongs to LSM and the consumer's
+installation instructions. Review the proposed file set and conflicts before
+applying an update; do not repair hashes
+by hand or force unrelated managed files. A clean checkout must restore that
+same commit from its lock without a neighboring source checkout. CI must
+receive the declared static closure explicitly when building an environment
+image, because installed skills are not necessarily tracked by the consumer.
+
+A consumer launcher may expose an explicit local candidate for development;
+that candidate is distinct from a pinned, installed release. Its resolver must
+check the API and propagate the selected installation to child processes and
+containers. An invalid selection must fail before mutation. Updating the skill
+does not recreate the consumer's UUID, registry, database generations or locks;
+API/state incompatibility requires an explicit migration decision. After an
+authorized update, validate the actual main-checkout and worktree launchers
+against the pinned installation, with the local candidate override removed.
+
 ## Shared installation and private project data
 
 A is the installation supplying `<skills_root>`, helpers and role instructions;

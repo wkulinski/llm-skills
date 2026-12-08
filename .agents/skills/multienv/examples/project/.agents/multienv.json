@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "_comment": "Review project values before enabling features. init-config creates only this file.",
+  "git": {
+    "baseRef": "origin/main",
+    "branchPrefix": "issue/",
+    "branchName": "issue/{issue}-{slug}"
+  },
+  "worktreesDirectory": ".worktree",
+  "namespace": "example",
+  "marker": ".example-env",
+  "labelPrefix": "com.example.",
+  "attemptEnvironment": "EXAMPLE_TEMPLATE_ATTEMPT",
+  "maxIssue": 4553,
+  "names": {
+    "envAlias": "issue-{issue}",
+    "projectBase": "example-{alias}",
+    "projectName": "{projectBase}-{kind}",
+    "templateVolumeName": "example-tpl-{kind}-{key}",
+    "localAddress": "http://localhost:{port.http}",
+    "tailnetAddress": "https://{nodeName}:{port.http}"
+  },
+  "ports": {
+    "base": 40000,
+    "issueStep": 2,
+    "offsets": {
+      "http": 0,
+      "testDb": 1
+    },
+    "dev": [
+      "http"
+    ],
+    "test": [
+      "testDb"
+    ]
+  },
+  "features": {
+    "dev": false,
+    "test": false,
+    "templates": false,
+    "edge": false,
+    "cmm": false,
+    "serena": false,
+    "phpactor": false,
+    "github": false,
+    "plans": false
+  },
+  "stack": {
+    "composeFiles": {
+      "dev": {
+        "local": [
+          "compose.yaml"
+        ],
+        "ci": [
+          "compose.yaml"
+        ],
+        "edge": []
+      },
+      "test": {
+        "local": [
+          "compose.yaml"
+        ],
+        "ci": [
+          "compose.yaml"
+        ],
+        "edge": []
+      }
+    },
+    "services": {
+      "dev": {
+        "database": "database",
+        "application": "database",
+        "web": "database"
+      },
+      "test": {
+        "database": "database",
+        "application": "database",
+        "web": "database"
+      }
+    },
+    "volumes": {
+      "dev": [
+        "pg_store",
+        "archive_store"
+      ],
+      "test": [
+        "pg_store",
+        "archive_store"
+      ]
+    },
+    "sharedVolumes": [],
+    "sharedNetworks": [],
+    "imageEnvironment": {
+      "dev": "APP_IMAGE",
+      "test": "APP_IMAGE_TEST"
+    },
+    "environmentFiles": {
+      "dev": [],
+      "test": []
+    },
+    "unsetEnvironment": [],
+    "profiles": {
+      "dev": [],
+      "test": []
+    },
+    "imageTag": {
+      "dev": "postgres:18.6",
+      "test": "postgres:18.6"
+    },
+    "imageInputs": {
+      "dev": [],
+      "test": []
+    },
+    "readiness": {
+      "dev": "http://localhost:{port.http}",
+      "test": "http://localhost:{port.http}"
+    }
+  },
+  "workspace": {
+    "copy": [],
+    "copyIfMissing": [],
+    "links": [],
+    "environmentFiles": [],
+    "generatedDirectories": [
+      "var"
+    ]
+  },
+  "commands": [],
+  "database": {
+    "driver": "postgresql",
+    "kinds": {
+      "dev": {
+        "volumeKey": "pg_store",
+        "mountPath": "/var/lib/postgresql",
+        "application": {
+          "role": "example",
+          "database": "example",
+          "passwordEnvironment": "DB_PASS",
+          "host": "database",
+          "port": 5432
+        },
+        "template": {
+          "role": "example",
+          "database": "example",
+          "passwordEnvironment": "POSTGRES_PASSWORD"
+        }
+      },
+      "test": {
+        "volumeKey": "pg_store",
+        "mountPath": "/var/lib/postgresql",
+        "application": {
+          "role": "example",
+          "database": "example",
+          "passwordEnvironment": "DB_PASS",
+          "host": "database",
+          "port": 5432
+        },
+        "template": {
+          "role": "example",
+          "database": "example",
+          "passwordEnvironment": "POSTGRES_PASSWORD"
+        }
+      }
+    }
+  },
+  "migrationPaths": [
+    "^migrations/"
+  ]
+}

@@ -1,0 +1,705 @@
+import {createHash, randomUUID} from "node:crypto";
+import {existsSync, readFileSync, readdirSync, lstatSync} from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import process from "node:process";
+import {parseEnv} from "node:util";
+import {renderTemplate} from "./config.mjs";
+import {databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {isComposePortConflict} from "./compose.mjs";
+
+export function createDocker(dependencies, configuration) {
+    const exec = (...args) => dependencies.exec.exec(...args);
+    const {projectName} = dependencies.naming;
+    const {COMPLETION_FILE, CONTROL_DIRECTORY, classifyResource, completionMarker, labelsMatch, resourceLabels} = dependencies.resources;
+    const {atomicWrite, installationId, readRegistry, findEnvironment, upsertEnvironment} = dependencies.registry;
+    const {ATTEMPT_ENV, attemptToken, publicationMatches} = dependencies.resource_attempts;
+    const {managementPaths, safeDirectory} = dependencies.git;
+    const {assertLocksHeld, assertNotAborted} = dependencies.signals;
+
+    const idOf = (type, value) => type === "volume" ? value.Name : value.Id;
+    const labelsOf = (type, value) => type === "container" ? value.Config?.Labels : value.Labels;
+    function missing(type, id, result) {
+        const text = result.stderr.trim().toLowerCase();
+        return text === `error: no such ${type}: ${id}` || text === `error: no such object: ${id}`
+            || type === "volume" && text === `error response from daemon: get ${id}: no such volume`
+            || type === "network" && text === `error response from daemon: network ${id} not found`;
+    }
+
+    async function inspectResource(type, id, {cleanup = true} = {}) {
+        const args = type === "container" ? ["inspect", id] : [type, "inspect", id];
+        const result = await exec("docker", args, {allowFailure: true, cleanup});
+        if (result.code !== 0) {
+            if (missing(type, id, result)) { return null; }
+            throw new Error(`Cannot inspect ${type} ${id}: ${result.stderr.trim()}`);
+        }
+        const values = JSON.parse(result.stdout), value = values[0];
+        if (values.length !== 1 || !value || !idOf(type, value) || typeof labelsOf(type, value) !== "object"
+            || (type === "volume" ? value.Name !== id : !value.Id.startsWith(id) && value.Name?.replace(/^\//, "") !== id)) { throw new Error(`Invalid ${type} inspection for ${id}.`); }
+        if (type === "container" && (typeof value.State?.Running !== "boolean" || !Array.isArray(value.Mounts))) { throw new Error(`Invalid container state for ${id}.`); }
+        const created = type === "container" ? value.Created : value.CreatedAt ?? value.Created;
+        if (!created || Number.isNaN(Date.parse(created))) { throw new Error(`Missing generation of ${type} ${id}.`); }
+        return {type, id: idOf(type, value), created, labels: labelsOf(type, value) ?? {}, value};
+    }
+
+
+    function baseEnvironment() {
+        const env = {...process.env};
+        delete env.COMPOSE_PROJECT_NAME;
+        return {...env, UID: String(process.getuid?.() ?? 1000), GID: String(process.getgid?.() ?? 1000)};
+    }
+
+    function composeEnvironment(worktree, issue, kind, extra = {}) {
+        const env = baseEnvironment();
+        for (const key of configuration.stack.unsetEnvironment) { delete env[key]; }
+        const values = {};
+        for (const file of configuration.stack.environmentFiles[kind]) {
+            const filename = path.join(worktree, file);
+            if (existsSync(filename)) { Object.assign(values, parseEnv(readFileSync(filename, "utf8"))); }
+        }
+        const imageKey = configuration.stack.imageEnvironment[kind];
+        if (values[imageKey]) { env[imageKey] = values[imageKey]; }
+        const database = readDatabaseOverlay(worktree, issue, kind);
+        if (database) { env[ATTEMPT_ENV] = attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}); }
+        return {...env, ...extra};
+    }
+
+    function composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local"} = {}) {
+        if (!["local", "ci"].includes(mode)) { throw new Error("Compose mode must be local or ci."); }
+        const definition = configuration.stack.composeFiles[kind];
+        const files = [...definition[mode], ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
+        const runtime = includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind) : null;
+        if (runtime) { files.push(runtime); }
+        const database = readDatabaseOverlay(worktree, issue, kind);
+        if (database) { files.push(database.filename); }
+        const envFiles = configuration.stack.environmentFiles[kind].map(file => path.join(worktree, file)).filter(existsSync);
+        return [...files.flatMap(file => ["-f", file]), ...envFiles.flatMap(file => ["--env-file", file]),
+            "--project-name", projectName(issue, kind)];
+    }
+
+    // Docker can leave a stopped container without endpoints after a failed port
+    // allocation. Compose reuses that container on retry without restoring its DNS.
+    async function restoreDetachedNetworks(worktree, issue, kind, edgeEnabled, args, snapshots, teardown, {mode = "local"} = {}) {
+        const up = args.indexOf("up");
+        if (up < 0 || !args.slice(up + 1).every(arg => ["-d", "--wait", "--remove-orphans"].includes(arg))) { return; }
+        const candidates = snapshots.filter(item => item.type === "container" && item.labels[`${configuration.labelPrefix}protocol`] === "1"
+            && !item.value.State.Running && item.value.NetworkSettings?.Networks && Object.keys(item.value.NetworkSettings.Networks).length === 0);
+        if (!candidates.length) { return; }
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        const definition = model.networks?.default;
+        if (!definition || definition.external) { return; }
+        const network = snapshots.find(item => item.type === "network" && item.value.Name === (definition.name ?? `${projectName(issue, kind)}_default`));
+        if (!network) { return; }
+        const profiles = args.filter((_, index) => args[index - 1] === "--profile");
+        const state = readRegistry(managementPaths(worktree)), owner = state.installationId;
+        const environment = findEnvironment(state, issue);
+        let restored = false;
+        for (const candidate of candidates) {
+            const name = candidate.labels["com.docker.compose.service"], service = model.services[name];
+            if (!service || service.network_mode || service.profiles?.length && !service.profiles.some(profile => profiles.includes(profile))) { continue; }
+            const networks = service.networks ?? {default: null};
+            if (Object.keys(networks).length !== 1 || !Object.hasOwn(networks, "default")) { continue; }
+            const endpoint = networks.default ?? {};
+            if (Object.keys(endpoint).some(key => key !== "aliases") || endpoint.aliases && (!Array.isArray(endpoint.aliases) || endpoint.aliases.some(alias => typeof alias !== "string"))) { continue; }
+            const current = await teardown.inspectResource("container", candidate.id);
+            const currentNetwork = await teardown.inspectResource("network", network.id);
+            if (!current || !currentNetwork || !teardown.sameGeneration(candidate, current) || !teardown.sameGeneration(network, currentNetwork)) { throw new Error("Generation changed before network recovery."); }
+            teardown.assertOwnedResource(current, issue, owner, environment);
+            teardown.assertOwnedResource(currentNetwork, issue, owner, environment);
+            await teardown.assertCurrentGeneration(current, issue, owner, environment, kind);
+            if (current.value.State.Running || !current.value.NetworkSettings?.Networks || Object.keys(current.value.NetworkSettings.Networks).length) { throw new Error("Container state changed before network recovery."); }
+            const aliases = [...new Set([name, current.value.Name.replace(/^\//, ""), ...(endpoint.aliases ?? [])])];
+            await exec("docker", ["network", "connect", ...aliases.flatMap(alias => ["--alias", alias]), currentNetwork.id, current.id]);
+            const connected = await teardown.inspectResource("container", current.id);
+            // A stopped container records the configured network and aliases first;
+            // Docker assigns NetworkID/EndpointID when the container actually starts.
+            const configured = connected?.value.NetworkSettings?.Networks?.[currentNetwork.value.Name];
+            if (!connected || !teardown.sameGeneration(current, connected)
+                || !configured || configured.NetworkID && configured.NetworkID !== currentNetwork.id
+                || !aliases.every(alias => configured.Aliases?.includes(alias))) { throw new Error("Cannot confirm recovered container network."); }
+            restored = true;
+        }
+        return restored;
+    }
+
+    async function compose(worktree, issue, variant, edgeEnabled, args, options = {}) {
+        assertLocksHeld();
+        if (!options.cleanup) { assertNotAborted(); }
+        const {env: extraEnv = {}, mode = "local", ...rest} = options;
+        const action = args.find(value => ["up", "run", "exec", "start", "restart", "stop", "rm", "down", "kill", "pause", "unpause"].includes(value));
+        if (action) {
+            const teardown = dependencies.teardown;
+            if (action === "exec") { await teardown.assertComposeExecOwned(worktree, issue, variant, edgeEnabled, args, configuration, {mode}); }
+            else {
+                const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variant, edgeEnabled, configuration, {starting: ["up", "run", "start", "restart"].includes(action), mode});
+                if (action === "up") {
+                    if (await restoreDetachedNetworks(worktree, issue, variant, edgeEnabled, args, snapshots, teardown, {mode})) {
+                        await teardown.assertComposeProjectOwned(worktree, issue, variant, edgeEnabled, configuration, {starting: true, mode});
+                    }
+                }
+            }
+        }
+        try {
+            const result = await exec("docker", ["compose", ...composeArguments(worktree, issue, variant, edgeEnabled, {mode}), ...args], {
+                cwd: worktree, env: composeEnvironment(worktree, issue, variant, extraEnv), ...rest,
+            });
+            assertLocksHeld();
+            if (!options.cleanup) { assertNotAborted(); }
+            if (!Number.isInteger(result?.code)) { throw new Error("Invalid Compose operation result."); }
+            if (result.code !== 0 && !options.allowFailure && !isComposePortConflict(result.stderr)) { throw new Error(`Compose failed (${result.code}): ${result.stderr}`); }
+            if (result.code !== 0 && isComposePortConflict(result.stderr)) { throw new Error(result.stderr); }
+            return result;
+        } catch (error) {
+            if (!isComposePortConflict(error)) { throw error; }
+            const refusal = new Error(`Ports already in use during ${variant} Compose start. Existing data preserved; retry after releasing the conflicting port.`, {cause: error});
+            refusal.code = "COMPOSE_PORT_CONFLICT";
+            throw refusal;
+        }
+    }
+
+
+    function readEnvironmentOverlay(worktree, issue, kind) {
+        const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
+        if (!existsSync(filename)) { return null; }
+        safeDirectory(worktree, "var/agent");
+        if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Environment overlay must be a regular file."); }
+        const value = readComposeOverlay(filename, "environment"), identity = value["x-collecta-environment"];
+        if (Number(identity?.issue) !== Number(issue) || identity.kind !== kind || identity.role !== "environment") { throw new Error("Environment overlay identity mismatch."); }
+        const required = resourceLabels(identity);
+        for (const [name, service] of Object.entries(value.services ?? {})) {
+            if (!labelsMatch(service.labels, required)) { throw new Error(`Environment overlay labels mismatch: ${name}.`); }
+        }
+        if (!labelsMatch(value.networks?.default?.labels, required)) { throw new Error("Environment overlay labels mismatch: default network."); }
+        return filename;
+    }
+
+    function readEnvironmentIdentity(worktree, issue, kind) {
+        const filename = readEnvironmentOverlay(worktree, issue, kind);
+        return filename ? readComposeOverlay(filename, "environment")["x-collecta-environment"] : null;
+    }
+
+    function readDatabaseGeneration(worktree, issue, kind) {
+        return readDatabaseOverlay(worktree, issue, kind)?.generation ?? null;
+    }
+
+    // The projection deliberately excludes environment values, credentials, images
+    // and unrelated service settings. Ordering and comments are not identity.
+    async function environmentFingerprint(worktree, issue, kind, edgeEnabled, identity) {
+        for (const file of configuration.stack.environmentFiles[kind]) {
+            if (!existsSync(path.join(worktree, file))) { throw new Error(`Missing ${kind} Compose environment input.`); }
+        }
+        const model = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity);
+        const labelKeys = Object.keys(resourceLabels(identity)).sort();
+        const ownershipLabels = labels => Object.fromEntries(labelKeys.map(key => [key, labels[key]]));
+        const services = Object.fromEntries(Object.keys(model.services).sort().map(name => [name, {
+            profiles: [...new Set(model.services[name].profiles ?? [])].sort(),
+            labels: ownershipLabels(model.services[name].labels),
+        }]));
+        const generation = readDatabaseGeneration(worktree, issue, kind);
+        const projection = {version: 1, project: projectName(issue, kind), services,
+            network: {name: model.networks.default.name, labels: ownershipLabels(model.networks.default.labels)},
+            database: generation ? Object.fromEntries(["name", "createdAt", "protocol", "installationId", "attemptId", "role", "kind", "issue"].map(key => [key, generation[key]])) : null};
+        return {version: 1, sha256: createHash("sha256").update(JSON.stringify(projection)).digest("hex")};
+    }
+
+    // Render with exactly the activation inputs, including optional profiles. This
+    // only reads configuration; neither the model nor interpolated stderr is logged.
+    async function composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local"} = {}) {
+        const args = composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment, mode});
+        let result;
+        try {
+            result = await exec("docker", ["compose", ...args, "--profile", "*", "config", "--format", "json"], {
+                cwd: worktree, env: composeEnvironment(worktree, issue, kind), allowFailure: true, cleanup: true,
+            });
+        } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
+        if (result.code !== 0) { throw new Error(`Cannot read ${kind} Compose model.`); }
+        let model;
+        try { model = JSON.parse(result.stdout); } catch { throw new Error(`Invalid ${kind} Compose model.`); }
+        if (!model?.services || !Object.keys(model.services).length) { throw new Error(`Empty ${kind} Compose service model.`); }
+        return model;
+    }
+
+    function assertDatabaseOverlay(model, database, identity, issue, kind) {
+        const binding = databaseBinding(configuration, model, issue, kind);
+        if (database && database.generation.installationId !== identity.installationId) { throw new Error("Compose database installation mismatch."); }
+        if (database && binding.name !== database.generation.name) { throw new Error("Compose database volume mismatch."); }
+    }
+
+    async function validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, sourceModel = null, {mode = "local"} = {}) {
+        if (!identity || identity.issue !== Number(issue) && identity.issue !== String(issue) || identity.kind !== kind) { throw new Error("Missing or mismatched environment identity."); }
+        const source = sourceModel ?? await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        const expectedNames = Object.keys(source.services).sort(), actualNames = Object.keys(model.services).sort();
+        const changed = [...new Set([...expectedNames, ...actualNames])].filter(name => !expectedNames.includes(name) || !actualNames.includes(name));
+        if (changed.length) { throw new Error(`Compose service set mismatch: ${changed.join(", ")}.`); }
+        const database = readDatabaseOverlay(worktree, issue, kind), labels = resourceLabels(identity);
+        assertDatabaseOverlay(model, database, identity, issue, kind);
+        for (const name of expectedNames) {
+            const expected = name === configuration.stack.services[kind].database && database ? resourceLabels({...database.generation, role: "database-task"}) : labels;
+            if (!labelsMatch(model.services[name]?.labels, expected) || model.services[name].labels[`${configuration.labelPrefix}template`]) {
+                throw new Error(`Compose ownership labels mismatch: ${name}.`);
+            }
+        }
+        if (!labelsMatch(model.networks?.default?.labels, labels) || model.networks.default.labels[`${configuration.labelPrefix}template`]) { throw new Error("Compose ownership labels mismatch: default network."); }
+        return model;
+    }
+
+    async function prepareEnvironmentIdentity(paths, worktree, issue, kind, edgeEnabled = false, {mode = "local"} = {}) {
+        const owner = await installationId(paths), environment = findEnvironment(readRegistry(paths), issue);
+        let identity = environment?.runtimeResources?.[kind] ?? readEnvironmentIdentity(worktree, issue, kind);
+        if (!identity) {
+            identity = {installationId: owner, attemptId: randomUUID(), role: "environment", issue, kind};
+        }
+        if (identity.installationId !== owner || Number(identity.issue) !== Number(issue) || identity.kind !== kind) { throw new Error("Recorded environment identity mismatch."); }
+        await upsertEnvironment(paths, {issue, runtimeResources: {...environment?.runtimeResources, [kind]: identity}});
+        const labels = resourceLabels(identity);
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
+        const names = Object.keys(model.services);
+        safeDirectory(worktree, "var/agent");
+        const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
+        if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) { throw new Error("Environment overlay must be a regular file."); }
+        atomicWrite(filename, `${JSON.stringify({
+            "x-collecta-environment": identity,
+            services: Object.fromEntries(names.map(name => [name, {labels}])), networks: {default: {labels}},
+        })}\n`);
+        await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, model, {mode});
+        return identity;
+    }
+
+    function databaseOverlayPath(worktree, kind) {
+        if (!["dev", "test"].includes(kind)) { throw new Error("Invalid database environment kind."); }
+        return path.join(worktree, "var/agent", `database-${kind}.compose.json`);
+    }
+
+    function readComposeOverlay(filename, kind) {
+        try { return JSON.parse(readFileSync(filename, "utf8")); }
+        catch { throw new Error(`Invalid ${kind} Compose overlay.`); }
+    }
+
+    function readDatabaseOverlay(worktree, issue, kind) {
+        const filename = databaseOverlayPath(worktree, kind);
+        if (!existsSync(filename)) { return null; }
+        safeDirectory(worktree, "var/agent");
+        if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Database overlay must be a regular file."); }
+        const data = readComposeOverlay(filename, "database");
+        const generation = data["x-collecta-generation"];
+        if (generation?.protocol !== "1" || !["database-copy", "database-empty"].includes(generation.role)
+            || !generation.createdAt || Number.isNaN(Date.parse(generation.createdAt))
+            || generation.name !== `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}` || generation.issue !== String(issue) || generation.kind !== kind
+            || !labelsMatch(data.services?.[configuration.stack.services[kind].database]?.labels, resourceLabels({...generation, role: "database-task"}))) {
+            throw new Error("Database overlay generation does not match this environment.");
+        }
+        return {filename, generation};
+    }
+
+    function setDatabaseGeneration(worktree, issue, kind, volume) {
+        const generation = completionMarker(volume).generation;
+        if (!["database-copy", "database-empty"].includes(generation.role) || generation.name !== `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}` || generation.issue !== String(issue) || generation.kind !== kind) {
+            throw new Error("Database generation does not match this environment.");
+        }
+        safeDirectory(worktree, "var/agent");
+        const filename = databaseOverlayPath(worktree, kind);
+        if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) { throw new Error("Database overlay must be a regular file."); }
+        atomicWrite(filename, `${JSON.stringify({
+            "x-collecta-generation": generation,
+            services: {[configuration.stack.services[kind].database]: {labels: resourceLabels({...generation, role: "database-task"})}},
+        })}\n`);
+    }
+
+    function taskEnvironment(volume) {
+        const generation = completionMarker(volume).generation;
+        return {...process.env, [ATTEMPT_ENV]: attemptToken({installationId: generation.installationId, id: generation.attemptId})};
+    }
+
+    function hashTree(directory, root = directory) {
+        if (!existsSync(directory)) {
+            throw new Error(`Missing Docker build directory: ${directory}`);
+        }
+        if (lstatSync(directory).isFile()) { return createHash("sha256").update(readFileSync(directory)).digest("hex"); }
+        if (lstatSync(directory).isSymbolicLink()) { throw new Error("Docker image input must not be a symlink."); }
+        const hash = createHash("sha256");
+        const entries = readdirSync(directory).sort();
+        for (const name of entries) {
+            const filename = path.join(directory, name);
+            const stat = lstatSync(filename);
+            if (stat.isDirectory()) {
+                hash.update(name);
+                hash.update("\u0000");
+                hash.update(hashTree(filename, root));
+                hash.update("\u0000");
+                continue;
+            }
+            if (stat.isFile()) {
+                hash.update(path.relative(root, filename));
+                hash.update("\u0000");
+                hash.update(readFileSync(filename));
+                hash.update("\u0000");
+            }
+        }
+        return hash.digest("hex");
+    }
+
+
+    async function volumeExists(name) { return Boolean(await inspectResource("volume", name)); }
+    async function volumeLabels(name) { return (await inspectResource("volume", name))?.labels ?? null; }
+
+    async function ensureVolume(name, labels = {}) {
+        if (labels[`${configuration.labelPrefix}protocol`]) {
+            completionMarker({name, createdAt: new Date().toISOString(), labels});
+        }
+        if (await volumeExists(name)) {
+            if (labels[`${configuration.labelPrefix}protocol`] && !labelsMatch(await volumeLabels(name), labels)) {
+                throw new Error(`Volume ${name} is not owned by the expected installation and attempt.`);
+            }
+            return {name, created: false};
+        }
+        const args = ["volume", "create"];
+        for (const [key, value] of Object.entries(labels)) {
+            args.push("--label", `${key}=${value}`);
+        }
+        args.push(name);
+        await exec("docker", args, labels[`${configuration.labelPrefix}protocol`] ? {
+            env: {...process.env, [ATTEMPT_ENV]: attemptToken({installationId: labels[`${configuration.labelPrefix}installation`], id: labels[`${configuration.labelPrefix}attempt`]})},
+        } : {});
+        // Docker create returns success for an already occupied name, too.
+        const actual = await volumeLabels(name);
+        if (!labelsMatch(actual ?? {}, labels) || (actual === null && (Object.keys(labels).length > 0 || !await volumeExists(name)))) {
+            throw new Error(`Volume ${name} creation identity could not be confirmed.`);
+        }
+        return {name, created: true};
+    }
+
+    async function removeVolume(name, {generation, attempt} = {}) {
+        if (generation) {
+            if (generation.name !== name) { throw new Error("Removal target does not match its generation."); }
+            const current = await inspectVolume(name);
+            if (current.status !== "present" || current.volume.createdAt !== generation.createdAt
+                || !labelsMatch(current.volume.labels, generation.labels) || !labelsMatch(generation.labels, current.volume.labels)) {
+                throw new Error("Volume generation changed before removal.");
+            }
+        }
+        if (generation) {
+            const attached = await volumeAttachments(name);
+            if (attached.status !== "ok" || attached.containers.length) { throw new Error(`Volume ${name} is not confirmed inactive.`); }
+        }
+        const env = attempt ? {...process.env, [ATTEMPT_ENV]: attemptToken(attempt)} : (generation ? taskEnvironment(generation) : null);
+        const removed = await exec("docker", ["volume", "rm", name], {allowFailure: true, ...(env ? {env} : {})});
+        if (generation && removed.code !== 0) { throw new Error(`Volume ${name} removal failed; generation preserved.`); }
+    }
+
+    async function databaseTaskAttempts(ownerId, issue, kind) {
+        const ids = new Set();
+        for (const role of ["database-task", "copy-task"]) {
+            const listed = await exec("docker", ["ps", "-aq", "--filter", `label=${configuration.labelPrefix}installation=${ownerId}`,
+                "--filter", `label=${configuration.labelPrefix}issue=${issue}`, "--filter", `label=${configuration.labelPrefix}kind=${kind}`, "--filter", `label=${configuration.labelPrefix}role=${role}`]);
+            for (const id of listed.stdout.split(/\s+/).filter(Boolean)) { ids.add(id); }
+        }
+        const attempts = new Set();
+        for (const id of ids) {
+            const item = await inspectResource("container", id);
+            if (!item) { continue; }
+            const labels = item.labels;
+            const role = labels?.[`${configuration.labelPrefix}role`];
+            if (!["database-task", "copy-task"].includes(role) || labels?.[`${configuration.labelPrefix}template`]
+                || !labelsMatch(labels, resourceLabels({installationId: ownerId, attemptId: labels?.[`${configuration.labelPrefix}attempt`], role, issue, kind}))) {
+                throw new Error("Database task candidate identity is ambiguous.");
+            }
+            attempts.add(labels[`${configuration.labelPrefix}attempt`]);
+        }
+        return [...attempts];
+    }
+
+    const COPY_VOLUME_SCRIPT = `
+    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        [ "\${entry##*/}" != '${CONTROL_DIRECTORY}' ] || continue
+        cp -a "$entry" "$2/"
+    done
+    chmod "$(stat -c %a "$1")" "$2"
+    chown "$(stat -c %u:%g "$1")" "$2"
+    touch -r "$1" "$2"`;
+
+    async function copyVolume(source, target, image, log, {generation, template, installationId: owner} = {}) {
+        if (!generation || !template || source !== template.volume || source === target || owner !== generation.labels[`${configuration.labelPrefix}installation`]) {
+            throw new Error("Copy requires confirmed source publication and target generation.");
+        }
+        await assertTemplateCopySource(template, owner);
+        const attachments = await volumeAttachments(target);
+        if (attachments.status !== "ok" || attachments.containers.length) { throw new Error("Copy target is attached or cannot be inspected."); }
+        let labels = [];
+        if (generation) {
+            if (generation.name !== target) { throw new Error("Copy target does not match its generation."); }
+            await assertGeneration(generation);
+            labels = Object.entries(resourceLabels({...completionMarker(generation).generation, role: "copy-task"}))
+                .flatMap(([key, value]) => ["--label", `${key}=${value}`]);
+        }
+        await exec("docker", [
+            "run", "--rm", "--network", "none", "--user", "0",
+            ...labels,
+            "--mount", `type=volume,source=${source},target=/source,readonly`,
+            "--mount", `type=volume,source=${target},target=/target`,
+            "--entrypoint", "sh", image, "-ec", COPY_VOLUME_SCRIPT, "copy-volume", "/source", "/target",
+        ], {log, ...(generation ? {env: taskEnvironment(generation)} : {})});
+    }
+
+    async function assertTemplateCopySource(template, ownerId, {cleanup = false} = {}) {
+        const source = await inspectVolume(template.volume, {cleanup});
+        if (source.status !== "present" || !publicationMatches(template, source.volume, ownerId)) {
+            throw new Error("Template copy source generation is not confirmed.");
+        }
+        const attached = await volumeAttachments(template.volume, {cleanup});
+        if (attached.status !== "ok" || attached.containers.length) { throw new Error("Template copy source is attached or cannot be inspected."); }
+    }
+
+    async function inspectVolume(name, {cleanup = false} = {}) {
+        try {
+            const item = await inspectResource("volume", name, {cleanup});
+            return item ? {status: "present", volume: {name, createdAt: item.created, labels: item.labels}} : {status: "absent"};
+        } catch (error) { return {status: "error", reason: error.message}; }
+    }
+
+    async function volumeAttachments(name, {cleanup = false} = {}) {
+        try {
+            // -a includes stopped containers: they still own a mount reference.
+            const listed = await exec("docker", ["ps", "-aq", "--filter", `volume=${name}`], {cleanup});
+            const ids = listed.stdout.split(/\s+/).filter(Boolean);
+            if (!ids.length) { return {status: "ok", containers: []}; }
+            const inspected = await Promise.all(ids.map(id => inspectResource("container", id, {cleanup})));
+            if (inspected.some(item => !item)) { throw new Error("Attached container disappeared during inspection."); }
+            const containers = inspected.map(item => item.value);
+            return {status: "ok", containers: containers.filter(item => item.Mounts.some(mount => mount.Type === "volume" && mount.Name === name))};
+        } catch (error) {
+            return {status: "error", reason: error.message};
+        }
+    }
+
+    function markerCommand(volume, image, script, readonly = false) {
+        const generation = completionMarker(volume).generation;
+        const labels = resourceLabels({...generation, role: "copy-task"});
+        return ["run", "--rm", "-i", "--network", "none", "--user", "0",
+            ...Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
+            "--mount", `type=volume,source=${volume.name},target=/target${readonly ? ",readonly" : ""}`,
+            "--entrypoint", "sh", image, "-ec", script];
+    }
+
+    async function assertGeneration(volume) {
+        const current = await inspectVolume(volume.name);
+        if (current.status !== "present" || JSON.stringify(completionMarker(current.volume)) !== JSON.stringify(completionMarker(volume))) {
+            throw new Error(`Volume generation changed: ${volume.name}`);
+        }
+    }
+
+    async function readCompletion(volume, image) {
+        try {
+            await assertGeneration(volume);
+            const result = await exec("docker", markerCommand(volume, image, `
+                test ! -L /target/${CONTROL_DIRECTORY}
+                test ! -L /target/${COMPLETION_FILE}
+                if test -e /target/${COMPLETION_FILE}; then
+                    test -f /target/${COMPLETION_FILE}
+                    printf 'present\\n'
+                    cat /target/${COMPLETION_FILE}
+                else
+                    printf 'absent\\n'
+                fi`, true), {env: taskEnvironment(volume)});
+            if (result.stdout === "absent") { return {status: "ok", marker: null}; }
+            if (!result.stdout.startsWith("present\n")) { throw new Error("Invalid completion marker response."); }
+            let marker;
+            try { marker = JSON.parse(result.stdout.slice("present\n".length)); } catch { throw new Error("Malformed completion marker."); }
+            if (marker?.version !== 1 || !marker.generation || typeof marker.generation !== "object" || Array.isArray(marker.generation)) {
+                throw new Error("Malformed completion marker.");
+            }
+            return {status: "ok", marker};
+        } catch (error) {
+            return {status: "error", reason: error.message};
+        }
+    }
+
+    async function publishCompletion(volume, image, log) {
+        await assertGeneration(volume);
+        const input = JSON.stringify(completionMarker(volume));
+        await exec("docker", markerCommand(volume, image, `
+            test ! -L /target/${CONTROL_DIRECTORY}
+            mkdir -p /target/${CONTROL_DIRECTORY}
+            temporary=$(mktemp /target/${CONTROL_DIRECTORY}/.complete.XXXXXX)
+            trap 'rm -f "$temporary"' EXIT
+            cat > "$temporary"
+            if test -e /target/${COMPLETION_FILE} || test -L /target/${COMPLETION_FILE}; then
+                test ! -L /target/${COMPLETION_FILE}
+                cmp -s "$temporary" /target/${COMPLETION_FILE}
+            else
+                sync
+                mv "$temporary" /target/${COMPLETION_FILE}
+                sync
+            fi`), {input, log, env: taskEnvironment(volume)});
+    }
+
+    async function recognizeVolume(name, options) {
+        const inspection = await inspectVolume(name);
+        if (inspection.status !== "present") { return classifyResource({...options, inspection}); }
+        const attachments = await volumeAttachments(name);
+        const initial = classifyResource({...options, inspection, attachments});
+        const labels = inspection.volume.labels;
+        // Never mount an unverified or legacy volume just to search for a marker.
+        if (labels[`${configuration.labelPrefix}protocol`] !== "1" || !labelsMatch(labels, options.expected ?? {})
+            || labels[`${configuration.labelPrefix}installation`] !== (options.installationId ?? options.expected?.[`${configuration.labelPrefix}installation`])
+        ) {
+            return initial;
+        }
+        if (!options.expected?.[`${configuration.labelPrefix}role`] || !options.expected[`${configuration.labelPrefix}kind`]
+            || !(options.expected[`${configuration.labelPrefix}issue`] || options.expected[`${configuration.labelPrefix}template`])) { return initial; }
+        const completion = await readCompletion(inspection.volume, options.image);
+        if (completion.status !== "ok") { return {status: "inspection-error", reason: completion.reason, mayRecreate: false}; }
+        return classifyResource({...options, inspection, attachments, marker: completion.marker});
+    }
+
+
+    async function containerRunning(project, service) {
+        const result = await exec("docker", [
+            "ps", "--filter", `label=com.docker.compose.project=${project}`,
+            "--filter", `label=com.docker.compose.service=${service}`,
+            "--format", "{{.Names}}",
+        ], {allowFailure: true});
+        return result.code === 0 && result.stdout.length > 0;
+    }
+
+    async function assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent = true} = {}) {
+        const model = await composeModel(worktree, issue, kind, edgeEnabled);
+        const binding = databaseBinding(configuration, model, issue, kind);
+        const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-aq", binding.service], {allowFailure: true});
+        if (selected.code !== 0) { throw new Error("Cannot inspect PostgreSQL container selection."); }
+        const ids = selected.stdout.split(/\s+/).filter(Boolean);
+        if (!ids.length && allowAbsent) { return binding; }
+        if (ids.length !== 1 || !/^[a-f0-9]{12,64}$/.test(ids[0])) { throw new Error("Cannot confirm PostgreSQL container."); }
+        const item = await inspectResource("container", ids[0]);
+        if (!item || item.labels["com.docker.compose.project"] !== projectName(issue, kind)
+            || item.labels["com.docker.compose.service"] !== binding.service
+            || !databaseMountMatches(configuration, item.value.Mounts, kind, binding.name)) {
+            throw new Error("PostgreSQL container volume binding mismatch; data preserved.");
+        }
+        const paths = managementPaths(worktree), state = readRegistry(paths), environment = findEnvironment(state, issue);
+        await dependencies.teardown.assertCurrentResource(item, issue, state.installationId, environment);
+        return binding;
+    }
+    async function databaseVolumeMounted(worktree, issue, kind, edgeEnabled, volume) {
+        try { return (await assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent: false})).name === volume; }
+        catch { return false; }
+    }
+
+    async function containersForIssue(issue) {
+        const result = await exec("docker", ["ps", "-a", "--filter", `label=${configuration.labelPrefix}issue=${issue}`, "--format", "{{.Names}}"], {allowFailure: true});
+        return result.code === 0 ? result.stdout.split("\n").filter(Boolean) : [];
+    }
+
+    async function runningContainersForIssue(issue) {
+        const result = await exec("docker", ["ps", "--filter", `label=${configuration.labelPrefix}issue=${issue}`, "--format", "{{.Names}}"], {allowFailure: true});
+        return result.code === 0 ? result.stdout.split("\n").filter(Boolean) : [];
+    }
+
+    async function portsUsedByIssue(issue, installationId, environment, kind = null) {
+        if (!installationId) { throw new Error("Port ownership requires an installation identity."); }
+        const {inspectIssueContainers, assertOwnedResource, assertCurrentGeneration} = dependencies.teardown;
+        const snapshot = await inspectIssueContainers(issue);
+        if (snapshot.inspectionErrors.length) { throw new Error("Cannot inspect port ownership."); }
+        const ports = [];
+        for (const item of snapshot.containers) {
+            if (!item.value.State.Running || kind && item.labels["com.docker.compose.project"] !== projectName(issue, kind)) { continue; }
+            // Foreign candidates still occupy their ports; they never grant an exemption.
+            if (item.labels[`${configuration.labelPrefix}installation`] && item.labels[`${configuration.labelPrefix}installation`] !== installationId) { continue; }
+            assertOwnedResource(item, issue, installationId, environment);
+            if (item.labels[`${configuration.labelPrefix}protocol`] === "1") { await assertCurrentGeneration(item, issue, installationId, environment, kind ?? item.labels[`${configuration.labelPrefix}kind`]); }
+            const bindingsByPort = item.value.NetworkSettings?.Ports;
+            if (!bindingsByPort || typeof bindingsByPort !== "object") { throw new Error("Cannot inspect container port bindings."); }
+            for (const bindings of Object.values(bindingsByPort)) {
+                if (bindings !== null && !Array.isArray(bindings)) { throw new Error("Invalid container port bindings."); }
+                for (const binding of bindings ?? []) {
+                    const port = Number(binding.HostPort);
+                    if (!Number.isInteger(port) || port < 1 || port > 65535) { throw new Error("Invalid container host port."); }
+                    ports.push(port);
+                }
+            }
+        }
+        return [...new Set(ports)];
+    }
+
+    async function isPortFree(port) {
+        return new Promise(resolve => {
+            const server = net.createServer();
+            server.once("error", () => {
+                resolve(false);
+            });
+            server.once("listening", () => {
+                server.close(() => resolve(true));
+            });
+            server.listen({host: "127.0.0.1", port, exclusive: true});
+        });
+    }
+
+    function availableMemoryMb() {
+        try {
+            const text = readFileSync("/proc/meminfo", "utf8");
+            const match = text.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+            return match ? Math.floor(Number(match[1]) / 1024) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function httpAlive(url) {
+        try {
+            const response = await fetch(url, {redirect: "manual", signal: AbortSignal.timeout(3000)});
+            return response.status < 500;
+        } catch {
+            return false;
+        }
+    }
+
+    async function waitForHttp(url, {attempts = 40, delayMs = 1500} = {}) {
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            if (await httpAlive(url)) {
+                return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+        return false;
+    }
+
+    async function labeledValues(kind) {
+        const result = await exec("docker", [
+            ...(kind === "ps" ? ["ps", "-a"] : [kind, "ls"]), "--filter", `label=${configuration.labelPrefix}issue`, "--format", `{{.Label "${configuration.labelPrefix}issue"}}`,
+        ], {allowFailure: true});
+        if (result.code !== 0) { throw new Error(`Cannot list ${kind} issue candidates: ${result.stderr.trim()}`); }
+        return result.stdout.split("\n").map(line => line.trim()).filter(line => /^[1-9]\d*$/.test(line)).map(Number);
+    }
+
+    async function labeledIssues() {
+        const values = new Set([
+            ...await labeledValues("ps"),
+            ...await labeledValues("volume"),
+            ...await labeledValues("network"),
+        ]);
+        return [...values].sort((a, b) => a - b);
+    }
+
+    function imageTag(worktree, kind) {
+        const inputs = configuration.stack.imageInputs[kind];
+        const hash = inputs.length === 1 ? hashTree(path.join(worktree, inputs[0]))
+            : createHash("sha256").update(JSON.stringify(inputs.map(file => [file, hashTree(path.join(worktree, file))]))).digest("hex");
+        return renderTemplate(configuration.stack.imageTag[kind], {kind, hash: hash.slice(0, 16)});
+    }
+    async function imageExists(tag) { return (await exec("docker", ["image", "inspect", tag], {allowFailure: true})).code === 0; }
+    async function databaseImage(worktree, kind, issue, edgeEnabled = false) {
+        const model = await composeModel(worktree, issue, kind, edgeEnabled);
+        const {service} = databaseBinding(configuration, model, issue, kind);
+        const image = model.services[service].image;
+        if (!image) { throw new Error("PostgreSQL service requires an image."); }
+        return image;
+    }
+    function imageEnvironment(kind, image) { return {[configuration.stack.imageEnvironment[kind]]: image}; }
+    function readinessAddress(issue, kind) {
+        return renderTemplate(configuration.stack.readiness[kind], {issue, alias: configuration.naming.envAlias(issue),
+            ...Object.fromEntries(Object.entries(configuration.ports(issue)).map(([key, value]) => [`port.${key}`, value]))});
+    }
+    async function readiness({issue, kind = "dev"}) { return waitForHttp(readinessAddress(issue, kind)); }
+    return {composeArguments, composeEnvironment, compose, composeModel, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, volumeAttachments, containersForIssue};
+}

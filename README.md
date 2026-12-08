@@ -23,15 +23,22 @@ independent CQRS/modular-monolith override; see the
 - Shared runtime rules, dependency-aware delivery and context handoffs.
 - Optional specialist workflows for UI consistency, Symfony runtime diagnosis,
   PHP structural changes, GitHub and other tasks.
+- An opt-in [multienv workflow](.agents/skills/multienv/SKILL.md) and shared
+  environment engine, connected to the consumer through its own adapter.
 
 Choose a workflow in the [skills index](docs/SKILLS.md).
 
 ## Requirements
 
-Git, Bash, Node.js 22+, an authenticated model provider and the MCP tools
-`codebase-memory`, `serena` and `context7`. PHP, Playwright and other specialist
-tools are needed only by the workflows that declare them; see
+Git, Bash and Node.js 22+; an authenticated model provider is needed for agent
+runs. MCP tools (`codebase-memory`, `serena`, `context7`), PHP, Playwright and
+other specialist tools are needed by the workflows that declare them; see
 [configuration](docs/CONFIGURATION.md).
+
+The multienv engine supports Linux and Git worktrees with `flock`; runtime
+operations use the consumer's Docker Compose stack. Project indexing, GitHub,
+plans and edge are explicit adapter capabilities. Collecta is the integration
+covered by the extraction work; another consumer integration is not certified.
 
 Start on a disposable copy or recoverable snapshot, and read
 [Security and trust boundaries](SECURITY.md) before granting tool or account access.

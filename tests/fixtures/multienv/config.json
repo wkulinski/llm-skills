@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "git": {
+    "baseRef": "origin/main",
+    "branchPrefix": "issue/",
+    "branchName": "issue/{issue}-{slug}"
+  },
+  "worktreesDirectory": ".worktree",
+  "namespace": "synthetic",
+  "marker": ".synthetic-env",
+  "labelPrefix": "com.synthetic.",
+  "attemptEnvironment": "SYNTHETIC_ATTEMPT",
+  "maxIssue": 4553,
+  "names": {
+    "envAlias": "i{issue}",
+    "projectBase": "synthetic-{alias}",
+    "projectName": "{projectBase}-{kind}",
+    "templateVolumeName": "synthetic-tpl-{kind}-{key}",
+    "localAddress": "http://localhost:{port.http}",
+    "tailnetAddress": "https://{nodeName}:{port.http}"
+  },
+  "ports": {
+    "base": 20000,
+    "issueStep": 2,
+    "offsets": {
+      "http": 0,
+      "testDb": 1
+    },
+    "dev": [
+      "http"
+    ],
+    "test": [
+      "testDb"
+    ]
+  },
+  "features": {
+    "dev": false,
+    "test": false,
+    "templates": false,
+    "edge": false,
+    "cmm": false,
+    "serena": false,
+    "phpactor": false,
+    "github": false,
+    "plans": false
+  },
+  "stack": {
+    "composeFiles": {
+      "dev": {
+        "local": [
+          "compose.dev.yaml"
+        ],
+        "ci": [
+          "compose.dev.yaml"
+        ],
+        "edge": []
+      },
+      "test": {
+        "local": [
+          "compose.test.yaml"
+        ],
+        "ci": [
+          "compose.test.yaml"
+        ],
+        "edge": []
+      }
+    },
+    "services": {
+      "dev": {
+        "database": "db",
+        "application": "app",
+        "web": "web"
+      },
+      "test": {
+        "database": "db",
+        "application": "app",
+        "web": "web"
+      }
+    },
+    "volumes": {
+      "dev": [
+        "db_data"
+      ],
+      "test": [
+        "db_data"
+      ]
+    },
+    "sharedVolumes": [],
+    "sharedNetworks": [],
+    "imageEnvironment": {
+      "dev": "APP_IMAGE",
+      "test": "APP_IMAGE_TEST"
+    },
+    "environmentFiles": {
+      "dev": [],
+      "test": []
+    },
+    "unsetEnvironment": [],
+    "profiles": {
+      "dev": [],
+      "test": []
+    },
+    "imageTag": {
+      "dev": "example:dev",
+      "test": "example:test"
+    },
+    "imageInputs": {
+      "dev": [],
+      "test": []
+    },
+    "readiness": {
+      "dev": "http://localhost:{port.http}",
+      "test": "http://localhost:{port.http}"
+    }
+  },
+  "workspace": {
+    "copy": [],
+    "copyIfMissing": [],
+    "links": [],
+    "environmentFiles": [],
+    "generatedDirectories": [
+      "var"
+    ]
+  },
+  "commands": [],
+  "database": {
+    "driver": "postgresql",
+    "kinds": {
+      "dev": {
+        "volumeKey": "db_data",
+        "mountPath": "/var/lib/postgresql/data",
+        "application": {
+          "role": "example",
+          "database": "example_dev",
+          "passwordEnvironment": "DB_PASS",
+          "host": "db",
+          "port": 5432
+        },
+        "template": {
+          "role": "example",
+          "database": "example_dev",
+          "passwordEnvironment": "POSTGRES_PASSWORD"
+        }
+      },
+      "test": {
+        "volumeKey": "db_data",
+        "mountPath": "/var/lib/postgresql/data",
+        "application": {
+          "role": "example",
+          "database": "example_test",
+          "passwordEnvironment": "DB_PASS",
+          "host": "db",
+          "port": 5432
+        },
+        "template": {
+          "role": "example",
+          "database": "example_test",
+          "passwordEnvironment": "POSTGRES_PASSWORD"
+        }
+      }
+    }
+  },
+  "migrationPaths": [
+    "^migrations/"
+  ]
+}

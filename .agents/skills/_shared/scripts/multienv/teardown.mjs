@@ -1,0 +1,419 @@
+import {readdir, lstat, readlink, open} from "node:fs/promises";
+
+import {constants} from "node:fs";
+
+import {createHash} from "node:crypto";
+
+import path from "node:path";
+import {databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+
+
+export function createTeardown(dependencies, configuration) {
+    const {exec} = dependencies.exec;
+    const {hasResourceIdentity, resourceLabels, labelsMatch, completionMarker} = dependencies.resources;
+    const {projectName} = dependencies.naming;
+    const {assertLocksHeld, assertNotAborted} = dependencies.signals;
+    const {compose, composeModel, validateEnvironmentIdentity, readEnvironmentIdentity, readDatabaseGeneration, inspectResource} = dependencies.docker;
+    const {phase} = dependencies.progress;
+    const {managementPaths} = dependencies.git;
+    const {readRegistry, findEnvironment} = dependencies.registry;
+
+
+    const TYPES = ["container", "volume", "network"];
+    function resourceGeneration(item) {
+        return {type: item.type, id: item.id, created: item.created, labels: Object.fromEntries(Object.entries(item.labels).sort(([a], [b]) => a.localeCompare(b)))};
+    }
+    const key = item => `${item.type}:${item.id}`;
+    const sameGeneration = (a, b) => JSON.stringify(resourceGeneration(a)) === JSON.stringify(resourceGeneration(b));
+
+    function assertOwnedResource(item, issue, installationId, environment) {
+        const labels = item.labels, kind = labels[`${configuration.labelPrefix}kind`];
+        if (labels[`${configuration.labelPrefix}template`] || labels[`${configuration.labelPrefix}issue`] !== String(issue)) { throw new Error(`Unconfirmed ownership of ${key(item)}.`); }
+        const project = labels["com.docker.compose.project"];
+        if ((item.type === "network" || labels[`${configuration.labelPrefix}role`] === "environment") && !project) { throw new Error(`Missing private project for ${key(item)}.`); }
+        if (item.type === "network" && item.value.Name !== `${project}_default`) { throw new Error(`Network ${item.id} is outside private issue storage.`); }
+        if (project && !["dev", "test"].some(value => project === projectName(issue, value))) { throw new Error(`Conflicting project for ${key(item)}.`); }
+        assertResourceIdentity(item, issue, installationId, environment, project, kind);
+        if (item.type === "volume" && !["dev", "test"].some(value => configuration.volumeNames[value].some(name => item.id === `${projectName(issue, value)}_${name}`))) {
+            throw new Error(`Volume ${item.id} is outside issue storage.`);
+        }
+    }
+
+    async function issueResources(issue) {
+        const result = [];
+        for (const type of TYPES) { result.push(...await resourcesOfType(issue, type)); }
+        return result;
+    }
+
+    async function actOnResource(snapshot, operation, {issue, installationId, environment, log, cleanup = false}) {
+        if (!cleanup) { assertNotAborted(); }
+        assertLocksHeld();
+        let current = await inspectResource(snapshot.type, snapshot.id);
+        if (!current) { return; }
+        await assertCurrentResource(current, issue, installationId, environment);
+        if (!sameGeneration(snapshot, current)) { throw new Error(`Generation changed: ${key(snapshot)}.`); }
+        if (current.type === "volume") {
+            const attached = await exec("docker", ["ps", "-aq", "--filter", `volume=${current.id}`], {cleanup: true});
+            if (attached.stdout.trim()) { throw new Error(`Volume ${current.id} remains attached.`); }
+        }
+        if (current.type === "network" && Object.keys(current.value.Containers ?? {}).length) { throw new Error(`Network ${current.id} remains attached.`); }
+        const args = operation === "stop" ? ["stop", "--time", "2", current.id]
+            : current.type === "container" ? ["rm", current.id] : [current.type, "rm", current.id];
+        if (operation === "stop" && !current.value.State?.Running) { return; }
+        if (!cleanup) { assertNotAborted(); }
+        assertLocksHeld();
+        const effect = await exec("docker", args, {allowFailure: true, cleanup: true, log});
+        current = await inspectResource(snapshot.type, snapshot.id);
+        if (!current) { return; }
+        if (!sameGeneration(snapshot, current)) { throw new Error(`Generation changed after ${operation}: ${key(snapshot)}.`); }
+        if (operation === "stop" && !current.value.State?.Running) { return; }
+        throw new Error(`${operation} failed for ${key(snapshot)}: ${effect.stderr.trim() || "resource remains present"}`);
+    }
+
+    // Include ignored user files, without following links into shared installations.
+    // Known generated/cache directories are not user work. Plans are separately
+    // compared and recovered before removing their source.
+    async function directoryEvidence(root, excluded = [], scan = "directory-scan") {
+        const counters = {visitedEntries: 0, hashedFiles: 0, omittedDirectories: []};
+        return phase(scan, () => scanDirectory(root, excluded, counters), {resource: root}, counters);
+    }
+
+    async function scanDirectory(root, excluded, counters) {
+        let info;
+        try { info = await lstat(root); } catch (error) { if (error.code === "ENOENT") { return null; } throw error; }
+        if (!info.isDirectory() || info.isSymbolicLink()) { throw new Error("Worktree is not a regular directory."); }
+        const files = {}, pending = new Set();
+        let failure;
+        const cacheDirectories = [".serena/cache"];
+        const omitted = [".git", "var/agent", ...configuration.workspace.generatedDirectories, ...excluded];
+        const hashFile = async (filename, mode) => {
+        // A file replaced by a symlink after discovery must fail, not read its target.
+            const handle = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
+            try {
+                const buffer = Buffer.allocUnsafe(64 * 1024), hash = createHash("sha256");
+                let result = await handle.read(buffer, 0, buffer.length, null);
+                while (result.bytesRead) {
+                    hash.update(buffer.subarray(0, result.bytesRead));
+                    result = await handle.read(buffer, 0, buffer.length, null);
+                }
+                return `${mode & 0o777}:${hash.digest("hex")}`;
+            } finally { await handle.close(); }
+        };
+        const visit = async (name, relative) => {
+            if (failure) { throw failure; }
+            const entry = relative ? `${relative}/${name}` : name;
+            if (omitted.some(value => entry === value || entry.startsWith(`${value}/`))) { counters.omittedDirectories.push(entry); return; }
+            const filename = path.join(root, entry), stat = await lstat(filename);
+            if (stat.isDirectory() && cacheDirectories.includes(entry)) { counters.omittedDirectories.push(entry); return; }
+            counters.visitedEntries++;
+            if (stat.isDirectory()) {
+                if (![...omitted, ...cacheDirectories].some(value => value.startsWith(`${entry}/`))) { files[entry] = "directory"; }
+                await walk(filename, entry);
+            }
+            else if (stat.isSymbolicLink()) { files[entry] = `link:${await readlink(filename)}`; }
+            else if (stat.isFile()) {
+                // Reserve discovery order; completion order cannot reorder evidence.
+                files[entry] = null;
+                const task = hashFile(filename, stat.mode).then(value => {
+                    files[entry] = value; counters.hashedFiles++;
+                }, error => { failure ??= error; }).finally(() => pending.delete(task));
+                pending.add(task);
+                if (pending.size === 4) { await Promise.race(pending); }
+            }
+            else { throw new Error(`Unrecognized worktree entry ${entry}.`); }
+        };
+        const walk = async (directory, relative = "") => {
+            for (const name of (await readdir(directory)).sort()) {
+                await visit(name, relative);
+            }
+        };
+        try { await walk(root); } catch (error) { failure ??= error; }
+        // Drain every reader before returning or reporting an error to removal.
+        await Promise.all(pending);
+        if (failure) { throw failure; }
+        return {device: info.dev, inode: info.ino, files};
+    }
+
+    function withinApprovedDirectory(approved, current) {
+        return !current || approved && (!current.branch || current.branch === approved.branch) && (!current.head || current.head === approved.head) && approved.device === current.device && approved.inode === current.inode
+            && (!current.index || current.index === approved.index)
+            && Object.entries(current.files).every(([name, hash]) => approved.files[name] === hash);
+    }
+
+    function assertResourceIdentity(item, issue, installationId, environment, project, kind) {
+        const labels = item.labels;
+        if (hasResourceIdentity(labels)) {
+            const roles = item.type === "container" ? ["environment", "database-task", "copy-task"]
+                : item.type === "volume" ? ["environment", "database-copy", "database-empty"] : ["environment"];
+            if (!roles.includes(labels[`${configuration.labelPrefix}role`]) || !["dev", "test"].includes(kind)
+                || project && project !== projectName(issue, kind)
+                || !labelsMatch(labels, resourceLabels({installationId, issue, kind, attemptId: labels[`${configuration.labelPrefix}attempt`], role: labels[`${configuration.labelPrefix}role`]}))) {
+                throw new Error(`Foreign or contradictory identity of ${key(item)}.`);
+            }
+            if (item.type === "volume") { assertVolumeGeneration(item, kind, environment); }
+        } else {
+        // Legacy labels/names alone never grant ownership to another clone.
+            const evidence = environment?.legacyResources?.find(value => value.type === item.type && value.id === item.id);
+            if (!evidence || evidence.installationId !== installationId || !sameGeneration(evidence, item)) {
+                throw new Error(`Legacy ${key(item)} lacks local generation evidence.`);
+            }
+        }
+    }
+
+    async function assertCurrentResource(item, issue, installationId, environment) {
+        assertOwnedResource(item, issue, installationId, environment);
+        if (!hasResourceIdentity(item.labels) || item.type === "volume") { return; }
+        const kind = item.labels[`${configuration.labelPrefix}kind`];
+        if (item.type === "container") { await assertCurrentGeneration(item, issue, installationId, environment, kind); }
+        else {
+            const identity = environment?.runtimeResources?.[kind];
+            if (!identity || !labelsMatch(item.labels, resourceLabels(identity))) {
+                throw new Error(`Current generation proof mismatch for ${key(item)}.`);
+            }
+        }
+    }
+
+    async function listCandidates(ids, args, filter, kind) {
+        const listed = await exec("docker", [...args, "--filter", filter], {cleanup: true, allowFailure: true});
+        if (listed.code !== 0) { throw new Error("Resource listing failed."); }
+        for (const id of listed.stdout.split(/\s+/).filter(Boolean)) {
+            if (!ids.has(id)) { ids.set(id, new Set()); }
+            if (kind) { ids.get(id).add(kind); }
+        }
+    }
+
+    async function resourceCandidates(issue, type) {
+        const ids = new Map(), inspectionErrors = [];
+        for (const kind of [null, "dev", "test"]) {
+            const filter = kind ? `label=com.docker.compose.project=${projectName(issue, kind)}` : `label=${configuration.labelPrefix}issue=${issue}`;
+            const args = type === "container" ? ["ps", "-aq"] : [type, "ls", "-q"];
+            try {
+                await listCandidates(ids, args, filter, kind);
+            } catch {
+                inspectionErrors.push({kind, stage: `${type}-list`, reason: "Resource listing failed."});
+            }
+        }
+        return {ids, inspectionErrors};
+    }
+
+    async function resourcesOfType(issue, type) {
+        const result = [], {ids, inspectionErrors} = await resourceCandidates(issue, type);
+        if (inspectionErrors.length) { throw new Error(`Cannot list ${type} candidates: ${JSON.stringify(inspectionErrors)}`); }
+        for (const id of ids.keys()) {
+            const item = await inspectResource(type, id);
+            if (item) { result.push(item); }
+        }
+        return result;
+    }
+
+    async function collectContainer(containers, id) {
+        const item = await inspectResource("container", id);
+        if (item) { containers.push(item); }
+    }
+
+    async function inspectIssueContainers(issue) {
+        const {ids, inspectionErrors} = await resourceCandidates(issue, "container");
+        const containers = [];
+        for (const [id, kinds] of ids) {
+            try {
+                await collectContainer(containers, id);
+            } catch {
+                inspectionErrors.push({id, kind: kinds.size === 1 ? [...kinds][0] : null, stage: "container-inspect", reason: "Container inspection failed."});
+            }
+        }
+        return {containers, inspectionErrors};
+    }
+
+    async function assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind = "test") {
+        const overlay = environment?.worktree ? readDatabaseGeneration(environment.worktree, issue, kind) : null;
+        const recorded = environment?.databases?.[kind]?.generation;
+        const checkpoint = recorded && hasResourceIdentity(recorded.labels) ? completionMarker(recorded).generation : null;
+        if (overlay && checkpoint && Object.entries(checkpoint).some(([field, value]) => overlay[field] !== value)) {
+            throw new Error(`Conflicting database generation proof for container:${item.id}.`);
+        }
+        const generation = overlay ?? checkpoint;
+        if (!generation) { throw new Error(`Missing database generation proof for container:${item.id}.`); }
+        if (role !== "database-task" || !databaseMountMatches(configuration, item.value.Mounts, kind, generation.name)) {
+            throw new Error(`Database container generation proof mismatch for container:${item.id}.`);
+        }
+        const volume = await inspectResource("volume", generation.name);
+        if (!volume || volume.created !== generation.createdAt || !labelsMatch(volume.labels, resourceLabels(generation))) {
+            throw new Error(`Database generation changed for container:${item.id}.`);
+        }
+        assertOwnedResource(volume, issue, installationId, environment);
+        return generation;
+    }
+
+    async function assertCurrentGeneration(item, issue, installationId, environment, kind = "test") {
+        const role = item.labels[`${configuration.labelPrefix}role`];
+        const service = item.labels["com.docker.compose.service"];
+        let identity;
+        const cleanup = environment?.removal?.cleanup;
+        if (item.type === "container" && cleanup && item.value.Name?.replace(/^\//, "") === cleanup.name
+            && labelsMatch(item.labels, cleanup.labels)) {
+            identity = {installationId, issue, kind, role, attemptId: environment.removal.id};
+        } else if (role === "environment" && service !== databaseDeclaration(configuration, kind).service) {
+            identity = environment?.runtimeResources?.[kind] ?? (environment?.worktree ? readEnvironmentIdentity(environment.worktree, issue, kind) : null);
+        } else if (service === databaseDeclaration(configuration, kind).service) {
+            const generation = await assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind);
+            identity = {...generation, role: "database-task"};
+        } else {
+            const attempt = environment?.attempts?.[item.labels[`${configuration.labelPrefix}attempt`]];
+            identity = attempt?.identity;
+            if (role === "copy-task") {
+                if (!attempt?.volume || !item.value.Mounts.some(mount => mount.Type === "volume" && mount.Name === attempt.volume)) { throw new Error(`Copy task generation proof mismatch for container:${item.id}.`); }
+                identity = identity ? {...identity, role: "copy-task"} : null;
+            }
+        }
+        if (!identity || identity.installationId !== installationId || !labelsMatch(item.labels, resourceLabels(identity))) {
+            throw new Error(`Current generation proof mismatch for container:${item.id}.`);
+        }
+    }
+
+    // Compose can recreate stopped services and remove orphans. A project/name alone
+    // is never permission to mutate any of those candidates.
+    async function assertTestProjectOwned(issue, installationId, environment) {
+        const snapshot = await inspectIssueContainers(issue);
+        const errors = snapshot.inspectionErrors.filter(error => error.kind !== "dev");
+        if (errors.length) { throw new Error(`Cannot confirm TEST candidates: ${JSON.stringify(errors)}`); }
+        const project = projectName(issue, "test");
+        const candidates = snapshot.containers.filter(item => item.labels["com.docker.compose.project"] === project
+            || !item.labels["com.docker.compose.project"] && item.labels[`${configuration.labelPrefix}kind`] === "test" && item.labels[`${configuration.labelPrefix}role`] === "environment");
+        for (const item of candidates) {
+            assertOwnedResource(item, issue, installationId, environment);
+            if (hasResourceIdentity(item.labels)) { await assertCurrentGeneration(item, issue, installationId, environment); }
+            const current = await inspectResource("container", item.id);
+            if (!current) { continue; }
+            assertOwnedResource(current, issue, installationId, environment);
+            if (!sameGeneration(item, current)) { throw new Error(`Generation changed: container:${item.id}.`); }
+        }
+        return candidates;
+    }
+
+    function assertVolumeGeneration(item, kind, environment) {
+        const recorded = environment?.databases?.[kind]?.generation;
+        const attempt = environment?.attempts?.[item.labels[`${configuration.labelPrefix}attempt`]];
+        const expected = recorded?.name === item.id ? recorded.labels : attempt?.identity ? resourceLabels(attempt.identity) : null;
+        if (!expected || !labelsMatch(item.labels, expected) || recorded?.name === item.id && recorded.createdAt !== item.created) {
+            throw new Error(`Current generation proof mismatch for ${key(item)}.`);
+        }
+    }
+
+    function execService(args) {
+        const values = new Set(["--user", "-u", "--workdir", "-w", "--env", "-e", "--index"]);
+        const flags = new Set(["-T", "--no-TTY", "-d", "--detach", "--privileged", "--interactive", "--tty"]);
+        for (let index = args.indexOf("exec") + 1; index < args.length; index++) {
+            const argument = args[index];
+            if (values.has(argument)) { index++; continue; }
+            if (flags.has(argument) || /^(--user|--workdir|--env|--index|--interactive|--tty)=/.test(argument)) { continue; }
+            if (/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(argument)) { return argument; }
+            throw new Error("Cannot determine Compose exec target.");
+        }
+        throw new Error("Missing Compose exec target.");
+    }
+
+    // Exec neither starts dependencies nor removes orphans. Its actual Docker target
+    // is the selected existing container and the volumes already mounted by it.
+    async function assertComposeExecOwned(worktree, issue, kind, edgeEnabled, args, policy, {mode = "local"} = {}) {
+        assertLocksHeld();
+        const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
+        if (!state.installationId || !environment) { throw new Error("Compose requires a registered installation and environment."); }
+        const service = execService(args);
+        const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-q", service], {allowFailure: true, cleanup: true, mode});
+        if (selected.code !== 0 || !/^[a-f0-9]{12,64}$/.test(selected.stdout)) { throw new Error(`Cannot confirm Compose exec target: ${service}.`); }
+        const container = await inspectResource("container", selected.stdout);
+        if (!container) { throw new Error("Compose exec target disappeared."); }
+        assertOwnedResource(container, issue, state.installationId, environment);
+        if (container.labels["com.docker.compose.project"] !== projectName(issue, kind)
+            || container.labels["com.docker.compose.service"] !== service) { throw new Error("Compose exec target identity mismatch."); }
+        if (hasResourceIdentity(container.labels)) { await assertCurrentGeneration(container, issue, state.installationId, environment, kind); }
+        const targets = [container];
+        for (const name of new Set(container.value.Mounts.filter(mount => mount.Type === "volume" && !policy.sharedVolumes.includes(mount.Name)).map(mount => mount.Name))) {
+            const volume = await inspectResource("volume", name);
+            if (!volume) { throw new Error("Compose exec mount disappeared."); }
+            assertOwnedResource(volume, issue, state.installationId, environment);
+            if (hasResourceIdentity(volume.labels)) { assertVolumeGeneration(volume, kind, environment); }
+            targets.push(volume);
+        }
+        for (const item of targets) {
+            const current = await inspectResource(item.type, item.id);
+            if (!current || !sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
+            assertOwnedResource(current, issue, state.installationId, environment);
+        }
+    }
+
+    // Inspect candidates broadly (issue + Compose project + concrete model names),
+    // then authorize the actual project. A modern-label filter would hide legacy.
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, mode = "local"} = {}) {
+        assertLocksHeld();
+        const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
+        const owner = state.installationId;
+        if (!owner || !environment) { throw new Error("Compose requires a registered installation and environment."); }
+        const identity = environment.runtimeResources?.[kind];
+        const model = starting
+            ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, {mode})
+            : await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        const project = projectName(issue, kind), snapshots = new Map();
+        for (const item of await issueResources(issue)) {
+            if (item.labels["com.docker.compose.project"] === project
+                || item.labels[`${configuration.labelPrefix}kind`] === kind && !item.labels["com.docker.compose.project"]) { snapshots.set(key(item), item); }
+        }
+        for (const [type, definitions, shared] of [["volume", model.volumes, policy.sharedVolumes], ["network", model.networks, policy.sharedNetworks]]) {
+            for (const [name, definition] of Object.entries(definitions ?? {})) {
+                const target = definition.name ?? `${project}_${name}`;
+                if (definition.external && shared.includes(target)) { continue; }
+                if (definition.external) { throw new Error(`Unapproved shared ${type}: ${target}.`); }
+                const item = await inspectResource(type, target);
+                if (item) { snapshots.set(key(item), item); }
+            }
+        }
+        for (const service of Object.values(model.services)) {
+            if (!service.container_name) { continue; }
+            const item = await inspectResource("container", service.container_name);
+            if (item) { snapshots.set(key(item), item); }
+        }
+        for (const item of snapshots.values()) {
+            await assertCurrentResource(item, issue, owner, environment);
+        }
+        // Reinspect the complete approved set immediately before Compose's effect.
+        for (const item of snapshots.values()) {
+            const current = await inspectResource(item.type, item.id);
+            if (!current) { continue; }
+            await assertCurrentResource(current, issue, owner, environment);
+            if (!sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
+        }
+        return [...snapshots.values()];
+    }
+
+    function containerProjectKind(item, issue) {
+        return ["dev", "test"].find(kind => item.labels["com.docker.compose.project"] === projectName(issue, kind)) ?? null;
+    }
+
+    function addMissingTestAppResiduals(test, residuals) {
+        for (const item of test) {
+            if (!residuals.some(value => value.id === item.id)) {
+                residuals.push({id: item.id, name: item.value.Name?.replace(/^\//, "") ?? item.id, kind: "test", reason: "TEST app is not running."});
+            }
+        }
+    }
+
+    async function issueContainerStatus(issue, installationId, environment) {
+        const snapshot = await inspectIssueContainers(issue), residuals = [];
+        const running = snapshot.containers.filter(item => item.value.State.Running);
+        for (const item of running) {
+            try { assertOwnedResource(item, issue, installationId, environment); }
+            catch (error) { residuals.push({id: item.id, name: item.value.Name?.replace(/^\//, "") ?? item.id, kind: containerProjectKind(item, issue), reason: error.message}); }
+        }
+        const test = running.filter(item => containerProjectKind(item, issue) === "test");
+        if (test.length && !test.some(item => item.labels["com.docker.compose.service"] === configuration.stack.services.test.application)) {
+            addMissingTestAppResiduals(test, residuals);
+        }
+        const state = kind => snapshot.inspectionErrors.some(error => error.kind === null || error.kind === kind) ? "unknown"
+            : residuals.some(item => item.kind === null || item.kind === kind) ? "partial"
+                : running.some(item => containerProjectKind(item, issue) === kind) ? "running" : "stopped";
+        return {...snapshot, residuals, testStack: state("test"),
+            environment: snapshot.inspectionErrors.length ? "unknown" : residuals.length ? "partial" : running.length ? "running" : "stopped"};
+    }
+
+    return {inspectResource, resourceGeneration, sameGeneration, assertOwnedResource, assertCurrentResource, issueResources, actOnResource, directoryEvidence, withinApprovedDirectory, inspectIssueContainers, assertCurrentGeneration, assertTestProjectOwned, assertComposeExecOwned, assertComposeProjectOwned, containerProjectKind, issueContainerStatus};
+}
