@@ -9,14 +9,8 @@ export function portsForKind(adapter, issue, kind) {
     return names.map(name => values[name]);
 }
 
-export function assertAdapter(adapter, capabilities = {}) {
+export function assertAdapter(adapter) {
     if (adapter?.apiVersion !== 1) { throw new Error("Unsupported multienv adapter API: expected 1."); }
-    const required = [];
-    if (capabilities.plans) { required.push("readPlans"); }
-    if (capabilities.github) { required.push("github"); }
-    for (const name of new Set(required)) {
-        if (typeof adapter.operations?.[name] !== "function") { throw new Error(`Missing adapter operation: ${name}.`); }
-    }
     if (!adapter.steps || !Object.keys(adapter.steps).length) { throw new Error("Missing adapter step contracts."); }
     for (const [id, step] of Object.entries(adapter.steps)) {
         if (!step.completion || !step.resume) { throw new Error(`Incomplete adapter step contract: ${id}.`); }

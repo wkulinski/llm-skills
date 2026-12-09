@@ -219,6 +219,67 @@ export function createDocker(dependencies, configuration) {
         return model;
     }
 
+    function environmentEntries(values) {
+        if (values == null) { return {}; }
+        if (!Array.isArray(values) || values.some(value => typeof value !== "string" || !value.includes("="))) { return null; }
+        const entries = values.map(value => [value.slice(0, value.indexOf("=")), value.slice(value.indexOf("=") + 1)]);
+        const environment = Object.fromEntries(entries);
+        return entries.length === Object.keys(environment).length ? environment : null;
+    }
+
+    async function execDependencyBinding(projectCompose, service) {
+        const container = await projectCompose(["ps", "-q", service], {allowFailure: true, log: undefined});
+        if (container.code !== 0 || !/^[a-f0-9]{12,64}$/.test(container.stdout)) { return null; }
+        const result = await exec("docker", ["inspect", "--format", "{{json .}}", container.stdout], {allowFailure: true});
+        if (result.code !== 0) { return null; }
+        let inspected;
+        try { inspected = JSON.parse(result.stdout); } catch { return null; }
+        const environment = environmentEntries(inspected?.Config?.Env);
+        if (!inspected?.State?.Running || !inspected.Config || !environment || !Array.isArray(inspected.Mounts)) { return null; }
+        return {image: inspected.Image, workingDirectory: inspected.Config.WorkingDir, user: inspected.Config.User, environment,
+            mounts: inspected.Mounts.map(mount => ({type: mount.Type, source: mount.Source, target: mount.Destination, writable: mount.RW}))};
+    }
+
+    async function runDependencyBinding({worktree, issue, kind, edgeEnabled = false}, service, env) {
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {env});
+        const definition = model.services[service];
+        if (!definition?.image || definition.entrypoint?.length || definition.volumes_from?.length
+            || ![null, "missing", "never"].includes(definition.pull_policy ?? null)
+            || !definition.pull_policy && definition.image.endsWith(":latest")) { return null; }
+        const result = await exec("docker", ["image", "inspect", definition.image], {allowFailure: true});
+        if (result.code !== 0) { return null; }
+        let inspected;
+        try { [inspected] = JSON.parse(result.stdout); } catch { return null; }
+        const environment = environmentEntries(inspected?.Config?.Env);
+        if (!inspected?.Config || !environment || definition.entrypoint == null && inspected.Config.Entrypoint?.length) { return null; }
+        return {image: inspected.Id, workingDirectory: definition.working_dir ?? inspected.Config.WorkingDir,
+            user: definition.user ?? inspected.Config.User, environment: {...environment, ...definition.environment},
+            mounts: [...(definition.volumes ?? []).map(mount => ({...mount, writable: !mount.read_only})),
+                ...Object.keys(inspected.Config.Volumes ?? {}).filter(target => !definition.volumes?.some(mount => mount.target === target))
+                    .map(target => ({type: "volume", target}))]};
+    }
+
+    async function dependencyRuntime(context, {action, service, user, env, compose: projectCompose, environmentPrefixes}) {
+        const {worktree, issue, kind} = context;
+        if (context.compose || issue == null || !kind) { return null; }
+        const binding = action === "exec" ? await execDependencyBinding(projectCompose, service) : await runDependencyBinding(context, service, env);
+        if (!binding) { return null; }
+        const {image, workingDirectory, mounts} = binding;
+        if (!/^sha256:[a-f0-9]{64}$/.test(image) || typeof binding.user !== "string"
+            || typeof workingDirectory !== "string" || workingDirectory === "/" || !path.posix.isAbsolute(workingDirectory)
+            || path.posix.normalize(workingDirectory) !== workingDirectory) { return null; }
+        const matching = mounts.filter(mount => mount.target === workingDirectory);
+        if (matching.length !== 1 || matching[0].type !== "bind" || matching[0].source !== worktree || !matching[0].writable
+            || mounts.some(mount => mount.target?.startsWith(`${workingDirectory}/`))) { return null; }
+        const environment = Object.freeze(Object.fromEntries(Object.entries({...binding.environment, ...env})
+            .filter(([name]) => environmentPrefixes.some(prefix => name.startsWith(prefix)))
+            .sort(([left], [right]) => left.localeCompare(right))));
+        // The source is normalized after checking that it is this worktree.
+        // Distinct worktrees of one project can then use the same artifact.
+        return Object.freeze({image, workingDirectory, user: user ?? (binding.user || "0:0"), environment,
+            mount: Object.freeze({type: "bind", source: ".", target: workingDirectory, writable: true})});
+    }
+
     function assertDatabaseOverlay(model, database, identity, issue, kind) {
         const binding = databaseBinding(configuration, model, issue, kind);
         if (database && database.generation.installationId !== identity.installationId) { throw new Error("Compose database installation mismatch."); }
@@ -731,5 +792,5 @@ export function createDocker(dependencies, configuration) {
             ...Object.fromEntries(Object.entries(configuration.ports(issue)).map(([key, value]) => [`port.${key}`, value]))});
     }
     async function readiness({issue, kind = "dev"}) { return waitForHttp(readinessAddress(issue, kind)); }
-    return {composeArguments, composeEnvironment, compose, composeModel, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
+    return {composeArguments, composeEnvironment, compose, composeModel, dependencyRuntime, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
 }

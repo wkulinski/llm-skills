@@ -35,22 +35,39 @@ nie gwarantuje zmieszczenia wszystkich portów. `stack.sharedVolumes` i
 `external` nie daje uprawnienia do dowolnego zasobu.
 
 `features` zawiera jawne wartości logiczne `dev`, `test`, `templates`, `edge`,
-`cmm`, `serena`, `phpactor`, `github` i `plans`. Indeksowanie jest dostępne, gdy
+`cmm`, `serena`, `phpactor` i `plans`. Prywatne procesy narzędziowe są dostępne, gdy
 włączono którąś z trzech funkcji narzędziowych. Włączony stos wymaga wiązania
 PostgreSQL, szablony wymagają deklaracji budowy, a edge osobnego pliku Compose
 i parametrów stosu. Jeśli zapisane ustawienia nadal włączają edge, a konfiguracja
 ma `edge: false`, `list` i `resolve` pomijają tę integrację i zwracają ostrzeżenie;
-aktywacja odmawia przed przygotowaniem Git i stosu. Projekt może wymagać planów
-i dowodu GitHuba jako warunku ochrony pracy przy usuwaniu.
+aktywacja odmawia przed przygotowaniem Git i stosu. Odczyty GitHuba zawsze używają
+`gh`, a integrację planów można włączyć dla ochrony otwartych pakietów przed usunięciem.
 
-`commands[].evidence` deklaruje `inputs` (`path` i opcjonalne globy nazw plików
-`include`), `readyFiles`, `sharedDirectories`, `allowedSymlinkTargets`,
+`commands[].evidence` deklaruje `inputs` (`path` i opcjonalne wzorce nazw plików
+`include` z `*` i `?`), `readyFiles`, `sharedDirectories`, `allowedSymlinkTargets`,
 `environmentPrefixes`, `ownershipDirectories` i `wrappers` (`path`, `marker`).
 Opcjonalne `qualificationHook` i `readinessHook` wymagają `hooks.module`.
-Silnik odczytuje pliki gotowości zależności TEST; zapis i weryfikacja dowodów
-instalatorów należą do kolejnego etapu migracji (WP6). Pozostałe integracje
-adaptera pozostają wykonawcą do ich przeniesienia. Format stanu i wersja magazynu indeksu
-`2` pozostają bez zmian; JSON nie pozwala nadpisać wersji magazynu.
+Otrzymują `root` ze sprawdzanym wynikiem i `runtime` z obrazem, katalogiem roboczym,
+użytkownikiem i wybranymi zmiennymi usługi. Hook kwalifikacji może zwrócić `false`,
+aby wykonać polecenie bez dowodu. Hook gotowości może zwrócić `false`, aby
+odrzucić wynik. Wyjątek przerywa krok.
+
+Generacje zależą od identyfikatora kroku. W `devDependencies` i `testDependencies`
+można użyć wspólnego `id`, gdy oba polecenia zapisują te same zależności.
+Pierwsze wystąpienie identyfikatora wyznacza jego miejsce w kolejności unieważniania.
+`user: "{uid}:{gid}"` wybiera UID i GID procesu hosta.
+
+Zewnętrzny wrapper uruchamia `dependency-invalidate <krok>` w checkoutcie,
+zachowuje wypisaną listę i odczytuje `assets/dependency-writer.sh` z wybranej
+instalacji skilla. W środowisku instalatora tworzy katalog
+`var/agent/dependency-evidence` i trzyma blokady `dependencies.lock` i
+`assets.lock` w tej kolejności. Uruchamia
+`sh -c "$writer" sh "$root" "$step" invalidate "$steps" "$@"`, gdzie `"$@"`
+to oryginalne argv instalatora. Lista pozostaje jednym argumentem. Writer może
+użyć oczekiwanej generacji zamiast `invalidate` i listy, aby odrzucić nieaktualne
+wywołanie. Ten sam protokół działa z katalogiem wewnątrz obrazu.
+
+Magazyn indeksu używa formatu `2`. Jego wersję ustala silnik.
 
 ## Kontekst i operacje
 
@@ -68,16 +85,9 @@ Kontekst bez infrastruktury, np. do odczytu planów lub przygotowania plików,
 nie wymaga fikcyjnej generacji zasobów. Operacje działające na istniejącym
 zasobie wymagają potwierdzonego właściciela i aktualnej generacji przed skutkiem.
 
-| Operacja | Wejście dodatkowe | Wynik / warunek powodzenia |
-|---|---|---|
-| `readPlans(context)` | docelowy worktree i issue | Wpisy planów z treścią potrzebną do oceny niezakończonych WP |
-| `github(context, args)` | argumenty CLI (odczyt oraz przypisanie issue do użytkownika) | Wynik procesu; silnik rozróżnia brak dowodu i potwierdzony wynik; wywoływane wyłącznie przy `github: true` |
-
-`integrations` udostępnia nazwane funkcje projektu dla szablonów i edge.
-Właściciel operacji określa parametry domenowe; lifecycle, katalogi, lease,
-zatwierdzanie usunięcia i zapis rejestru pozostają po stronie koordynatora.
-Adapter może chronić własne artefakty zależności istniejącymi blokadami ich
-pisarzy, ale nie przejmuje issue lease ani rejestru środowisk.
+Silnik odczytuje GitHuba, plany zadań, konfigurację Tailscale i prywatne
+narzędzia worktree bez funkcji adaptera. Adapter może chronić własne artefakty
+zależności blokadami ich pisarzy. Silnik odpowiada za blokady issue i rejestr.
 
 ## Kroki, ukończenie i wznowienie
 
@@ -159,8 +169,6 @@ adresów i polityki zmian migracji), `volumeNames` per DEV/TEST,
 `naming.migrationChanges`, `templateVolumeName` i `targetsTemplateProcess`.
 `attemptEnvironment` jest poprawną nazwą zmiennej środowiskowej, wspólną dla
 uruchamiania i odnajdywania pomocników, także przy odzyskiwaniu uprawnień.
-`requiredCapabilities` wymienia możliwości, których
-konsument nie pozwala wyłączyć; Collecta wymienia tutaj `plans` i `github`.
 `volumeNames` jest prywatną listą dopuszczonych nazw logicznych wolumenów,
 nie uprawnieniem do zasobów obcego właściciela. Namespace etykiet i marker
 pochodzą z istniejącej konfiguracji, bez zmiany formatu zachowanego stanu.
@@ -182,18 +190,11 @@ tryb `full` i tożsamość zarejestrowanego worktree przed pierwszym skutkiem.
 Wariant `incomplete` uzgadnia wyłącznie nieukończone kopie i nie wymaga
 polecenia migracji ani obu stosów.
 
-`integrations` dostarcza pozostałe liściaste moduły projektu. Docker i Compose
-oraz obsługa baz i szablonów są modułami silnika. Adapter nie dostarcza
-grup `docker`, `database`, `templates` ani operacji
-`compose`, `supportVolumes`, `imageTag` i `readiness`. Nazwy funkcji wymagane
-przez zadeklarowane możliwości definiuje
-`_shared/scripts/multienv/bindings.mjs`; silnik sprawdza je przed mutacjami.
-Grupy to `edge`, `plans`, `phpactor`,
-`agent_runtime`, `index_control` i `teardown_runtime`. Brak opcjonalnej
-możliwości nie wymaga jej modułów. Kod CMM, konfiguracja Phpactora,
-oraz integracje indeksowania nadal należą do modułów projektu. Wzorce ścieżek
-migracji i uporządkowana lista wejść zalążka szablonu pochodzą z deklaracji.
-Polecenia zalążka są krokami `templateSeed` dostarczonymi przez projekt.
+Docker, Compose, bazy i szablony są modułami silnika. Projekt deklaruje
+wzorce ścieżek migracji i listę wejść zalążka szablonu. Polecenia zalążka są
+krokami `templateSeed`. Jeśli kod wywołuje fabrykę bezpośrednio i używa
+kolejki CMM, przekazuje `invocation: {adapterFile, configFile}` z bezwzględnymi
+ścieżkami. CLI przekazuje te ścieżki automatycznie.
 
 Wywołanie `engine.run("templateBuild", commit, kind)` buduje lub odczytuje
 publikację bez przygotowania issue. `templates.kinds.<kind>.composeFile` wskazuje plik w

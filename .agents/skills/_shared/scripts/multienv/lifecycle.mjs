@@ -1,3 +1,4 @@
+import {prepareAgentDirectories, removeExternalCmmRuntime} from "./agent-runtime.mjs";
 import {samePath} from "./git.mjs";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
@@ -11,7 +12,7 @@ import {randomUUID} from "node:crypto";
 
 
 export function createLifecycle(dependencies, configuration) {
-    const { exec, spawnDetached } = dependencies.exec;
+    const { exec } = dependencies.exec;
     const docker = dependencies.docker;
     const commands = dependencies.commands;
     const git = dependencies.git;
@@ -24,14 +25,13 @@ export function createLifecycle(dependencies, configuration) {
     const { withLock } = dependencies.lock;
     const {phase, progressLog, withLifecycleProgress} = dependencies.progress;
     const { preparePhpactorConfig } = dependencies.phpactor;
-    const {linkSharedAgentTools} = dependencies.agent_runtime;
     const { withDatabasePreparation, withTemplateCopy } = dependencies.templates;
     const {resourceLabels, labelsMatch, hasResourceIdentity, volumeGeneration, completionMarker} = dependencies.resources;
     const {checkpointedEffect} = dependencies.checkpoints;
     const {assertNotAborted, assertLocksHeld, heldLock, AbortError, isAborted} = dependencies.signals;
     const {issueResources, inspectIssueContainers, issueContainerStatus, assertTestProjectOwned, assertOwnedResource, assertCurrentResource, resourceGeneration, sameGeneration, actOnResource, directoryEvidence, withinApprovedDirectory} = dependencies.teardown;
     const {privateWorkers, stopPrivateWorkers} = dependencies.teardown_runtime;
-    const {joinCancelledIndex, processIdentity, sameProcess, stopIndexProcesses, withIndexPriority} = dependencies.index_control;
+    const {stopIndexProcesses, withIndexPriority} = dependencies.index_control;
     const {discoverAttemptProcesses, stopAttemptProcesses, stopAttemptContainers} = dependencies.resource_attempts;
     const {withActivationAttempt} = dependencies.activation;
 
@@ -76,57 +76,18 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     function planEntriesForIssue(root, issue) {
-        return adapter.capabilities.plans ? adapter.operations.readPlans({worktree: root, issue}) : [];
+        return adapter.capabilities.plans ? plans.plansForIssue(plans.planEntries(root), issue) : [];
     }
 
-    function planForIssue(root, issue) {
-        return planEntriesForIssue(root, issue)[0] ?? null;
-    }
+    const {issueTitle, issueState, mergedPullRequest, pullRequest, assignIssue} = dependencies.github;
 
-    async function ghJson(paths, key, args, cwd = paths.main) {
-        if (!adapter.capabilities.github) { return null; }
-        const cached = registry.readGhCache(paths, key);
-        if (cached !== null) {
-            return cached;
-        }
-        const result = await adapter.operations.github({paths, worktree: cwd}, args);
-        if (result.code !== 0 || !result.stdout) {
+    async function optionalGitHub(action, warnings) {
+        try { return await action(); }
+        catch (error) {
+            if (isAborted()) { throw error; }
+            warnings.push(error.message);
             return null;
         }
-        const value = JSON.parse(result.stdout);
-        registry.writeGhCache(paths, key, value);
-        return value;
-    }
-
-    async function issueTitle(paths, issue) {
-        const data = await ghJson(paths, `issue-title-${issue}`, ["issue", "view", String(issue), "--json", "title"]);
-        return data?.title ?? null;
-    }
-
-    async function issueState(paths, issue) {
-        const data = await ghJson(paths, `issue-state-${issue}`, ["issue", "view", String(issue), "--json", "state"]);
-        return data?.state ?? null;
-    }
-
-    async function mergedPullRequest(paths, branch) {
-        const data = await ghJson(paths, `pr-merged-${branch}`, ["pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid"]);
-        return Array.isArray(data) && data.length > 0 ? data[0] : null;
-    }
-
-    async function pullRequest(paths, branch) {
-        return ghJson(paths, `pr-${branch}`, ["pr", "view", branch, "--json", "state,headRefOid"]);
-    }
-
-    async function assignIssue(paths, issue) {
-        if (!adapter.capabilities.github) { return false; }
-        const data = await ghJson(paths, `issue-assignees-${issue}`, ["issue", "view", String(issue), "--json", "assignees"]);
-        const viewer = await adapter.operations.github({paths, worktree: paths.main}, ["api", "user", "--jq", ".login"]);
-        const login = viewer.code === 0 ? viewer.stdout : null;
-        if (!login || (data?.assignees ?? []).some(item => item.login === login)) {
-            return false;
-        }
-        const result = await adapter.operations.github({paths, worktree: paths.main}, ["issue", "edit", String(issue), "--add-assignee", "@me"]);
-        return result.code === 0;
     }
 
     async function resolveBranch(paths, issue, options, notify) {
@@ -330,8 +291,8 @@ export function createLifecycle(dependencies, configuration) {
 
     function runtimeConfig(paths, {activation = false} = {}) {
         const config = registry.readConfig(paths);
-        if (config.tailscaleEnabled && !adapter.capabilities.edge) {
-            const reason = "Saved edge configuration is enabled but the adapter disables edge; migrate the configuration before activation.";
+        if (config.tailscaleEnabled && !edge.enabled) {
+            const reason = "Saved edge configuration is enabled but the project configuration disables edge; migrate the configuration before activation.";
             if (activation) { throw new Error(reason); }
             return {...config, tailscaleEnabled: false, warnings: [reason]};
         }
@@ -339,12 +300,12 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function ensureEdgeStarted(paths, config, log) {
-        if (!adapter.capabilities.edge || !config.tailscaleEnabled) {
+        if (!edge.enabled || !config.tailscaleEnabled) {
             return;
         }
         const ready = await edge.edgeReady(paths);
         if (!ready.ready) {
-            throw new Error("Tailscale is enabled but no auth key or saved node state exists. See docs/ENVIRONMENTS.md.");
+            throw new Error("Tailscale is enabled but no auth key or saved node state exists. Check the multienv edge configuration.");
         }
         await edge.startEdge(paths, log);
     }
@@ -420,13 +381,10 @@ export function createLifecycle(dependencies, configuration) {
         const candidates = [];
         for (const environment of environments) {
             const reasons = environment.removal ? ["unfinished removal"] : [];
-            const merged = await mergedPullRequest(paths, environment.branch);
-            if (merged) {
-                reasons.push(`merged pull request #${merged.number}`);
-            }
-            if ((await issueState(paths, environment.issue)) === "CLOSED") {
-                reasons.push("closed issue");
-            }
+            const read = action => warnings ? optionalGitHub(action, warnings) : action();
+            const merged = await read(() => mergedPullRequest(paths, environment.branch));
+            if (merged) { reasons.push(`merged pull request #${merged.number}`); }
+            if ((await read(() => issueState(paths, environment.issue))) === "CLOSED") { reasons.push("closed issue"); }
             try {
                 if (git.tracksOwnRemoteBranch(paths.main, environment.branch) && !(await git.remoteBranchExists(paths.main, environment.branch))) {
                     reasons.push("remote branch deleted");
@@ -467,23 +425,27 @@ export function createLifecycle(dependencies, configuration) {
         const head = git.headOid(worktree);
         let remote;
         try { remote = await git.confirmedRemoteTip(paths.main, branch); }
-        catch (error) { reasons.push(`Cannot confirm remote branch history: ${error.message}`); return reasons; }
+        catch (error) { reasons.push(`Cannot confirm remote branch history: ${error.message}`); }
         if (remote) {
             if (!git.isAncestor(worktree, head, remote)) {
                 const count = git.gitOptional(worktree, "rev-list", "--count", `${remote}..HEAD`) ?? "?";
                 reasons.push(`${count} unpushed commit(s)`);
             }
-        } else if (adapter.capabilities.github) {
-            const pr = await pullRequest(paths, branch);
-            const merged = pr?.state === "MERGED" && pr.headRefOid === head ? pr : await mergedPullRequest(paths, branch);
-            if (!merged || merged.headRefOid !== head) {
-                reasons.push("local HEAD is not the head of a merged pull request");
+        } else if (remote === null) {
+            try {
+                const pr = await pullRequest(paths, branch);
+                const merged = pr?.state === "MERGED" && pr.headRefOid === head ? pr : await mergedPullRequest(paths, branch, head);
+                if (!merged) { reasons.push("local HEAD is not the head of a merged pull request"); }
+            } catch (error) {
+                if (isAborted()) { throw error; }
+                reasons.push(`No GitHub evidence: ${error.message}`);
             }
         }
-        const plan = planForIssue(worktree, issue) ?? planForIssue(paths.main, issue);
-        const next = plan ? naming.nextUnfinishedWp(plan.content) : null;
-        if (next) {
-            reasons.push(`plan has unfinished work package ${next}`);
+        const entries = [...planEntriesForIssue(worktree, issue), ...planEntriesForIssue(paths.main, issue)];
+        for (const plan of entries) {
+            const execution = plans.planExecution(plan.content);
+            if (execution.next) { reasons.push(`plan has unfinished work package ${execution.next}`); }
+            else if (execution.invalid) { reasons.push(`cannot verify the Execution section of ${plan.relative}`); }
         }
         return reasons;
     }
@@ -770,17 +732,19 @@ export function createLifecycle(dependencies, configuration) {
                 branch = result.metadata.branch;
                 moved = result.moved;
             }
-            if (adapter.capabilities.indexing) { linkSharedAgentTools(worktree, paths.main); }
-            if (adapter.capabilities.indexing) { await phase("configuration-phpactor", () => preparePhpactorConfig(paths, worktree, {log: progressLog()})); }
+            if (adapter.capabilities.indexing) { prepareAgentDirectories(worktree); }
+            if (configuration.features.phpactor) { await phase("configuration-phpactor", () => preparePhpactorConfig(paths, worktree, {log: progressLog()})); }
             const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
-            await commands.environmentFiles({paths, worktree, issue, edgeEnabled: false, nodeName: null, images, title: await issueTitle(paths, issue) ?? "", runtimeMode: "prepared"});
+            const warnings = [];
+            const title = await optionalGitHub(() => issueTitle(paths, issue), warnings);
+            await commands.environmentFiles({paths, worktree, issue, edgeEnabled: false, nodeName: null, images, title: title ?? "", runtimeMode: "prepared"});
             const details = {
                 branch, worktree, projectBase: naming.projectBase(issue), runtimeMode: "prepared",
                 templates: previous?.templates ?? {dev: null, test: null}, createdAt: previous?.createdAt ?? new Date().toISOString(),
             };
             await registry.upsertEnvironment(paths, {issue, ...details});
             writeEnvironmentJson(worktree, issue, details);
-            return {issue, ...details, environment: "prepared", moved_changes: moved, git_update: options.gitResult,
+            return {issue, ...details, environment: "prepared", warnings, moved_changes: moved, git_update: options.gitResult,
                 main_dirty: git.statusEntries(paths.main).map(line => line.slice(3))};
         });
     }
@@ -819,10 +783,11 @@ export function createLifecycle(dependencies, configuration) {
             const log = ensureBuildLog(paths, issue);
             await registry.upsertEnvironment(paths, {issue, branch: resolved.branch, worktree, projectBase: naming.projectBase(issue)});
             return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "dev", log, async step => {
+                const warnings = [...resolved.warnings];
                 const currentDirty = git.statusEntries(paths.main).map(line => line.slice(3));
-                if (adapter.capabilities.indexing) { linkSharedAgentTools(worktree, paths.main); }
+                if (adapter.capabilities.indexing) { prepareAgentDirectories(worktree); }
                 await step("configuration", async () => {
-                    if (adapter.capabilities.indexing) { await preparePhpactorConfig(paths, worktree, {log}); }
+                    if (configuration.features.phpactor) { await preparePhpactorConfig(paths, worktree, {log}); }
                     await commands.prepareFiles({paths, worktree, issue, kind: "dev", log}, step);
                 });
                 await registry.checkpointIntent(paths, issue, "activation", {mode: "full", stage: "intent"});
@@ -830,7 +795,7 @@ export function createLifecycle(dependencies, configuration) {
                 const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
                 await step("edge", () => ensureEdgeStarted(paths, config, log));
                 const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
-                await commands.environmentFiles({paths, worktree, issue, kind: "dev", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title: await issueTitle(paths, issue) ?? ""}, step);
+                await commands.environmentFiles({paths, worktree, issue, kind: "dev", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title: await optionalGitHub(() => issueTitle(paths, issue), warnings) ?? ""}, step);
                 await step("image-dev", () => ensureProjectImage(stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}), step));
                 await step("ports", () => checkPorts(paths, issue));
                 const cache = {kind: "cache", status: "initialized"};
@@ -869,12 +834,11 @@ export function createLifecycle(dependencies, configuration) {
                 writeEnvironmentJson(worktree, issue, details);
                 await refreshServe(paths, config.tailscaleEnabled);
                 await registry.checkpointIntent(paths, issue, "activation", {stage: "complete"});
-                const warnings = [...resolved.warnings];
                 const memory = await memoryWarning(paths, config);
                 if (memory) {
                     warnings.push(memory);
                 }
-                const assignee = await assignIssue(paths, issue);
+                const assignee = await optionalGitHub(() => assignIssue(paths, issue), warnings) ?? false;
                 const result = {
                     issue,
                     ...(options.gitResult ? {git_update: options.gitResult} : {}),
@@ -890,7 +854,7 @@ export function createLifecycle(dependencies, configuration) {
                     warnings,
                     log: path.relative(paths.main, log),
                 };
-                const candidates = await cleanupCandidates(paths);
+                const candidates = await cleanupCandidates(paths, true, warnings);
                 result.cleanup_candidates = candidates;
                 result.cleanup_hint = candidates.length ? "bin/env gc --apply" : null;
                 return result;
@@ -922,12 +886,11 @@ export function createLifecycle(dependencies, configuration) {
         }
     }
 
-    async function stopPrivateTools(paths, issue, worktree) {
+    async function stopPrivateTools(paths, issue, worktree, options) {
         if (!adapter.capabilities.indexing) { return; }
         const evidence = await privateWorkers(worktree);
         if (evidence.length) { await registry.upsertEnvironment(paths, {issue, privateWorkers: evidence}); }
-        if (existsSync(worktree) && git.gitOptional(worktree, "rev-parse", "--show-toplevel") === worktree) { await stopAgentTools(worktree); }
-        await stopPrivateWorkers(worktree, evidence);
+        await stopPrivateWorkers(worktree, options);
     }
 
     function purePrepared(environment) {
@@ -936,7 +899,7 @@ export function createLifecycle(dependencies, configuration) {
 
     async function down(paths, issueValue) {
         const issue = naming.assertIssue(issueValue);
-        return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+        const stop = () => withLock(registry.issueLock(paths, issue), "exclusive", async () => {
             const worktree = worktreePath(paths, issue), config = runtimeConfig(paths);
             const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
             const installationId = purePrepared(environment) ? null : await registry.installationId(paths);
@@ -975,16 +938,11 @@ export function createLifecycle(dependencies, configuration) {
             if (errors.length) { throw new Error(`Environment ${issue} stop incomplete: ${errors.join("; ")}`); }
             return {issue, status: "stopped"};
         });
-    }
-
-    async function stopAgentTools(...args) {
-        if (!adapter.capabilities.indexing) { return; }
-        return dependencies.index_control.stopAgentTools(...args);
+        return adapter.capabilities.indexing ? withIndexPriority(worktreePath(paths, issue), "down", stop) : stop();
     }
 
     async function deleteIndex(...args) {
-        if (!adapter.capabilities.indexing) { return; }
-        return dependencies.index_control.deleteIndex(...args);
+        if (configuration.features.cmm) { return dependencies.cmm.deleteIndex(...args); }
     }
 
     async function destroyLocked(paths, issue, options, log) {
@@ -1273,7 +1231,8 @@ export function createLifecycle(dependencies, configuration) {
                 await step("edge", () => ensureEdgeStarted(paths, config, log));
                 const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
                 const mode = environment.runtimeMode === "prepared" ? "test" : (environment.runtimeMode ?? (environment.creation ? "test" : "full"));
-                const title = await issueTitle(paths, issue) ?? "";
+                const warnings = [];
+                const title = await optionalGitHub(() => issueTitle(paths, issue), warnings) ?? "";
                 await commands.environmentFiles({paths, worktree, issue, kind: "test", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title, runtimeMode: environment.runtimeMode ?? "full"}, step);
                 const activate = async () => {
                     await commands.environmentFiles({paths, worktree, issue, kind: "test", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title, runtimeMode: mode}, step);
@@ -1287,7 +1246,7 @@ export function createLifecycle(dependencies, configuration) {
                 confirmed = changes.fingerprint;
                 await step("finalize", activate);
                 await registry.checkpointIntent(paths, issue, "activation", {stage: "complete"});
-                return {issue, status: "running", cold_database: changes.changed};
+                return {issue, status: "running", cold_database: changes.changed, ...(warnings.length ? {warnings} : {})};
             }, () => testCompletion(paths, worktree, issue, config, confirmed)));
         }));
     }
@@ -1311,12 +1270,15 @@ export function createLifecycle(dependencies, configuration) {
 
     function candidatePlan(worktree, mainRoot, issue) {
         const root = existsSync(worktree) ? worktree : mainRoot;
-        const entries = planEntriesForIssue(root, issue);
-        const plan = entries[0] ?? null;
+        const local = planEntriesForIssue(root, issue);
+        const entries = local.length || root === mainRoot ? local : planEntriesForIssue(mainRoot, issue);
+        const pointer = plans.readPlanPointer(local.length ? root : mainRoot);
+        const plan = entries.find(entry => entry.relative === pointer)
+            ?? entries.find(entry => plans.nextUnfinishedWp(entry.content)) ?? entries[0] ?? null;
         return {
             plan,
             plans: entries.map(entry => entry.relative),
-            next_wp: plan ? naming.nextUnfinishedWp(plan.content) : null,
+            next_wp: plan ? plans.nextUnfinishedWp(plan.content) : null,
             planTimestamp: plan ? statSync(plan.filename).mtimeMs : 0,
         };
     }
@@ -1337,7 +1299,7 @@ export function createLifecycle(dependencies, configuration) {
         };
     }
 
-    async function candidateFor(paths, environment, config, nodeName) {
+    async function candidateFor(paths, environment, config, nodeName, warnings) {
         const issue = Number(environment.issue);
         const worktree = environment.worktree ?? worktreePath(paths, issue);
         const plan = adapter.capabilities.plans ? candidatePlan(worktree, paths.main, issue) : {plan: null, plans: [], next_wp: null, planTimestamp: 0};
@@ -1346,7 +1308,7 @@ export function createLifecycle(dependencies, configuration) {
         const branch = environment.branch ?? (existsSync(worktree) ? worktreeBranch(worktree) : null);
         return {
             issue,
-            title: await issueTitle(paths, issue),
+            title: await optionalGitHub(() => issueTitle(paths, issue), warnings),
             branch,
             worktree,
             plan: plan.plan?.relative ?? null,
@@ -1362,11 +1324,11 @@ export function createLifecycle(dependencies, configuration) {
         };
     }
 
-    async function allCandidates(paths, config, nodeName) {
+    async function allCandidates(paths, config, nodeName, warnings) {
         const environments = registry.readRegistry(paths).environments;
         const candidates = [];
         for (const environment of environments) {
-            candidates.push(await candidateFor(paths, environment, config, nodeName));
+            candidates.push(await candidateFor(paths, environment, config, nodeName, warnings));
         }
         return candidates.sort((a, b) => b.last_activity.localeCompare(a.last_activity));
     }
@@ -1377,11 +1339,11 @@ export function createLifecycle(dependencies, configuration) {
         const selected = issue === null ? null : registry.findEnvironment({environments}, issue);
         const preparedOnly = selected?.runtimeMode === "prepared" || (environments.length > 0 && environments.every(item => item.runtimeMode === "prepared"));
         const nodeName = config.tailscaleEnabled && !preparedOnly ? await edge.tailnetNodeName(paths) : null;
-        const candidates = selected
-            ? [await candidateFor(paths, selected, config, nodeName)]
-            : await allCandidates(paths, config, nodeName);
-        const dirty = git.statusEntries(paths.main).map(line => line.slice(3));
         const warnings = config.warnings ?? [];
+        const candidates = selected
+            ? [await candidateFor(paths, selected, config, nodeName, warnings)]
+            : await allCandidates(paths, config, nodeName, warnings);
+        const dirty = git.statusEntries(paths.main).map(line => line.slice(3));
         const cleanup = await cleanupCandidates(paths, !preparedOnly, warnings);
         return {config, nodeName, candidates, dirty, cleanup, warnings};
     }
@@ -1479,7 +1441,7 @@ export function createLifecycle(dependencies, configuration) {
             if (action === "enable") {
                 const ready = await edge.edgeReady(paths);
                 if (!ready.ready) {
-                    throw new Error("Tailscale requires an auth key or saved node state. See docs/ENVIRONMENTS.md.");
+                    throw new Error("Tailscale requires an auth key or saved node state. Check the multienv edge configuration.");
                 }
                 await edge.startEdge(paths);
                 registry.writeConfig(paths, {...config, tailscaleEnabled: true});
@@ -1506,15 +1468,7 @@ export function createLifecycle(dependencies, configuration) {
         });
     }
 
-    async function queueIndexBuild(...args) {
-        if (!adapter.capabilities.indexing) { return; }
-        return dependencies.index_control.queueIndexBuild(...args);
-    }
-
-    async function buildIndex(...args) {
-        if (!adapter.capabilities.indexing) { return; }
-        return dependencies.index_control.buildIndex(...args);
-    }
+    const {queueIndexBuild, buildIndex} = dependencies.cmm;
 
     async function recoverWorktreePermissions(paths, worktree, {approval, excluded, log, cleanup}, error) {
         if (!["EACCES", "EPERM"].includes(error.code)) { throw error; }
@@ -1634,7 +1588,8 @@ export function createLifecycle(dependencies, configuration) {
         if (recovered && await attempt(() => phase("index-remove", () => deleteIndex(paths, issue, log)))) {
             await attempt(async () => {
                 if (adapter.capabilities.indexing) { await stopIndexProcesses(worktree, {destroy: true}); }
-                await stopPrivateTools(paths, issue, worktree);
+                await stopPrivateTools(paths, issue, worktree, {destroy: true});
+                if (configuration.features.cmm) { removeExternalCmmRuntime(worktree); }
                 const current = await removalDirectoryEvidence(paths, worktree, recoveredPlans, assessment, "directory-scan-recheck");
                 if (!withinApprovedDirectory(approval, current)) { throw new Error("Worktree changed during removal; directory preserved."); }
                 if (current) { await phase("worktree-remove", () => removeWorktree(paths, worktree, {approval, excluded: recoveredPlans, log, cleanup: offline ? null : state.cleanup}), {resource: worktree}); }

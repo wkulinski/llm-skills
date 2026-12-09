@@ -25,6 +25,8 @@ Commands:
   reset-db <issue> [--incomplete]
   edge <enable|disable>
   index-build <issue>
+  agent-tool <cmm|serena|phpactor> [-- <tool arguments>]
+  dependency-invalidate <step>
 
 The caller defaults to the nearest Git root of the current directory.
 Relative adapter paths are resolved in that caller. Project-specific extensions
@@ -42,6 +44,8 @@ const COMMANDS = {
     "test-readiness": {method: "testReadiness", flags: []},
     "reset-db": {method: "resetDb", flags: ["incomplete"]},
     "index-build": {method: "buildIndex", flags: []},
+    "agent-tool": {flags: []},
+    "dependency-invalidate": {method: "dependencyInvalidate", flags: []},
     resolve: {method: "resolve", flags: ["withPlan"]},
     ls: {method: "list", flags: []},
     gc: {method: "gc", flags: ["apply", "force"]},
@@ -54,8 +58,13 @@ const VALUES = {"--config": "config", "--adapter": "adapter", "--management-root
 
 function parse(args) {
     const options = {}, flags = {}, positional = [];
+    let toolArgs = [];
     for (let index = 0; index < args.length; index++) {
         const argument = args[index];
+        if (argument === "--" && positional[0] === "agent-tool") {
+            toolArgs = args.slice(index + 1);
+            break;
+        }
         if (Object.hasOwn(VALUES, argument)) {
             const value = args[++index];
             if (!value || value.startsWith("--")) { throw new Error(`Missing value for ${argument}.`); }
@@ -78,14 +87,14 @@ function parse(args) {
     const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config"].includes(command) ? [0] : [1];
     if (!counts.includes(rest.length)) { throw new Error(`Invalid arguments for ${command}. Use --help.`); }
     let issue;
-    if (!["ls", "gc", "edge", "init-config"].includes(command) && rest.length) {
+    if (!["ls", "gc", "edge", "init-config", "dependency-invalidate", "agent-tool"].includes(command) && rest.length) {
         if (!/^[1-9]\d*$/.test(rest[0]) || !Number.isSafeInteger(Number(rest[0]))) { throw new Error("Issue must be a positive safe integer."); }
         issue = Number(rest[0]);
     }
     if (command === "initialization-state" && !["dev", "test"].includes(rest[1])) { throw new Error("Initialization kind must be dev or test."); }
     if (command === "edge" && !["enable", "disable"].includes(rest[0])) { throw new Error("Edge action must be enable or disable."); }
     if (command !== "init-config" && (!options.adapter || !options.managementRoot)) { throw new Error("Supply --adapter and --management-root from the consumer configuration."); }
-    return {options, flags, command, rest, issue, method: definition.method};
+    return {options, flags, command, rest, issue, toolArgs, method: definition.method};
 }
 
 const output = value => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -93,7 +102,7 @@ const output = value => process.stdout.write(`${JSON.stringify(value, null, 2)}\
 export async function main(args = process.argv.slice(2)) {
     if (!args.length || args[0] === "--help" || args[0] === "-h") { process.stdout.write(HELP); return 0; }
     try {
-        const {options, flags, command, rest, issue, method} = parse(args);
+        const {options, flags, command, rest, issue, toolArgs, method} = parse(args);
         const callerRoot = realpathSync(resolveRepositoryRoot(options.callerRoot ?? process.cwd()));
         const managementRoot = options.managementRoot ? realpathSync(path.resolve(options.managementRoot)) : callerRoot;
         const configFile = options.config ? path.resolve(callerRoot, options.config) : path.join(managementRoot, ".agents/multienv.json");
@@ -102,16 +111,32 @@ export async function main(args = process.argv.slice(2)) {
             return 0;
         }
         const configuration = loadConfiguration(configFile);
-        const {adapter} = await import(pathToFileURL(path.resolve(callerRoot, options.adapter)).href);
-        const engine = createEngine(adapter, {managementRoot, callerRoot, configuration});
+        const adapterFile = path.resolve(callerRoot, options.adapter);
+        const {adapter} = await import(pathToFileURL(adapterFile).href);
+        const engine = createEngine(adapter, {managementRoot, callerRoot, configuration, invocation: {adapterFile, configFile}});
         installSignalHandlers();
+        if (command === "agent-tool") {
+            const [tool] = rest;
+            if (!["cmm", "serena", "phpactor"].includes(tool) || !configuration.features[tool]) {
+                throw new Error(`Agent tool is unavailable: ${tool}.`);
+            }
+            if (tool === "serena" && toolArgs.length) { throw new Error("Serena uses the current worktree and a fixed stdio context."); }
+            const issue = configuration.issueFromAlias(path.basename(callerRoot));
+            const entry = engine.modules.registry.findEnvironment(engine.modules.registry.readRegistry(engine.paths), issue);
+            if (entry?.worktree !== callerRoot || path.dirname(callerRoot) !== engine.paths.worktrees) {
+                throw new Error("Launch the tool from a prepared issue worktree.");
+            }
+            const result = await engine.modules[tool].launch(engine.paths, callerRoot, toolArgs);
+            return isAborted() ? abortExitCode() : (result.code ?? 1);
+        }
         if (command === "initialization-state") {
             process.stdout.write(`${engine.modules.registry.initializationStatus(engine.paths, issue, rest[1])}\n`);
             return 0;
         }
-        const parameters = command === "edge" ? [rest[0]] : ["ls"].includes(command) ? []
+        const parameters = ["edge", "dependency-invalidate"].includes(command) ? [rest[0]] : ["ls"].includes(command) ? []
             : command === "gc" ? [flags] : [issue ?? null, flags];
         const value = await engine.run(method, ...parameters);
+        if (command === "dependency-invalidate") { process.stdout.write(`${value.join(" ")}\n`); return 0; }
         if (command === "test-readiness") { process.stdout.write(value.current ? "ready\n" : "stale\n"); return 0; }
         if (value && Object.hasOwn(value, "payload")) { output(value.payload); return value.exitCode; }
         output(value);

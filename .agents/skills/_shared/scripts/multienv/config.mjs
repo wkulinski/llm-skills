@@ -24,7 +24,7 @@ const schema = {
     attemptEnvironment: "environment", maxIssue: "positive",
     names: {envAlias: "string", projectBase: "string", projectName: "string", templateVolumeName: "string", localAddress: "string", tailnetAddress: "string"},
     ports: {base: "nonnegative", issueStep: "positive", offsets: record("nonnegative"), dev: array("identifier"), test: array("identifier")},
-    features: {dev: "boolean", test: "boolean", templates: "boolean", edge: "boolean", cmm: "boolean", serena: "boolean", phpactor: "boolean", github: "boolean", plans: "boolean"},
+    features: {dev: "boolean", test: "boolean", templates: "boolean", edge: "boolean", cmm: "boolean", serena: "boolean", phpactor: "boolean", github: optional("boolean"), plans: "boolean"},
     stack: {
         composeFiles: kinds({local: array("path"), ci: array("path"), edge: array("path")}),
         environmentFiles: kinds(array("path")), unsetEnvironment: array("environment"), profiles: kinds(array("name")),
@@ -173,10 +173,15 @@ function semanticErrors(data, errors) {
             keys.add(key);
         }
     });
-    const ids = new Set();
+    const ids = new Map();
     data.commands.forEach((command, index) => {
         const field = `$.commands[${index}]`;
-        if (ids.has(command.id)) { add(`${field}.id`, "Duplicate step identifier."); } ids.add(command.id);
+        const previous = ids.get(command.id) ?? [];
+        const dependencyOperations = ["devDependencies", "testDependencies"];
+        const sharedStage = command.evidence && dependencyOperations.includes(command.operation)
+            && previous.every(other => other.evidence && other.operation !== command.operation && dependencyOperations.includes(other.operation));
+        if (previous.length && !sharedStage) { add(`${field}.id`, "Duplicate step identifier."); }
+        ids.set(command.id, [...previous, command]);
         if (command.mode === "hook") {
             if (!command.hook) { add(`${field}.hook`, "Hook command requires an export name."); }
             if (!data.hooks?.module) { add(`${field}.hook`, "Hook command requires hooks.module."); }
@@ -191,6 +196,11 @@ function semanticErrors(data, errors) {
         }
         if (command.operation === "devDependencies" && command.kind === "test" || command.operation === "testDependencies" && command.kind === "dev") { add(`${field}.kind`, "Dependency operation conflicts with environment kind."); }
         if (command.when && !["devDependencies", "testDependencies", "prepareDatabase", "templateSeed"].includes(command.operation)) { add(`${field}.when`, "Cold condition requires a database or dependency operation."); }
+        const outputs = command.evidence?.sharedDirectories ?? [];
+        if (outputs.some((output, position) => outputs.some((other, otherPosition) =>
+            position !== otherPosition && (output === other || output.startsWith(`${other}/`))))) {
+            add(`${field}.evidence.sharedDirectories`, "Shared outputs must be distinct and cannot contain one another.");
+        }
         if (command.evidence && !data.hooks?.module) {
             for (const name of ["qualificationHook", "readinessHook"]) {
                 if (command.evidence[name]) { add(`${field}.evidence.${name}`, "Step hook requires hooks.module."); }
@@ -271,9 +281,10 @@ export function validateConfiguration(input) {
     if (!errors.length) { semanticErrors(input, errors); }
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     const data = freeze(JSON.parse(JSON.stringify(input))), naming = namingPolicy(data);
-    const features = data.features;
+    // Older declarations can still be read. GitHub is always built in.
+    const {github: _legacyGitHub, ...features} = data.features;
     const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});
-    const configuration = freeze({...data, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
+    const configuration = freeze({...data, features, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
         assertIssue: naming.assertIssue, ports: naming.ports, projectName: naming.projectName, branchName: naming.branchName,
         matchesBranch: naming.matchesBranch, issueFromAlias: naming.issueFromAlias, templateVolumeName: naming.templateVolumeName, targetsTemplateProcess: naming.targetsTemplateProcess,
         portNames: {dev: data.ports.dev, test: data.ports.test}, portFormula: data.ports,

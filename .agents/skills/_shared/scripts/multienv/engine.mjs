@@ -14,7 +14,14 @@ import {createActivation} from "./activation.mjs";
 import {createInitialization} from "./initialization.mjs";
 import {createResourceAttempts} from "./resource-attempts.mjs";
 import {createLifecycle} from "./lifecycle.mjs";
-import {requiredBindings} from "./bindings.mjs";
+import {createGitHub} from "./github.mjs";
+import * as plans from "./plans.mjs";
+import {createEdge} from "./edge.mjs";
+import {createIndexControl} from "./index-control.mjs";
+import {createCmm} from "./cmm.mjs";
+import {createSerena} from "./serena.mjs";
+import {createPhpactor} from "./phpactor.mjs";
+import {createRuntimeTeardown} from "./teardown-runtime.mjs";
 import {createCommands} from "./commands.mjs";
 import {createDatabase} from "./database.mjs";
 import {createTemplates} from "./templates.mjs";
@@ -25,22 +32,12 @@ import {assertAdapter, portsForKind} from "./adapter.mjs";
 export const apiVersion = 1;
 
 // A factory keeps simultaneous consumers isolated without a global active adapter.
-// Integration groups remain project-owned during the configuration transition.
-export function createEngine(projectAdapter, {managementRoot, callerRoot, configuration, execute = exec.exec}) {
+export function createEngine(projectAdapter, {managementRoot, callerRoot, configuration, invocation, execute = exec.exec}) {
     if (typeof execute !== "function") { throw new Error("Engine executor must be a function."); }
     assertConfiguration(configuration);
-    assertAdapter(projectAdapter, configuration.capabilities);
+    assertAdapter(projectAdapter);
     const adapter = {...projectAdapter, configuration, capabilities: configuration.capabilities};
     const managingCheckout = realpathSync(managementRoot);
-    for (const [group, members] of Object.entries(requiredBindings)) {
-        const enabled = ({edge: adapter.capabilities.edge,
-            plans: adapter.capabilities.plans, phpactor: adapter.capabilities.indexing, agent_runtime: adapter.capabilities.indexing,
-            index_control: adapter.capabilities.indexing, teardown_runtime: adapter.capabilities.indexing})[group];
-        if (!enabled) { continue; }
-        for (const member of members) {
-            if (typeof adapter.integrations?.[group]?.[member] !== "function") { throw new Error(`Missing adapter binding: ${group}.${member}.`); }
-        }
-    }
     const dependencies = {exec: {...exec, exec: execute}, lock, signals, progress, checkpoints, port_admission};
     dependencies.git = createGit(dependencies, configuration);
     const paths = dependencies.git.managementPaths(callerRoot, {create: false});
@@ -52,12 +49,17 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     dependencies.naming = createNaming(dependencies, configuration);
     dependencies.registry = createRegistry(dependencies, configuration);
     dependencies.resources = createResources(dependencies, configuration);
-    for (const name of ["edge", "plans", "phpactor", "agent_runtime", "index_control", "teardown_runtime"]) {
-        dependencies[name] = adapter.integrations?.[name] ?? {};
-    }
+    dependencies.plans = plans;
+    dependencies.github = createGitHub(dependencies);
     dependencies.callerRoot = caller;
     dependencies.resource_attempts = createResourceAttempts(dependencies, configuration);
     dependencies.docker = createDocker(dependencies, configuration);
+    dependencies.edge = createEdge(dependencies, configuration);
+    dependencies.index_control = createIndexControl({...dependencies, paths}, configuration);
+    dependencies.cmm = createCmm(dependencies, configuration, invocation);
+    dependencies.serena = createSerena(dependencies);
+    dependencies.phpactor = createPhpactor(dependencies);
+    dependencies.teardown_runtime = createRuntimeTeardown(dependencies);
     dependencies.database = createDatabase(dependencies, configuration);
     dependencies.templates = createTemplates(dependencies, configuration);
     dependencies.teardown = createTeardown(dependencies, configuration);
@@ -70,10 +72,10 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     const activate = command => dependencies.git.managementPaths(callerRoot, {create: !["resolve", "list", "testReadiness", "resetDb"].includes(command)});
     return Object.freeze({apiVersion, configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
         async run(command, ...args) {
-            assertAdapter(projectAdapter, configuration.capabilities);
-            const capability = ({up: "dev", testStart: "test", testStop: "test", testReadiness: "test", edgeControl: "edge", buildIndex: "indexing", resetDb: "templates", templateBuild: "templates"})[command];
+            assertAdapter(projectAdapter);
+            const capability = ({up: "dev", testStart: "test", testStop: "test", testReadiness: "test", edgeControl: "edge", buildIndex: "cmm", resetDb: "templates", templateBuild: "templates"})[command];
             if (capability && !adapter.capabilities[capability]) { throw new Error(`Unsupported adapter capability: ${capability}.`); }
-            if (!["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb", "edgeControl", "buildIndex", "templateBuild"].includes(command)) {
+            if (!["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb", "edgeControl", "buildIndex", "templateBuild", "dependencyInvalidate"].includes(command)) {
                 throw new Error(`Unsupported multienv command: ${command}.`);
             }
             if (args.length && ["prepare", "up", "testStart", "testStop"].includes(command)) {
@@ -83,6 +85,7 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
             }
             // Validate roots again before effects, including after an adapter update.
             if (managingCheckout !== dependencies.git.managementPaths(callerRoot, {create: false}).main) { throw new Error("Managing checkout changed."); }
+            if (command === "dependencyInvalidate") { return dependencies.commands.invalidateDependencies(caller, args[0]); }
             await dependencies.commands.validate(managingCheckout);
             if (command === "templateBuild") { return dependencies.templates.buildTemplate(activate(command), ...args); }
             return lifecycle[command](activate(command), ...args);

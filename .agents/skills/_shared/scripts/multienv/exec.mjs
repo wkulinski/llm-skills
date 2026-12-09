@@ -48,11 +48,14 @@ export async function exec(command, args, {cwd, input, env, log, cleanup = false
     });
 }
 
-export function spawnDetached(command, args, {cwd, env} = {}) {
-    const child = spawn(command, args, {cwd, env: env ?? process.env, detached: true, stdio: "ignore"});
-    child.on("error", () => {
-        // A detached helper must not crash the command that scheduled it.
+export async function spawnDetached(command, args, {cwd, env} = {}) {
+    assertNotAborted();
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, {cwd, env: env ?? process.env, detached: true, stdio: "ignore"});
+        child.once("error", reject);
+        child.once("spawn", () => {
+            child.unref();
+            resolve(child.pid);
+        });
     });
-    child.unref();
-    return child.pid;
 }

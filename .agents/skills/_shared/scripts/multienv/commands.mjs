@@ -3,9 +3,11 @@ import path from "node:path";
 import process from "node:process";
 import {renderTemplate} from "./config.mjs";
 import {createHooks} from "./hooks.mjs";
+import {createEvidence, dependencyUser} from "./evidence.mjs";
 
 export function createCommands(dependencies, configuration) {
     const hooks = createHooks(configuration);
+    const evidence = createEvidence(dependencies, configuration);
     const direct = (_id, action) => action();
     const selected = (operation, kind) => configuration.commands.filter(command => command.operation === operation && (!command.kind || command.kind === kind));
     const assertActive = () => dependencies.signals.assertNotAborted();
@@ -25,7 +27,8 @@ export function createCommands(dependencies, configuration) {
     function values(context) {
         const {issue = null, kind = null, worktree, paths, managementRoot = paths?.main, image, images = {}, edgeEnabled = false, nodeName} = context;
         const naming = configuration.naming;
-        return Object.freeze({issue, kind, worktree, managementRoot, image, appImage: images.dev ?? (kind === "dev" ? image : undefined),
+        const [uid, gid] = dependencyUser().split(":");
+        return Object.freeze({issue, kind, worktree, managementRoot, image, uid, gid, appImage: images.dev ?? (kind === "dev" ? image : undefined),
             appImageTest: images.test ?? (kind === "test" ? image : undefined),
             ...(issue === null ? {} : {alias: naming.envAlias(issue), projectBase: naming.projectBase(issue),
                 projectName: kind ? naming.projectName(issue, kind) : undefined, defaultUri: edgeEnabled && nodeName ? naming.tailnetAddress(nodeName, issue) : naming.localAddress(issue),
@@ -33,19 +36,20 @@ export function createCommands(dependencies, configuration) {
             ...context.variables});
     }
     // Restrict substitution to public variables so inline scripts/JSON keep literal braces.
-    const render = (text, variables) => text.replace(/\{(?:issue|kind|alias|projectBase|projectName|worktree|managementRoot|image|appImage|appImageTest|defaultUri|templateAttempt|port\.[A-Za-z_][A-Za-z0-9_-]*)\}/g,
+    const render = (text, variables) => text.replace(/\{(?:issue|kind|alias|projectBase|projectName|worktree|managementRoot|image|appImage|appImageTest|defaultUri|templateAttempt|uid|gid|port\.[A-Za-z_][A-Za-z0-9_-]*)\}/g,
         token => renderTemplate(token, variables));
     async function validate(managementRoot) { await hooks.load(managementRoot); }
 
-    async function execute(command, context) {
+    async function execute(command, context, shared) {
         const ensureActive = () => { assertActive(); context.assertActive?.(); };
         ensureActive();
         const variables = values(context), managementRoot = context.managementRoot ?? context.paths?.main;
+        const commandEnvironment = Object.fromEntries(Object.entries(command.env ?? {}).map(([key, value]) => [key, render(value, variables)]));
         const env = {...(context.kind && context.image ? dependencies.docker.imageEnvironment(context.kind, context.image) : {}),
-            ...Object.fromEntries(Object.entries(command.env ?? {}).map(([key, value]) => [key, render(value, variables)]))};
+            ...commandEnvironment};
         const compose = (args, options = {}) => {
             ensureActive();
-            const settings = {...options, env: {...env, ...options.env}, log: context.log};
+            const settings = {log: context.log, ...options, env: {...env, ...options.env}};
             if (context.compose) { return context.compose(args, settings); }
             if (context.issue === null || !context.kind) { throw new Error("Project command requires an explicit Compose stack context."); }
             return dependencies.docker.compose(context.worktree, context.issue, context.kind, context.edgeEnabled ?? false, args, settings);
@@ -54,27 +58,47 @@ export function createCommands(dependencies, configuration) {
             ensureActive();
             return dependencies.exec.exec(binary, args, {...options, cwd: context.worktree, log: context.log, env: {...process.env, ...env, ...options.env, ...context.environment}});
         };
-        if (command.mode === "hook") {
-            await hooks.invoke(command.hook, {issue: context.issue ?? null, kind: context.kind ?? null, step: command.id,
-                worktree: context.worktree, managementRoot, log: context.log, variables}, {run, compose, assertActive: ensureActive});
-        } else {
-            const args = command.args.map(arg => render(arg, variables));
-            if (command.mode === "host") { await run(args[0], args.slice(1)); }
-            else {
-                const action = command.action ?? "exec";
-                await compose([action, ...(action === "run" ? ["--rm", "--no-deps"] : []), "-T",
-                    ...(command.user ? ["--user", render(command.user, variables)] : []),
-                    ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]), command.service, ...args]);
-            }
-        }
+        const hookContext = {issue: context.issue ?? null, kind: context.kind ?? null, step: command.id,
+            worktree: context.worktree, managementRoot, log: context.log, variables};
+        const host = {run, compose, assertActive: ensureActive};
+        const args = command.args?.map(arg => render(arg, variables));
+        const user = command.user ? render(command.user, variables) : null;
+        const action = command.action ?? "exec";
+        const service = (argv, identity) => compose([action, ...(action === "run" ? ["--rm", "--no-deps"] : []), "-T",
+            ...(identity ? ["--user", identity] : []),
+            ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]), command.service, ...argv]);
+        const invoke = async prefix => {
+            if (command.mode === "hook") { await hooks.invoke(command.hook, hookContext, host); return; }
+            if (command.mode === "host") { return run(args[0], args.slice(1)); }
+            return service([...(prefix ?? []), ...args], user);
+        };
+        if (command.evidence) {
+            await evidence.execute(command, context, {
+                runtime: () => command.mode === "service"
+                    ? dependencies.docker.dependencyRuntime(context, {action, service: command.service, user, env, compose,
+                        environmentPrefixes: command.evidence.environmentPrefixes})
+                    : null,
+                contract: runtime => ({mode: command.mode, action, service: command.service, args, hook: command.hook, env: commandEnvironment,
+                    hookSource: configuration.hooks?.module && (command.hook || command.evidence.qualificationHook || command.evidence.readinessHook)
+                        ? readFileSync(path.join(managementRoot, configuration.hooks.module), "utf8") : null,
+                    runtime, ...(command.mode === "service" ? {} : {environment: Object.fromEntries(
+                        Object.entries({...process.env, ...context.environment})
+                            .filter(([name]) => command.evidence.environmentPrefixes.some(prefix => name.startsWith(prefix)))
+                            .sort(([left], [right]) => left.localeCompare(right)))})}),
+                run: invoke,
+                ownership: argv => service(argv, "0:0"),
+                hook: (name, root, runtime) => name ? hooks.invoke(name, {...hookContext, root, runtime}, host) : undefined,
+            }, shared);
+        } else { await invoke(); }
         ensureActive();
     }
 
     async function run(operation, context, step = direct) {
         await validate(context.managementRoot ?? context.paths.main);
-        for (const command of selected(operation, context.kind)) {
-            if (command.when === "cold" && !context.cold) { continue; }
-            await step(command.id, () => execute(command, context));
+        const commands = selected(operation, context.kind).filter(command => command.when !== "cold" || context.cold);
+        const shared = evidence.start(commands, context);
+        for (const command of commands) {
+            await step(command.id, () => execute(command, context, shared));
         }
     }
     async function prepareWorkspace(context, step = direct) {
@@ -130,5 +154,5 @@ export function createCommands(dependencies, configuration) {
         return commands.length > 0 && commands.every(command => command.evidence?.readyFiles.length > 0
             && command.evidence.readyFiles.every(relative => existsSync(path.join(worktree, relative))));
     }
-    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, readyFiles};
+    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, readyFiles, invalidateDependencies: evidence.invalidate};
 }

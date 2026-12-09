@@ -22,9 +22,10 @@ This repository is a source catalog of reusable agent workflows. Start with the
 - Tests for repository tooling and reference delivery live under `tests/`.
 - The optional multienv skill owns the environment procedure and shared engine;
   its [API v1 contract](../.agents/skills/multienv/references/adapter-contract.md)
-  defines the consumer-owned adapter. Stack commands, ports, resource naming
-  and project integrations stay with the consumer. Each managing checkout keeps
-  its installation UUID, registry and locks when the skill is updated.
+  defines the consumer-owned adapter. The consumer configures stack commands,
+  ports, resource naming and the engine's optional integrations. Each managing
+  checkout keeps its installation UUID, registry and locks when the skill is
+  updated.
 - Ready execution plans live in `docs/plans/`; working drafts remain in `docs/drafts/`.
 
 ## Documentation Map

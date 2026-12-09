@@ -43,9 +43,9 @@ export function createHooks(configuration) {
             pending.push(promise.then(value => ({ok: true, value}), error => ({ok: false, error})));
             return promise;
         };
-        let failure, failed = false;
+        let failure, value, failed = false;
         try {
-            await exports[name](Object.freeze({...context,
+            value = await exports[name](Object.freeze({...context,
                 run: (command, args, options) => track(() => run(command, args, options)),
                 compose: (args, options) => track(() => compose(args, options)), assertActive: check}));
         } catch (error) { failure = error instanceof Error ? error : new Error(String(error), {cause: error}); failed = true; }
@@ -56,6 +56,7 @@ export function createHooks(configuration) {
         const rejected = results.find(result => !result.ok);
         if (rejected) { throw rejected.error instanceof Error ? rejected.error : new Error(String(rejected.error), {cause: rejected.error}); }
         assertActive();
+        return value;
     }
     return {load, invoke};
 }

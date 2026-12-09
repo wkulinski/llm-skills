@@ -15,12 +15,11 @@ function repo() {
     execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"]);
     return root;
 }
-it("rejects incompatible API and declared missing effects before creating state", () => {
+it("rejects incompatible API before creating state and accepts the minimal adapter", () => {
     const root = repo(), adapter = syntheticAdapter(); adapter.apiVersion = 2;
     expect(() => createEngine(adapter, {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root})).toThrow("Unsupported");
     adapter.apiVersion = 1;
-    expect(() => assertAdapter(adapter, {test: true})).not.toThrow();
-    expect(() => assertAdapter(adapter, {plans: true, github: true})).toThrow("Missing adapter operation");
+    expect(() => assertAdapter({apiVersion: 1, steps: adapter.steps})).not.toThrow();
 });
 it("keeps state and durable UUID in each manager, reuses it and isolates the same issue", async () => {
     const a = repo(), b = repo(), adapter = syntheticAdapter();

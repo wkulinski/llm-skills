@@ -8,6 +8,8 @@ shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/multienv/commands.mjs
+  - _shared/scripts/multienv/evidence.mjs
+  - multienv/assets/dependency-writer.sh
   - _shared/scripts/multienv/hooks.mjs
   - _shared/scripts/multienv/config.mjs
   - multienv/templates/multienv.dist.json
@@ -20,7 +22,6 @@ shared_files:
   - _shared/scripts/multienv/engine.mjs
   - _shared/scripts/multienv/adapter.mjs
   - _shared/scripts/multienv/activation.mjs
-  - _shared/scripts/multienv/bindings.mjs
   - _shared/scripts/multienv/checkpoints.mjs
   - _shared/scripts/multienv/compose.mjs
   - _shared/scripts/multienv/exec.mjs
@@ -35,6 +36,23 @@ shared_files:
   - _shared/scripts/multienv/resource-attempts.mjs
   - _shared/scripts/multienv/resources.mjs
   - _shared/scripts/multienv/signals.mjs
+  - _shared/scripts/multienv/github.mjs
+  - _shared/scripts/multienv/plans.mjs
+  - _shared/scripts/multienv/edge.mjs
+  - _shared/scripts/multienv/agent-runtime.mjs
+  - _shared/scripts/multienv/index-control.mjs
+  - _shared/scripts/multienv/cmm.mjs
+  - _shared/scripts/multienv/serena.mjs
+  - _shared/scripts/multienv/phpactor.mjs
+  - _shared/scripts/multienv/phpactor-cli.mjs
+  - _shared/scripts/multienv/teardown-runtime.mjs
+  - _shared/scripts/env-load.sh
+  - _shared/scripts/task-plan/validate.mjs
+  - _shared/scripts/task-plan/difficulty.mjs
+  - _shared/scripts/artifact-path.mjs
+  - _shared/scripts/file-process.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/model-hierarchy.mjs
   - _shared/scripts/multienv/teardown.mjs
 ---
 
@@ -42,10 +60,10 @@ shared_files:
 
 Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
 `./.agents/multienv.json` (format `version: 1`). Silnik wykonuje Docker i Compose;
-polecenia projektu wykonuje z konfiguracji, a pozostałe grupy integracji
-pozostają przejściowo w adapterze konsumenta. Wymaga Linux, Node.js, Git i `flock`; Docker Compose jest
-potrzebny dla operacji zadeklarowanego stosu. Indeksowanie,
-GitHub, plany, edge i narzędzia projektu są możliwościami opcjonalnymi.
+polecenia projektu wykonuje z konfiguracji. Wymaga Linuksa, Node.js, Gita,
+`flock` oraz zalogowanego `gh`. Docker Compose obsługuje zadeklarowany stos.
+Odczyt planów, Tailscale, Codebase Memory, Serena i Phpactor są wbudowanymi
+integracjami włączanymi w konfiguracji.
 
 Stosuj `<skills_root>/_shared/references/skill-structure-contract.md`.
 Przy konfiguracji lub diagnozie zgodności adaptera czytaj jedyny kanoniczny
@@ -73,6 +91,38 @@ usługę, klucz wolumenu i cel montowania. Silnik sprawdza model Compose oraz
 montowania istniejących kontenerów przed zmianą danych. Minimalny przykład
 PostgreSQL z usługą `database` znajduje się w `<skill_dir>/examples/project/`.
 
+
+### Integracje
+
+`features.plans` włącza odczyt planów z `docs/plans/` oraz wskaźnika
+`var/agent/plan-execute/last-plan.txt`. `resolve --with-plan` pokazuje pierwszy
+otwarty pakiet planu. `destroy` bez `--force` chroni worktree z otwartym pakietem
+i odmawia, gdy potrzebnego dowodu z GitHuba nie uda się odczytać.
+
+`features.edge` włącza polecenie `edge enable|disable`. Projekt deklaruje osobny
+plik Compose określający usługę Tailscale, sieć, trwały wolumen stanu i montowany
+katalog konfiguracji z plikami `authkey` oraz `serve.json`. Katalog rozwiązuje się
+względem checkoutu zarządzającego. Plik klucza ma tryb `0600`. Zapisany stan
+węzła pozwala uruchomić usługę z pustym kluczem. Cel proxy określają
+`edge.webAlias` i `edge.webPort`, a adres publiczny wynika z
+`names.tailnetAddress`. Wyłączenie zatrzymuje usługę i zachowuje wolumen stanu.
+
+Pola `features.cmm`, `features.serena` i `features.phpactor` włączają
+prywatny stan narzędzi pod `var/agent` danego worktree. Silnik rozwiązuje
+`codebase-memory-mcp`, `serena` i `phpactor` w checkoucie zarządzającym przez
+`resolve_tool_cmd` (ustawienie `BIN_PATH` lub `PATH`). Przygotowanie
+worktree kolejkuje CMM przez CLI skilla. Gdy ścieżka worktree jest za długa
+dla gniazda CMM, silnik używa krótszego katalogu procesu z trybem `0700` pod
+`/tmp`. Dane indeksu pozostają w worktree, a `destroy` usuwa katalog procesu
+po jego zatrzymaniu. Dla Phpactora wymagana jest
+`.phpactor.json` w worktree, której zaufanie trafia do jego rejestru XDG.
+
+Klient MCP uruchamia `agent-tool cmm` lub `agent-tool serena` przez CLI skilla
+z katalogiem roboczym przygotowanego worktree. Serena wiąże jego ścieżkę podczas
+startu. Phpactora uruchamia `agent-tool phpactor`. Odczyt efektywnej konfiguracji
+jest dostępny jako `agent-tool phpactor -- config:dump --config-only`. Inne
+polecenia Phpactora podaj po `--` i wykonuj w przygotowanym worktree.
+Argumenty globalne CLI, także ścieżkę adaptera, podaj przed `--`.
 
 ## Polecenia projektu i hooki
 

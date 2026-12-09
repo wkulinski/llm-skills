@@ -8,6 +8,8 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {withLock} from "../../../.agents/skills/_shared/scripts/multienv/lock.mjs";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
+import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
+import {createGitHub} from "../../../.agents/skills/_shared/scripts/multienv/github.mjs";
 import {createLifecycle} from "../../../.agents/skills/_shared/scripts/multienv/lifecycle.mjs";
 import {createActivation} from "../../../.agents/skills/_shared/scripts/multienv/activation.mjs";
 import {createTeardown} from "../../../.agents/skills/_shared/scripts/multienv/teardown.mjs";
@@ -41,12 +43,19 @@ function repo() {
     git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture");
     return root;
 }
+function githubProcess(args) {
+    const stdout = args[0] === "api" ? "fixture-user" : args[0] === "pr" ? "[]"
+        : args.includes("assignees") ? '{"assignees":[]}' : args.includes("state") ? '{"state":"OPEN"}' : '{"title":"Fixture"}';
+    return {code: 0, stdout, stderr: ""};
+}
+
 function fixture(operations = {}, overrides = {}) {
     const root = repo(), remote = repo(), configuration = syntheticConfiguration(overrides);
     const adapter = {...syntheticAdapter(), configuration, capabilities: {...configuration.capabilities}};
     git(root, "remote", "add", "origin", remote);
     const project = {...operations};
-    const engine = createEngine(adapter, {configuration: adapter.configuration, managementRoot: root, callerRoot: root});
+    const engine = createEngine(adapter, {configuration: adapter.configuration, managementRoot: root, callerRoot: root,
+        execute: (command, args, options) => command === "gh" ? githubProcess(args) : exec(command, args, options)});
     for (const name of ["prepareWorkspace", "environmentFiles"]) { if (project[name]) { engine.modules.commands[name] = project[name]; } }
     const prepare = () => engine.run("prepare", 7, {branch: "issue/7-test"});
     return {root, remote, adapter, engine, paths: engine.paths, registry: engine.modules.registry, prepare, project};
@@ -67,7 +76,8 @@ async function runtime(f, capabilities = {}) {
     const adapter = {...f.adapter, configuration, capabilities: {...configuration.capabilities}, operations: {...f.adapter.operations}};
     const project = {...f.project, prepareFiles: vi.fn(), ensureImage: vi.fn(), initializeCaches: vi.fn(), devDependencies: vi.fn(), testDependencies: vi.fn()};
     await f.registry.installationId(f.paths);
-    const fake = dockerProcess(configuration), processExec = vi.fn(fake.exec);
+    const fake = dockerProcess(configuration);
+    const processExec = vi.fn(async (command, args, options) => command === "gh" ? githubProcess(args) : fake.exec(command, args, options));
     const dependencies = {...f.engine.modules, naming: {...configuration.naming, migrationChanges: vi.fn(configuration.naming.migrationChanges)}, exec: {...f.engine.modules.exec, exec: processExec}, adapter: {...f.engine.modules.adapter, adapter},
         database: {ensureDatabaseCredentials: vi.fn(), databaseState: (_paths, issue, kind) => f.registry.findEnvironment(f.registry.readRegistry(f.paths), issue)?.databases?.[kind] ?? null}};
     function injectExec(execute) {
@@ -79,6 +89,7 @@ async function runtime(f, capabilities = {}) {
         return dependencies.teardown;
     }
     injectExec(processExec);
+    dependencies.github = createGitHub(dependencies);
     const docker = dependencies.docker;
     const prepareDatabase = async () => ({changed: false, files: []});
     project.prepareDatabase = vi.fn(prepareDatabase);
@@ -220,20 +231,20 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7)).toBeFalsy();
     });
 
-    it.each([false, true])("F5/F6 completes DEV up with indexing disabled and github=%s", async github => {
+    it("F5/F6 completes DEV up with indexing disabled and assigns through gh", async () => {
         const f = fixture(); await f.prepare();
-        const r = await runtime(f, {test: false, github});
-        r.adapter.operations.github = vi.fn(async (_context, args) => {
-            const stdout = args[0] === "api" ? "fixture-user" : args.includes("assignees") ? '{"assignees":[]}' : "null";
-            return {code: 0, stdout, stderr: ""};
-        });
-        // Both adapter views share the same operation object except the guarded compose.
-        r.dependencies.adapter.adapter.operations.github = r.adapter.operations.github;
+        const r = await runtime(f, {test: false});
         const result = await r.lifecycle.up(f.paths, 7);
         expect(result.initialization.dev.status).toBe("ready");
+        expect(result.assignee_added).toBe(true);
         expect(r.project.prepareFiles).toHaveBeenCalled();
-        if (github) { expect(r.adapter.operations.github).toHaveBeenCalledWith(expect.objectContaining({paths: f.paths}), ["issue", "edit", "7", "--add-assignee", "@me"]); }
-        else { expect(r.adapter.operations.github).not.toHaveBeenCalled(); }
+        expect(r.processExec.mock.calls.filter(([command, args]) =>
+            command === "gh" && (args.includes("assignees") || args[0] === "api" || args[1] === "edit"))
+            .map(([, args, {cwd}]) => [args, cwd])).toEqual([
+            [["issue", "view", "7", "--json", "assignees"], f.root],
+            [["api", "user", "--jq", ".login"], f.root],
+            [["issue", "edit", "7", "--add-assignee", "@me"], f.root],
+        ]);
     });
 
     function deferred() {
@@ -534,11 +545,11 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         f.registry.writeConfig(f.paths, {tailscaleEnabled: true, memoryWarnMb: 2048});
         await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: "full"});
         const r = await runtime(f), edgeCall = vi.fn(() => { throw new Error("disabled edge called"); });
-        r.dependencies.edge = new Proxy({}, {get: () => edgeCall});
+        r.dependencies.edge = {enabled: false, tailnetNodeName: edgeCall};
         const priority = vi.fn((_worktree, _kind, callback) => callback());
         r.dependencies.index_control = {...r.dependencies.index_control, withIndexPriority: priority};
         const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
-        expect((await lifecycle.resolve(f.paths, 7)).payload).toMatchObject({addresses: {tailnet: null}, warnings: [expect.stringContaining("adapter disables edge")]});
+        expect((await lifecycle.resolve(f.paths, 7)).payload).toMatchObject({addresses: {tailnet: null}, warnings: expect.arrayContaining([expect.stringContaining("project configuration disables edge")])});
         expect((await lifecycle.list(f.paths)).environments).toHaveLength(1);
         r.adapter.capabilities.indexing = true;
         for (const command of ["up", "testStart"]) { await expect(lifecycle[command](f.paths, 7)).rejects.toThrow("migrate the configuration before activation"); }
