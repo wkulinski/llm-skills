@@ -1,8 +1,8 @@
 ---
 name: multienv
 description: >-
-  Wybiera i obsługuje izolowane środowiska issue w Git worktree przez adapter
-  projektu: przygotowanie plików, jawny start TEST lub DEV, zatrzymanie i sprzątanie.
+  Wybiera i obsługuje izolowane środowiska issue w Git worktree z konfiguracji
+  projektu. Przygotowuje pliki, uruchamia TEST lub DEV i sprząta środowiska.
   Użyj do operacji na środowiskach, nie zamiast implementacji ani QA aplikacji.
 shared_files:
   - _shared/references/skill-structure-contract.md
@@ -20,7 +20,6 @@ shared_files:
   - _shared/scripts/multienv/templates.mjs
   - _shared/scripts/multienv/template-key.mjs
   - _shared/scripts/multienv/engine.mjs
-  - _shared/scripts/multienv/adapter.mjs
   - _shared/scripts/multienv/activation.mjs
   - _shared/scripts/multienv/checkpoints.mjs
   - _shared/scripts/multienv/compose.mjs
@@ -59,16 +58,13 @@ shared_files:
 # $multienv
 
 Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
-`./.agents/multienv.json` (format `version: 1`). Silnik wykonuje Docker i Compose;
+`./.agents/config/multienv.json` (format `version: 1`). Silnik wykonuje Docker i Compose;
 polecenia projektu wykonuje z konfiguracji. Wymaga Linuksa, Node.js, Gita,
 `flock` oraz zalogowanego `gh`. Docker Compose obsługuje zadeklarowany stos.
 Odczyt planów, Tailscale, Codebase Memory, Serena i Phpactor są wbudowanymi
 integracjami włączanymi w konfiguracji.
 
 Stosuj `<skills_root>/_shared/references/skill-structure-contract.md`.
-Przy konfiguracji lub diagnozie zgodności adaptera czytaj jedyny kanoniczny
-kontrakt `<skill_dir>/references/adapter-contract.md`. Nie twórz lokalnej kopii
-kontraktu ani nie instaluj kodu adaptera do skilla.
 
 ## Plik konfiguracji
 
@@ -78,10 +74,10 @@ Utwórz neutralny szablon na jawne polecenie:
 node <skill_dir>/scripts/cli.mjs init-config
 ```
 
-Polecenie zapisuje wyłącznie `./.agents/multienv.json`; istniejącego pliku nie
+Polecenie zapisuje wyłącznie `./.agents/config/multienv.json`; istniejącego pliku nie
 nadpisuje. Wszystkie funkcje w szablonie są wyłączone. Przed ich włączeniem
 uzupełnij nazwy, porty, pliki Compose i wiązania bazy. CLI sprawdza konfigurację
-przed załadowaniem adaptera i utworzeniem stanu. Domyślna ścieżka dotyczy
+przed załadowaniem hooków i utworzeniem stanu. Domyślna ścieżka dotyczy
 checkoutu zarządzającego; `--config <file.json>` wybiera inny plik względem
 roota wywołującego worktree.
 
@@ -122,7 +118,7 @@ z katalogiem roboczym przygotowanego worktree. Serena wiąże jego ścieżkę po
 startu. Phpactora uruchamia `agent-tool phpactor`. Odczyt efektywnej konfiguracji
 jest dostępny jako `agent-tool phpactor -- config:dump --config-only`. Inne
 polecenia Phpactora podaj po `--` i wykonuj w przygotowanym worktree.
-Argumenty globalne CLI, także ścieżkę adaptera, podaj przed `--`.
+Argumenty globalne CLI podaj przed `--`.
 
 ## Polecenia projektu i hooki
 
@@ -185,26 +181,27 @@ lista `stack.composeFiles[kind]`, wspólna dla inspekcji i uruchomień.
 
 Szybka ścieżka TEST wymaga wszystkich plików `readyFiles` z deklaracji `evidence`
 poleceń `testDependencies` oraz działających usług. Bez deklarowanych plików
-albo gdy któregokolwiek brakuje, silnik przygotowuje bazę pełną ścieżką. To tylko
-kontrola gotowości plików; zapis dowodów ukończenia instalacji należy do WP6.
+albo gdy któregokolwiek brakuje, silnik przygotowuje bazę pełną ścieżką.
+`dependency-invalidate <krok>` unieważnia dowody kroku i zadeklarowanych kroków
+następujących po nim w bieżącym checkoucie. Polecenia instalacyjne w usłudze
+korzystają z writera dostarczonego z wybraną instalacją skilla.
 
 ## Wybór projektu i środowiska
 
-Odczytaj z dokumentacji i konfiguracji konsumenta jego launcher, adapter oraz
-checkout zarządzający. Preferuj launcher projektu, jeśli jest skonfigurowany.
-Bezpośrednie wejście wymaga jawnego adaptera i checkoutu zarządzającego:
+Użyj launchera projektu, jeśli konfiguracja deklaruje `launcherName`.
+CLI skilla można też uruchomić bezpośrednio:
 
 ```bash
 node <skill_dir>/scripts/cli.mjs --help
-node <skill_dir>/scripts/cli.mjs --adapter /absolute/consumer/adapter.mjs --management-root /absolute/main resolve 42
+node <skill_dir>/scripts/cli.mjs resolve 42
 ```
 
-Uruchamiaj z katalogiem roboczym konsumenta. CLI wyznacza najbliższy root z
-`.git`, także plikiem worktree; opcja `--caller-root` pozwala przekazać go jawnie.
-Instalacja skilla może znajdować się poza projektem. Stan i konfiguracja zarządcy
-pozostają we wspólnym checkoucie, a prywatne dane workflow we właściwym worktree.
-Niezgodna para katalogów, brak zależności albo niezgodne API zatrzymują operację;
-nie wybieraj po cichu innej instalacji i nie resetuj UUID ani rejestru.
+Uruchamiaj z katalogiem roboczym konsumenta. CLI znajduje checkout wywołujący po
+najbliższym `.git`, a checkout zarządzający po wspólnym katalogu Gita.
+`--caller-root` wybiera checkout wywołujący, a `--management-root` pozwala
+jawnie wskazać i sprawdzić checkout zarządzający. Instalacja skilla może
+znajdować się poza projektem. Stan i konfiguracja zarządcy pozostają we wspólnym
+checkoucie, a prywatne dane workflow we właściwym worktree.
 
 Przed kontynuacją pracy nad issue wykonaj `resolve` z jego numerem. Gdy numer
 nie wynika z polecenia, użyj `resolve`; dla kontynuacji planu `resolve --with-plan`.
@@ -231,6 +228,26 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
   lub kontenerów nie dowodzi ukończenia. Wznawiaj przez ten sam silnik, który
   uzgadnia checkpointy i generację zasobów.
 
+## Dostęp do DEV i TEST
+
+Przed wejściem do kontenera launcher uruchamia z właściwego checkoutu
+`guard-runtime dev` lub `guard-runtime test`. Polecenie sprawdza tożsamość
+worktree i stan w rejestrze. Zwykły checkout jest dopuszczany, a worktree
+wymaga aktywacji odpowiedniego środowiska. Wewnętrzny krok inicjalizacji TEST
+może użyć `guard-runtime test --resume-pending-test` dla zapisanego zamiaru
+uruchomienia TEST. Trwające usuwanie blokuje dostęp.
+
+Proxy TEST na żądanie wykonuje `test-start <issue> --if-needed --on-demand`,
+następnie `guard-runtime test`. Pierwszy krok uruchamia TEST po aktywacji DEV,
+wznawia zapisaną próbę lub korzysta z gotowego TEST. Samo `prepare` wymaga
+jeszcze jawnego `up` lub `test-start`. W trybie dry-run proxy pomija start.
+
+## Szablony bazy
+
+`template build <issue>` wybiera commit dla gałęzi issue i publikuje szablony
+DEV oraz TEST. `template ls` odczytuje metadane. `template gc` usuwa przestarzałe
+szablony według retencji i zachowuje zasoby issue.
+
 ## Zatrzymanie i usuwanie
 
 `down <issue>` zatrzymuje środowisko odwracalnie; `test-stop <issue>` zatrzymuje
@@ -238,8 +255,8 @@ TEST. Po zatrzymaniu wykonaj `resolve <issue>` i przekaż stan oraz pozostałoś
 Gdy `resolve` lub `ls` podaje `cleanup_candidates`, poinformuj o nich raz i
 zaproponuj `gc --apply`. Lista kandydatów nie zezwala na usuwanie.
 
-`destroy <issue>`, `gc --apply` i usuwanie danych wymagają jawnego polecenia
+`destroy <issue>`, `gc --apply`, `template gc` i usuwanie danych wymagają jawnego polecenia
 użytkownika. `--force` wymaga osobnego, wyraźnego polecenia. Nie obchodź odmowy
 ochrony pracy, niepotwierdzonego właściciela, generacji ani błędu inspekcji.
-Silnik zachowuje blokady, rejestr, operacje Dockera i kontrolę skutków;
-adapter dostarcza pozostałe operacje projektu.
+Silnik zarządza blokadami, rejestrem i operacjami Dockera. Projekt deklaruje
+swoje polecenia i opcjonalne hooki w konfiguracji.

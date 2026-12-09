@@ -160,6 +160,15 @@ export function createTemplates(dependencies, configuration) {
         }, preparationLease);
     }
 
+    async function buildForIssue(paths, issue, notify) {
+        const commit = dependencies.git.issueCommit(paths.main, configuration.assertIssue(issue));
+        const templates = [];
+        for (const kind of ["dev", "test"]) {
+            templates.push(await buildTemplate(paths, commit, kind, notify));
+        }
+        return {commit, templates};
+    }
+
     async function performBuild(paths, identity, base, installationId, ops, observe, notify) {
         const started = Date.now();
         const binding = databaseDeclaration(configuration, identity.kind);
@@ -453,5 +462,9 @@ export function createTemplates(dependencies, configuration) {
         }
     }
 
-    return {readTemplates, environmentReferences, collectTemplates, buildTemplate, withDatabasePreparation, withTemplateCopy, templateIdentity};
+    async function gc(paths) {
+        return {removed: await collectTemplates(paths)};
+    }
+
+    return {readTemplates, environmentReferences, collectTemplates, buildTemplate, buildForIssue, gc, withDatabasePreparation, withTemplateCopy, templateIdentity};
 }

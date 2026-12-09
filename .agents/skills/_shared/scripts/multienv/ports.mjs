@@ -1,12 +1,15 @@
-import {portsForKind} from "./adapter.mjs";
+export function portsForKind(configuration, issue, kind) {
+    const values = configuration.ports(issue);
+    return configuration.portNames[kind].map(name => values[name]);
+}
 
-export async function checkPorts(adapter, registry, docker, paths, issue, kind = "dev") {
+export async function checkPorts(configuration, registry, docker, paths, issue, kind = "dev") {
     const installationId = await registry.installationId(paths);
     const state = registry.readRegistry(paths);
     const own = new Set(await docker.portsUsedByIssue(issue, installationId, registry.findEnvironment(state, issue), kind));
-    const values = portsForKind(adapter, issue, kind);
+    const values = portsForKind(configuration, issue, kind);
     const busy = [];
-    for (const port of Object.values(values)) {
+    for (const port of values) {
         if (!own.has(port) && !(await docker.isPortFree(port))) {
             busy.push(port);
         }

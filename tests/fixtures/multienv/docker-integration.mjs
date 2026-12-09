@@ -17,35 +17,48 @@ const fixtures = [];
 export const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
 export const rawDocker = (...args) => execFileSync("docker", args, {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
 
+function projectContainers(project) {
+    return rawDocker("ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`).split("\n").filter(Boolean).map(id => {
+        const [item] = JSON.parse(rawDocker("inspect", id));
+        if (item.Config.Labels["com.docker.compose.project"] !== project || !item.Name.startsWith(`/${project}-`)) {
+            throw new Error("Unexpected cleanup container.");
+        }
+        return item.Id;
+    });
+}
+
+function removeProjectNetwork(project) {
+    const inspected = spawnSync("docker", ["network", "inspect", `${project}_default`], {encoding: "utf8"});
+    if (inspected.status !== 0) { return; }
+    const [item] = JSON.parse(inspected.stdout);
+    if (item.Labels["com.docker.compose.project"] !== project) { throw new Error("Unexpected cleanup network."); }
+    rawDocker("network", "rm", item.Id);
+}
+
 // Only these fixture-owned names/IDs are cleaned, including the deliberately
 // foreign-labelled container. Never discover cleanup targets from a broad label.
 afterEach(async () => {
     vi.unstubAllEnvs();
     for (const f of fixtures.splice(0)) {
         f.server.closeAllConnections(); await new Promise(resolve => f.server.close(resolve));
-        const containers = rawDocker("ps", "-aq", "--filter", `label=com.docker.compose.project=${f.project}`).split("\n").filter(Boolean);
-        // The project is unique per fixture; verify the exact project and names
-        // before adding Compose-created resources to this fixture's cleanup set.
-        for (const id of containers) {
-            const [item] = JSON.parse(rawDocker("inspect", id));
-            if (item.Config.Labels["com.docker.compose.project"] !== f.project || !item.Name.startsWith(`/${f.project}-`)) { throw new Error("Unexpected cleanup container."); }
-            f.containers.add(item.Id);
+        for (const project of f.projects) {
+            projectContainers(project).forEach(id => f.containers.add(id));
         }
         for (const id of f.containers) { const result = spawnSync("docker", ["rm", "-f", id], {encoding: "utf8"}); if (result.status !== 0 && !/No such container/i.test(result.stderr)) { throw new Error(result.stderr); } }
-        const network = `${f.project}_default`;
-        const inspected = spawnSync("docker", ["network", "inspect", network], {encoding: "utf8"});
-        if (inspected.status === 0) { const [item] = JSON.parse(inspected.stdout); if (item.Labels["com.docker.compose.project"] !== f.project) { throw new Error("Unexpected cleanup network."); } rawDocker("network", "rm", item.Id); }
+        for (const project of f.projects) {
+            removeProjectNetwork(project);
+            expect(rawDocker("ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`)).toBe("");
+        }
         for (const name of f.volumes) {
             const result = spawnSync("docker", ["volume", "rm", name], {encoding: "utf8"});
             if (result.status !== 0 && !/no such volume/i.test(result.stderr)) { throw new Error(result.stderr); }
             expect(spawnSync("docker", ["volume", "inspect", name]).status).not.toBe(0);
         }
-        expect(rawDocker("ps", "-aq", "--filter", `label=com.docker.compose.project=${f.project}`)).toBe("");
         rmSync(f.root, {recursive: true, force: true});
     }
 }, 120_000);
 
-export async function fixture({templates = false, host = "database", port = 5432, applicationPassword = "local-example-password", execute} = {}) {
+export async function fixture({templates = false, test = false, host = "database", port = 5432, applicationPassword = "local-example-password", execute} = {}) {
     const root = mkdtempSync(path.join(tmpdir(), "llm-skills-wp3-docker-"));
     const token = randomUUID().slice(0, 8), projectBase = `llm-skills-wp3-${token}-{alias}`;
     cpSync(new URL("../../../.agents/skills/multienv/examples/project/", import.meta.url), root, {recursive: true});
@@ -60,15 +73,16 @@ export async function fixture({templates = false, host = "database", port = 5432
     writeFileSync(path.join(root, ".git/info/exclude"), "remote.git/\n"); git(root, "remote", "add", "origin", remote);
     const server = createServer((_request, response) => response.end("ready"));
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const data = JSON.parse(readFileSync(path.join(root, ".agents/multienv.json"), "utf8"));
+    const data = JSON.parse(readFileSync(path.join(root, ".agents/config/multienv.json"), "utf8"));
     data.names.envAlias = "issue-{issue}"; data.names.projectBase = projectBase;
     data.labelPrefix = `com.example.wp5.${token}.`;
-    data.features.dev = true; data.features.templates = templates;
+    data.features.dev = true; data.features.templates = templates; data.features.test = test;
     data.database.kinds.dev.application.host = host;
     data.database.kinds.dev.application.port = port;
     // Exercise the driver's default target, while still declaring the role/key.
     delete data.database.kinds.dev.mountPath;
     data.stack.readiness.dev = `http://127.0.0.1:${server.address().port}`;
+    data.stack.readiness.test = data.stack.readiness.dev;
     if (templates) {
         vi.stubEnv("MULTIENV_WP5_FIXTURE_PASSWORD", "template-fixture-password");
         const definition = {composeFile: "compose.yaml", migrationPaths: [], seedPaths: [{path: "template-seed-id"}]};
@@ -79,13 +93,18 @@ export async function fixture({templates = false, host = "database", port = 5432
                 "-c", "copy (select 'source-proof') to '/var/lib/postgresql/proof.txt'"],
             completion: "Seed completed.", resume: "Rebuild the template."}];
         data.database.kinds.dev.template.passwordEnvironment = "MULTIENV_WP5_FIXTURE_PASSWORD";
+        data.database.kinds.test.template.passwordEnvironment = "MULTIENV_WP5_FIXTURE_PASSWORD";
     }
-    const configuration = normalizeConfiguration(data), adapter = {apiVersion: 1, operations: {}, integrations: {},
-        steps: {configuration: {completion: "Fixture prepared.", resume: "Retry."}}};
+    const configuration = normalizeConfiguration(data);
+    const kinds = test ? ["dev", "test"] : ["dev"];
+    if (test) {
+        // Use the fixture declarations in CLI subprocesses without adding them to the template source tree.
+        writeFileSync(path.join(root, ".git", "multienv-fixture.json"), JSON.stringify(data));
+    }
     const f = {root, server, configuration, project: configuration.projectName(7, "dev"), worktree: path.join(root, ".worktree/issue-7"),
-        containers: new Set(), volumes: new Set(), calls: []};
+        projects: kinds.map(kind => configuration.projectName(7, kind)), containers: new Set(), volumes: new Set(), calls: []};
     fixtures.push(f);
-    f.newEngine = () => createEngine(adapter, {configuration, managementRoot: root, callerRoot: root,
+    f.newEngine = () => createEngine(configuration, {managementRoot: root, callerRoot: root,
         execute: async (command, args, options) => {
             f.calls.push({command, args});
             return (execute ?? executeProcess)(command, args, options);
@@ -100,8 +119,7 @@ import {createEngine} from ${module("engine")};
 import {normalizeConfiguration} from ${module("config")};
 const root = ${JSON.stringify(root)};
 const configuration = normalizeConfiguration(${JSON.stringify(data)});
-const adapter = ${JSON.stringify(adapter)};
-const engine = createEngine(adapter, {configuration, managementRoot: root, callerRoot: root});
+const engine = createEngine(configuration, {managementRoot: root, callerRoot: root});
 console.log(JSON.stringify(await engine.run("templateBuild", "HEAD", "dev")));
 `);
         f.buildTemplateInProcess = async () => {
@@ -109,9 +127,13 @@ console.log(JSON.stringify(await engine.run("templateBuild", "HEAD", "dev")));
             return JSON.parse(stdout);
         };
     }
-    if (templates) { f.volumes.add(engine.modules.templates.templateIdentity(root, "HEAD", "dev").volume); }
+    if (templates) {
+        for (const kind of kinds) { f.volumes.add(engine.modules.templates.templateIdentity(root, "HEAD", kind).volume); }
+    }
     await engine.run("prepare", 7, {branch: "issue/7-docker"});
-    for (const name of configuration.volumeNames.dev) { f.volumes.add(`${f.project}_${name}`); }
+    for (const kind of kinds) {
+        for (const name of configuration.volumeNames[kind]) { f.volumes.add(`${configuration.projectName(7, kind)}_${name}`); }
+    }
     f.modules.registry.writeConfig(f.paths, {tailscaleEnabled: false, memoryWarnMb: Number.MAX_SAFE_INTEGER});
     return f;
 }

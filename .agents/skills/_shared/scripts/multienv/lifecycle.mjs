@@ -18,7 +18,8 @@ export function createLifecycle(dependencies, configuration) {
     const git = dependencies.git;
     const naming = dependencies.naming;
     const plans = dependencies.plans;
-    const {adapter, portsForKind} = dependencies.adapter;
+    const {capabilities, baseRef, launcherName} = configuration;
+    const launch = command => launcherName ? `${launcherName} ${command}` : command;
     const registry = dependencies.registry;
     const {databaseState, ensureDatabaseCredentials, reconcileDatabaseLocked, recoverFailedEmptyLocked} = dependencies.database;
     const {withInitialization} = dependencies.initialization;
@@ -76,7 +77,7 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     function planEntriesForIssue(root, issue) {
-        return adapter.capabilities.plans ? plans.plansForIssue(plans.planEntries(root), issue) : [];
+        return capabilities.plans ? plans.plansForIssue(plans.planEntries(root), issue) : [];
     }
 
     const {issueTitle, issueState, mergedPullRequest, pullRequest, assignIssue} = dependencies.github;
@@ -253,7 +254,7 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function prepareDatabases(paths, worktree, issue, baseCommit, notify, log, kinds = ["dev", "test"], step = (_stage, action) => action()) {
-        if (!adapter.capabilities.templates) {
+        if (!capabilities.templates) {
             const states = {};
             for (const kind of kinds) {
                 await docker.assertDatabaseMount(worktree, issue, kind, false);
@@ -279,7 +280,7 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function prepareDevDatabases(paths, worktree, issue, notify, log, step) {
-        const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+        const baseCommit = git.mergeBase(worktree, "HEAD", baseRef);
         const previous = registry.findEnvironment(registry.readRegistry(paths), issue);
         const kinds = ["dev"];
         const databases = await prepareDatabases(paths, worktree, issue, baseCommit, notify, log, kinds, step);
@@ -369,11 +370,11 @@ export function createLifecycle(dependencies, configuration) {
             }
         }
         const suffix = running.length ? ` Running environments: ${running.map(issue => naming.envAlias(issue)).join(", ")}.` : "";
-        return `Available memory ${available} MiB is below ${config.memoryWarnMb} MiB.${suffix} Run bin/env down <n> to free memory.`;
+        return `Available memory ${available} MiB is below ${config.memoryWarnMb} MiB.${suffix} Run ${launch("down <n>")} to free memory.`;
     }
 
     function checkPorts(paths, issue, kind = "dev") {
-        return dependencies.port_admission.checkPorts(adapter, registry, docker, paths, issue, kind);
+        return dependencies.port_admission.checkPorts(configuration, registry, docker, paths, issue, kind);
     }
 
     async function cleanupCandidates(paths, inspectDocker = true, warnings = null) {
@@ -398,13 +399,13 @@ export function createLifecycle(dependencies, configuration) {
             }
         }
         const known = new Set(environments.map(item => Number(item.issue)));
-        for (const issue of inspectDocker && (adapter.capabilities.dev || adapter.capabilities.test) ? await docker.labeledIssues() : []) {
+        for (const issue of inspectDocker && (capabilities.dev || capabilities.test) ? await docker.labeledIssues() : []) {
             if (!known.has(issue)) {
                 candidates.push({type: "orphan", issue, reasons: ["labeled resources without registry entry"]});
             }
         }
         try {
-            if (!adapter.capabilities.templates) { return candidates; }
+            if (!capabilities.templates) { return candidates; }
             const used = environmentReferences(registry.readRegistry(paths), registry.worktreeIssueNames(paths));
             for (const item of git.gcCandidates(readTemplates(paths), used)) {
                 candidates.push({type: "template", kind: item.kind, key: item.key, reasons: ["unused template"]});
@@ -471,7 +472,7 @@ export function createLifecycle(dependencies, configuration) {
         return git.statusEntries(root).map(line => line.slice(3));
     }
 
-    function stashMessage(issue) { return `bin/env: przeniesienie do issue ${issue}`; }
+    function stashMessage(issue) { return `multienv: przeniesienie do issue ${issue}`; }
 
     // Snapshots include ignored-independent tracked and untracked changes, with Git
     // doing the quoting. They let retry prove application without applying twice.
@@ -613,7 +614,7 @@ export function createLifecycle(dependencies, configuration) {
         await finishCreation(paths, issue, worktree, intent, observe);
         if (options.updateGit) { await options.updateGit(worktree, resolved.branch, resolved.kind); }
         const moved = options.moveChanges ? await moveChangesToWorktree(paths, worktree, issue, observe) : [];
-        if (adapter.capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
+        if (capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
         await commands.prepareWorkspace({paths, worktree, issue});
         await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true});
         return {metadata: resolved, worktree, moved};
@@ -646,7 +647,7 @@ export function createLifecycle(dependencies, configuration) {
         if (options.updateGit) { await options.updateGit(worktree, branch); }
         if (!environment?.runtimeMode) { await restoreEnvironmentDescription(paths, worktree, issue); }
         if (intent && !intent.setupComplete) {
-            if (adapter.capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
+            if (capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
         }
         await commands.prepareWorkspace({paths, worktree, issue});
         if (intent && !intent.setupComplete) { await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true}); }
@@ -659,7 +660,7 @@ export function createLifecycle(dependencies, configuration) {
         if (changedFiles(worktree).length > 0) {
             return "Uncommitted main-checkout changes stay in the main checkout; --move-changes requires a clean issue worktree.";
         }
-        return `Uncommitted main-checkout changes stay in the main checkout; run bin/env up ${issue} --move-changes to move them.`;
+        return `Uncommitted main-checkout changes stay in the main checkout; run ${launch(`up ${issue} --move-changes`)} to move them.`;
     }
 
     // Worktree preparation deliberately has no Docker dependency.
@@ -670,7 +671,7 @@ export function createLifecycle(dependencies, configuration) {
 
     async function priorityActivation(paths, issue, kind, callback, notify = () => null) {
         const worktree = worktreePath(paths, issue);
-        if (!adapter.capabilities.indexing) { return callback(); }
+        if (!capabilities.indexing) { return callback(); }
         const enqueue = (generation, state) => phase("index-queue", () => queueIndexBuild(paths, worktree, issue, generation, state));
         return withIndexPriority(worktree, kind, callback, {notify, resumeIndex: enqueue, completeActivation: enqueue});
     }
@@ -732,9 +733,9 @@ export function createLifecycle(dependencies, configuration) {
                 branch = result.metadata.branch;
                 moved = result.moved;
             }
-            if (adapter.capabilities.indexing) { prepareAgentDirectories(worktree); }
+            if (capabilities.indexing) { prepareAgentDirectories(worktree); }
             if (configuration.features.phpactor) { await phase("configuration-phpactor", () => preparePhpactorConfig(paths, worktree, {log: progressLog()})); }
-            const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+            const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
             const warnings = [];
             const title = await optionalGitHub(() => issueTitle(paths, issue), warnings);
             await commands.environmentFiles({paths, worktree, issue, edgeEnabled: false, nodeName: null, images, title: title ?? "", runtimeMode: "prepared"});
@@ -785,14 +786,14 @@ export function createLifecycle(dependencies, configuration) {
             return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "dev", log, async step => {
                 const warnings = [...resolved.warnings];
                 const currentDirty = git.statusEntries(paths.main).map(line => line.slice(3));
-                if (adapter.capabilities.indexing) { prepareAgentDirectories(worktree); }
+                if (capabilities.indexing) { prepareAgentDirectories(worktree); }
                 await step("configuration", async () => {
                     if (configuration.features.phpactor) { await preparePhpactorConfig(paths, worktree, {log}); }
                     await commands.prepareFiles({paths, worktree, issue, kind: "dev", log}, step);
                 });
                 await registry.checkpointIntent(paths, issue, "activation", {mode: "full", stage: "intent"});
                 await registry.upsertEnvironment(paths, {issue, infrastructureAttempted: true});
-                const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+                const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
                 await step("edge", () => ensureEdgeStarted(paths, config, log));
                 const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
                 await commands.environmentFiles({paths, worktree, issue, kind: "dev", log, edgeEnabled: config.tailscaleEnabled, nodeName, images, title: await optionalGitHub(() => issueTitle(paths, issue), warnings) ?? ""}, step);
@@ -856,7 +857,7 @@ export function createLifecycle(dependencies, configuration) {
                 };
                 const candidates = await cleanupCandidates(paths, true, warnings);
                 result.cleanup_candidates = candidates;
-                result.cleanup_hint = candidates.length ? "bin/env gc --apply" : null;
+                result.cleanup_hint = candidates.length ? launch("gc --apply") : null;
                 return result;
             }));
         });
@@ -887,7 +888,7 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function stopPrivateTools(paths, issue, worktree, options) {
-        if (!adapter.capabilities.indexing) { return; }
+        if (!capabilities.indexing) { return; }
         const evidence = await privateWorkers(worktree);
         if (evidence.length) { await registry.upsertEnvironment(paths, {issue, privateWorkers: evidence}); }
         await stopPrivateWorkers(worktree, options);
@@ -938,7 +939,7 @@ export function createLifecycle(dependencies, configuration) {
             if (errors.length) { throw new Error(`Environment ${issue} stop incomplete: ${errors.join("; ")}`); }
             return {issue, status: "stopped"};
         });
-        return adapter.capabilities.indexing ? withIndexPriority(worktreePath(paths, issue), "down", stop) : stop();
+        return capabilities.indexing ? withIndexPriority(worktreePath(paths, issue), "down", stop) : stop();
     }
 
     async function deleteIndex(...args) {
@@ -996,7 +997,7 @@ export function createLifecycle(dependencies, configuration) {
             const log = ensureBuildLog(paths, issue);
             return destroyLocked(paths, issue, options, log);
         });
-        return withLifecycleProgress(paths, issue, "destroy", () => adapter.capabilities.indexing
+        return withLifecycleProgress(paths, issue, "destroy", () => capabilities.indexing
             ? withIndexPriority(worktreePath(paths, issue), "destroy", remove, {resumeIndex: (generation, state) => phase("index-queue", () => queueIndexBuild(paths, worktreePath(paths, issue), issue, generation, state))})
             : remove());
     }
@@ -1038,17 +1039,17 @@ export function createLifecycle(dependencies, configuration) {
     async function resetDb(paths, issueValue, {incomplete = false} = {}) {
         await commands.validate(paths.main);
         const issue = naming.assertIssue(issueValue);
-        if (!adapter.capabilities.templates) { throw new Error("Unsupported adapter capability: templates."); }
+        if (!capabilities.templates) { throw new Error("Disabled multienv feature: templates."); }
         if (incomplete) {
             return recoverIncompleteDatabases(paths, issue);
         }
-        if (!adapter.capabilities.dev || !adapter.capabilities.test) { throw new Error("Database reset requires both DEV and TEST capabilities."); }
+        if (!capabilities.dev || !capabilities.test) { throw new Error("Database reset requires both DEV and TEST capabilities."); }
         if (!commands.selected("migrateDatabase", "dev").length) { throw new Error("Missing project command: migrateDatabase (required for database reset)."); }
         return withLock(registry.issueLock(paths, issue), "exclusive", async () => {
             const worktree = worktreePath(paths, issue);
             const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
             if (environment?.runtimeMode !== "full") {
-                throw new Error(`Run bin/env up ${issue} explicitly before resetting both databases.`);
+                throw new Error(`Run ${launch(`up ${issue}`)} explicitly before resetting both databases.`);
             }
             if (!existsSync(worktree)) {
                 throw new Error(`Environment ${issue} does not exist.`);
@@ -1056,9 +1057,9 @@ export function createLifecycle(dependencies, configuration) {
             validateExistingWorktree(paths.main, worktree, environment);
             const config = runtimeConfig(paths, {activation: true});
             const log = ensureBuildLog(paths, issue);
-            const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+            const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
             await ensureProjectImage(stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}));
-            const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+            const baseCommit = git.mergeBase(worktree, "HEAD", baseRef);
             const changes = coldDatabaseReason(worktree, baseCommit);
             for (const item of await issueResources(issue)) { assertOwnedResource(item, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)); }
             const currentEnvironment = registry.findEnvironment(registry.readRegistry(paths), issue);
@@ -1102,14 +1103,14 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function prepareTestDatabase(paths, worktree, issue, environment, config, image, log, step) {
-        if (!adapter.capabilities.templates) {
+        if (!capabilities.templates) {
             await docker.assertDatabaseMount(worktree, issue, "test", config.tailscaleEnabled);
             const changes = await prepareProjectDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, log, step, image);
             await step("database-test-start", () => startDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, image, log));
             await step("database-test-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "test", config.tailscaleEnabled, image));
             return changes;
         }
-        const baseCommit = git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef);
+        const baseCommit = git.mergeBase(worktree, "HEAD", baseRef);
         const changes = coldDatabaseReason(worktree, baseCommit);
         await step("database-test-recovery", async () => stopIssueTasks(
             paths, issue, await registry.installationId(paths), registry.findEnvironment(registry.readRegistry(paths), issue), {kinds: ["test"]},
@@ -1166,13 +1167,13 @@ export function createLifecycle(dependencies, configuration) {
         const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
         let changes = preparedChanges;
         let present = Boolean(preparedChanges);
-        if (!present && fast && adapter.capabilities.templates) {
+        if (!present && fast && capabilities.templates) {
             const current = await step("database-test-volumes", () => withDatabasePreparation(paths, async () => reconcileDatabaseLocked(paths, worktree, issue, "test", {
                 lease: heldLock(registry.issueLock(paths, issue)), image: databaseState(paths, issue, "test")?.databaseImage ?? await docker.databaseImage(worktree, "test", issue, config.tailscaleEnabled),
                 templateKey: environment.templates?.test,
             })));
             present = current.exists;
-            if (present) { changes = coldDatabaseReason(worktree, git.mergeBase(worktree, "HEAD", adapter.configuration.baseRef)); }
+            if (present) { changes = coldDatabaseReason(worktree, git.mergeBase(worktree, "HEAD", baseRef)); }
         }
         if (present) {
             if (preparedChanges) { await step("database-test-start", () => startDatabase(paths, worktree, issue, "test", config.tailscaleEnabled, image, log)); }
@@ -1182,7 +1183,7 @@ export function createLifecycle(dependencies, configuration) {
         }
         // Running services and declared ready files do not prove dependency commands completed;
         // command evidence is checked separately by the installation protocol.
-        const fixtures = changes.changed && (!adapter.capabilities.templates || !fast || !previousReady);
+        const fixtures = changes.changed && (!capabilities.templates || !fast || !previousReady);
         await docker.validateEnvironmentIdentity(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
         await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
         const fingerprint = await docker.environmentFingerprint(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
@@ -1190,16 +1191,77 @@ export function createLifecycle(dependencies, configuration) {
         return {...changes, fingerprint};
     }
 
-    async function testStart(paths, issueValue, {ifNeeded = false} = {}) {
-        await commands.validate(paths.main);
-        const issue = naming.assertIssue(issueValue);
-        runtimeConfig(paths, {activation: true});
-        return withLifecycleProgress(paths, issue, "test-start", () => testStartWithPriority(paths, issue, ifNeeded));
+    function callerIssue(paths) {
+        const worktree = dependencies.callerRoot;
+        const issue = configuration.issueFromAlias(path.basename(worktree));
+        if (issue === null || worktree !== worktreePath(paths, issue)) {
+            throw new Error(`Run this command from an issue worktree under ${paths.worktrees}.`);
+        }
+        return issue;
     }
 
-    async function testStartWithPriority(paths, issue, ifNeeded) {
+    function runtimeRecord(paths, issue) {
+        const worktree = dependencies.callerRoot;
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        const mode = environment?.runtimeMode ?? "full";
+        const identity = readEnvJson(worktree);
+        const projectBase = naming.projectBase(issue);
+        if (!environment || environment.worktree !== worktree || !["prepared", "test", "full"].includes(mode)
+            || identity?.version !== 1 || identity.issue !== issue || identity.worktree !== worktree
+            || identity.projectBase !== projectBase || (identity.runtimeMode ?? "full") !== mode
+            || (environment.projectBase !== undefined && environment.projectBase !== projectBase)) {
+            throw new Error(`Worktree identity for environment ${issue} does not match the registry. Run ${launch(`prepare ${issue}`)} from the managing checkout to prepare a missing worktree.`);
+        }
+        const branch = validateExistingWorktree(paths.main, worktree, environment);
+        if (identity.branch !== branch) { throw new Error("Worktree branch does not match its saved identity."); }
+        if (environment.removal) { throw new Error(`Environment ${issue} has an unfinished removal.`); }
+        return environment;
+    }
+
+    function pendingTest(environment) {
+        return environment.infrastructureAttempted === true && environment.activation?.mode === "test" && environment.activation.stage === "intent";
+    }
+
+    function guardRuntime(paths, kind, {resumePendingTest = false} = {}) {
+        if (!["dev", "test"].includes(kind) || resumePendingTest && kind !== "test") {
+            throw new Error("Use guard-runtime dev or guard-runtime test [--resume-pending-test].");
+        }
+        if (dependencies.callerRoot === paths.main) { return; }
+        const issue = callerIssue(paths);
+        const environment = runtimeRecord(paths, issue);
+        const mode = environment.runtimeMode ?? "full";
+        const enabled = kind === "dev" ? mode === "full"
+            : mode !== "prepared" && environment.initialization?.test?.status === "ready" || resumePendingTest && pendingTest(environment);
+        if (!capabilities[kind] || !enabled) {
+            const command = kind === "dev" ? "up" : "test-start";
+            throw new Error(`Environment ${issue}: ${kind.toUpperCase()} is not enabled. Run ${launch(`${command} ${issue}`)} explicitly.`);
+        }
+    }
+
+    async function testStart(paths, issueValue, {ifNeeded = false, onDemand = false} = {}) {
+        const issue = naming.assertIssue(issueValue);
+        if (onDemand && (!ifNeeded || callerIssue(paths) !== issue)) {
+            throw new Error("TEST on demand requires --if-needed and the matching issue worktree.");
+        }
+        await commands.validate(paths.main);
+        runtimeConfig(paths, {activation: true});
+        return withLifecycleProgress(paths, issue, "test-start", () => testStartWithPriority(paths, issue, {ifNeeded, onDemand}));
+    }
+
+    function admitOnDemandTest(paths, issue) {
+        const environment = runtimeRecord(paths, issue);
+        if (environment.runtimeMode === "prepared" && !pendingTest(environment)) {
+            throw new Error(`Environment ${issue}: run ${launch(`up ${issue}`)} or ${launch(`test-start ${issue}`)} explicitly before using TEST on demand.`);
+        }
+    }
+
+    async function testStartWithPriority(paths, issue, {ifNeeded, onDemand}) {
         if (ifNeeded) {
             const current = await withLock(registry.issueLock(paths, issue), "shared", () => {
+                if (onDemand) {
+                    admitOnDemandTest(paths, issue);
+                    return testReadiness(paths, issue);
+                }
                 const worktree = worktreePath(paths, issue);
                 if (existsSync(worktree)) {
                     if (lstatSync(worktree).isSymbolicLink()) { throw new Error("Worktree path is a symlink; files preserved."); }
@@ -1210,6 +1272,10 @@ export function createLifecycle(dependencies, configuration) {
             if (current.current) { return {issue, status: "running", reused: true}; }
         }
         return priorityActivation(paths, issue, "test-start", () => withLock(registry.issueLock(paths, issue), "exclusive", async () => {
+            if (onDemand) {
+                admitOnDemandTest(paths, issue);
+                if ((await testReadiness(paths, issue)).current) { return {issue, status: "running", reused: true}; }
+            }
             const config = runtimeConfig(paths, {activation: true});
             const worktree = worktreePath(paths, issue);
             if (!existsSync(worktree)) {
@@ -1218,16 +1284,16 @@ export function createLifecycle(dependencies, configuration) {
             await existingWorktree(paths, worktree, issue, {});
             const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
             if (!environment) {
-                throw new Error(`Environment ${issue} is not registered; run bin/env prepare ${issue} first.`);
+                throw new Error(`Environment ${issue} is not registered; run ${launch(`prepare ${issue}`)} first.`);
             }
-            if (ifNeeded && (await testReadiness(paths, issue)).current) { return {issue, status: "running", reused: true}; }
+            if (ifNeeded && !onDemand && (await testReadiness(paths, issue)).current) { return {issue, status: "running", reused: true}; }
             const log = ensureBuildLog(paths, issue);
             let confirmed;
             return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "test", log, async step => {
                 await step("configuration", () => commands.prepareFiles({paths, worktree, issue, kind: "test", log}, step));
-                await registry.checkpointIntent(paths, issue, "activation", {mode: environment.runtimeMode === "full" ? "full" : "test", stage: "intent"});
+                await registry.checkpointIntent(paths, issue, "activation", {mode: "test", stage: "intent"});
                 await registry.upsertEnvironment(paths, {issue, infrastructureAttempted: true});
-                const images = Object.fromEntries(["dev", "test"].filter(kind => adapter.capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
+                const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
                 await step("edge", () => ensureEdgeStarted(paths, config, log));
                 const nodeName = config.tailscaleEnabled ? await edge.tailnetNodeName(paths) : null;
                 const mode = environment.runtimeMode === "prepared" ? "test" : (environment.runtimeMode ?? (environment.creation ? "test" : "full"));
@@ -1302,7 +1368,7 @@ export function createLifecycle(dependencies, configuration) {
     async function candidateFor(paths, environment, config, nodeName, warnings) {
         const issue = Number(environment.issue);
         const worktree = environment.worktree ?? worktreePath(paths, issue);
-        const plan = adapter.capabilities.plans ? candidatePlan(worktree, paths.main, issue) : {plan: null, plans: [], next_wp: null, planTimestamp: 0};
+        const plan = capabilities.plans ? candidatePlan(worktree, paths.main, issue) : {plan: null, plans: [], next_wp: null, planTimestamp: 0};
         const status = await candidateStatus(paths, environment, worktree);
         const commitTimestamp = existsSync(worktree) ? git.lastCommitTime(worktree, "HEAD") : 0;
         const branch = environment.branch ?? (existsSync(worktree) ? worktreeBranch(worktree) : null);
@@ -1320,7 +1386,7 @@ export function createLifecycle(dependencies, configuration) {
                 local: naming.localAddress(issue),
                 tailnet: config.tailscaleEnabled && nodeName ? naming.tailnetAddress(nodeName, issue) : null,
             },
-            active_plan: adapter.capabilities.plans ? (existsSync(worktree) ? plans.readPlanPointer(worktree) : plans.readPlanPointer(paths.main)) : null,
+            active_plan: capabilities.plans ? (existsSync(worktree) ? plans.readPlanPointer(worktree) : plans.readPlanPointer(paths.main)) : null,
         };
     }
 
@@ -1349,7 +1415,7 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     function withCleanup(payload, cleanup, warnings = []) {
-        return {...payload, ...(warnings.length ? {warnings} : {}), cleanup_candidates: cleanup, cleanup_hint: cleanup.length ? "bin/env gc --apply" : null};
+        return {...payload, ...(warnings.length ? {warnings} : {}), cleanup_candidates: cleanup, cleanup_hint: cleanup.length ? launch("gc --apply") : null};
     }
 
     function isInside(root, cwd) {
@@ -1416,7 +1482,7 @@ export function createLifecycle(dependencies, configuration) {
     async function gc(paths, options = {}) {
         const candidates = await cleanupCandidates(paths);
         if (!options.apply) {
-            return {apply: false, candidates, hint: candidates.length ? "bin/env gc --apply" : null};
+            return {apply: false, candidates, hint: candidates.length ? launch("gc --apply") : null};
         }
         const removed = [];
         const skipped = [];
@@ -1429,7 +1495,7 @@ export function createLifecycle(dependencies, configuration) {
         }
         const {collectTemplates} = dependencies.templates;
         let removedTemplates = [];
-        try { removedTemplates = adapter.capabilities.templates ? await collectTemplates(paths) : []; }
+        try { removedTemplates = capabilities.templates ? await collectTemplates(paths) : []; }
         catch (error) { skipped.push({type: "templates", reasons: [error.message]}); }
         return {apply: true, removed, removed_templates: removedTemplates, skipped, candidates};
     }
@@ -1521,8 +1587,8 @@ export function createLifecycle(dependencies, configuration) {
             errors.push(`Unconfirmed surviving directory ${worktree}; preserved.`);
             return prior;
         }
-        if (adapter.capabilities.plans) { plans.assertPlansRestorable(paths.main, worktree, relative => git.isTracked(worktree, relative)); }
-        const recoveredPlans = [...new Set([...prior.recoveredPlans, ...(adapter.capabilities.plans ? plans.planEntries(worktree, relative => git.isTracked(worktree, relative)).filter(item => !item.tracked).map(item => item.relative) : [])])];
+        if (capabilities.plans) { plans.assertPlansRestorable(paths.main, worktree, relative => git.isTracked(worktree, relative)); }
+        const recoveredPlans = [...new Set([...prior.recoveredPlans, ...(capabilities.plans ? plans.planEntries(worktree, relative => git.isTracked(worktree, relative)).filter(item => !item.tracked).map(item => item.relative) : [])])];
         if (previous && !options.force && recoveredPlans.some(relative => !previous.plans.includes(relative))) { throw new Error("New plan files require fresh removal approval."); }
         const current = await removalDirectoryEvidence(paths, worktree, recoveredPlans, prior.assessment);
         if (previous && withinApprovedDirectory(prior.approval, current)) { return {...prior, recoveredPlans, removeDirectory: true}; }
@@ -1582,12 +1648,12 @@ export function createLifecycle(dependencies, configuration) {
 
     async function removeApprovedDirectory(paths, issue, worktree, {recoveredPlans, assessment, approval, offline, state, options, log}, attempt) {
         let recovered = true;
-        if (existsSync(worktree) && adapter.capabilities.plans) {
+        if (existsSync(worktree) && capabilities.plans) {
             recovered = await attempt(() => phase("plans-recover", () => plans.restorePlansFromWorktree(paths.main, worktree, relative => git.isTracked(worktree, relative), options.observe)));
         }
         if (recovered && await attempt(() => phase("index-remove", () => deleteIndex(paths, issue, log)))) {
             await attempt(async () => {
-                if (adapter.capabilities.indexing) { await stopIndexProcesses(worktree, {destroy: true}); }
+                if (capabilities.indexing) { await stopIndexProcesses(worktree, {destroy: true}); }
                 await stopPrivateTools(paths, issue, worktree, {destroy: true});
                 if (configuration.features.cmm) { removeExternalCmmRuntime(worktree); }
                 const current = await removalDirectoryEvidence(paths, worktree, recoveredPlans, assessment, "directory-scan-recheck");
@@ -1612,5 +1678,5 @@ export function createLifecycle(dependencies, configuration) {
             && environment.runtimeMode === "prepared" && !environment.infrastructureAttempted && !environment.activation;
     }
 
-    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
+    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, guardRuntime, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
 }

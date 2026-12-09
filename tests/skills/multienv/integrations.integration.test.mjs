@@ -6,12 +6,10 @@ import {fileURLToPath, pathToFileURL} from "node:url";
 import {afterEach, expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
 
 const skills = fileURLToPath(new URL("../../../.agents/skills/", import.meta.url));
 const template = new URL("../../fixtures/multienv/config.json", import.meta.url);
-const fixtureAdapter = new URL("../../fixtures/multienv/adapter.mjs", import.meta.url);
 const fixtures = [];
 
 afterEach(() => {
@@ -38,10 +36,9 @@ function fixture(features = {}, changes = {}) {
     const config = JSON.parse(readFileSync(template, "utf8"));
     Object.assign(config, changes);
     Object.assign(config.features, features);
-    const configFile = put(root, ".agents/multienv.json", JSON.stringify(config));
-    const adapterFile = put(root, "adapter.mjs", `${readFileSync(fixtureAdapter, "utf8")}\nexport const adapter = syntheticAdapter();\n`);
+    const configFile = put(root, ".agents/config/multienv.json", JSON.stringify(config));
     put(root, ".gitignore", ".worktree/\nvar/\ndocs/plans/\n");
-    git(root, "add", ".gitignore", ".agents/multienv.json", "adapter.mjs");
+    git(root, "add", ".gitignore", ".agents/config/multienv.json");
     git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed");
     git(root, "clone", "-q", "--bare", ".", remote);
     git(root, "remote", "add", "origin", remote);
@@ -67,7 +64,7 @@ switch (fs.readFileSync(process.env.TEST_GH_STATE, 'utf8')) {
     // Keep tool and GitHub state local to the fixture, including detached CLI calls.
     const environment = {...process.env, PATH: `${directory}/bin${path.delimiter}${process.env.PATH}`, TEST_GH_LOG: ghLog, TEST_GH_STATE: ghState};
     const run = (binary, args, options) => exec(binary, args, {...options, env: {...environment, ...options?.env, PATH: environment.PATH}});
-    const parameters = ["--management-root", root, "--adapter", adapterFile, "--config", configFile];
+    const parameters = ["--config", configFile];
     const cli = (args, {installation = skills, cwd = root, detachedProgram = null} = {}) => {
         const program = detachedProgram ? ["--input-type=module", "-e",
             `import {main} from ${JSON.stringify(pathToFileURL(path.join(installation, "_shared/scripts/multienv/cli.mjs")).href)}; process.execPath = ${JSON.stringify(detachedProgram)}; process.exitCode = await main(process.argv.slice(1));`, "--"]
@@ -202,8 +199,8 @@ it.each([
         }
         return {code: 0, stdout: ""};
     };
-    const engine = createEngine(syntheticAdapter(), {
-        configuration: syntheticConfiguration({features: {edge: true}, edge}), managementRoot: f.root, callerRoot: f.root, execute,
+    const engine = createEngine(syntheticConfiguration({features: {edge: true}, edge}), {
+        managementRoot: f.root, callerRoot: f.root, execute,
     });
     await engine.run("edgeControl", "enable");
     expect(calls.some(args => args.slice(5).join(" ") === `up -d ${edge.service}`)).toBe(true);

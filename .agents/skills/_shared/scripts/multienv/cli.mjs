@@ -1,13 +1,13 @@
 import path from "node:path";
 import {realpathSync} from "node:fs";
-import {pathToFileURL} from "node:url";
 import {resolveRepositoryRoot} from "../repo-root.mjs";
 import {createEngine} from "./engine.mjs";
 import {loadConfiguration, initConfiguration} from "./config.mjs";
+import {managingCheckout} from "./git.mjs";
 import {abortExitCode, installSignalHandlers, isAborted} from "./signals.mjs";
 
 const HELP = `Usage:
-  multienv --adapter <module.mjs> --management-root <main-checkout> [--caller-root <worktree>] [--config <file.json>] <command>
+  multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json>] <command>
 
 Commands:
   init-config [--config <file.json>]
@@ -15,22 +15,27 @@ Commands:
   up <issue> [--move-changes] [--branch <name>]
   down <issue>
   destroy <issue> [--force]
-  test-start <issue> [--if-needed]
+  test-start <issue> [--if-needed [--on-demand]]
   test-stop <issue>
   resolve [<issue>] [--with-plan]
   ls
   gc [--apply] [--force]
   initialization-state <issue> <dev|test>
   test-readiness <issue>
+  guard-runtime dev
+  guard-runtime test [--resume-pending-test]
   reset-db <issue> [--incomplete]
+  template build <issue>
+  template ls
+  template gc
   edge <enable|disable>
   index-build <issue>
   agent-tool <cmm|serena|phpactor> [-- <tool arguments>]
   dependency-invalidate <step>
 
-The caller defaults to the nearest Git root of the current directory.
-Relative adapter paths are resolved in that caller. Project-specific extensions
-remain in the consumer launcher. --help works outside a Git checkout.
+The caller defaults to the nearest Git root. The managing checkout is inferred
+from Git's common directory and supplies .agents/config/multienv.json by default.
+Relative --config paths are resolved from the caller. --help works outside Git.
 `;
 
 const COMMANDS = {
@@ -39,10 +44,12 @@ const COMMANDS = {
     up: {method: "up", flags: ["moveChanges", "branch"]},
     down: {method: "down", flags: []},
     destroy: {method: "destroy", flags: ["force"]},
-    "test-start": {method: "testStart", flags: ["ifNeeded"]},
+    "test-start": {method: "testStart", flags: ["ifNeeded", "onDemand"]},
     "test-stop": {method: "testStop", flags: []},
     "test-readiness": {method: "testReadiness", flags: []},
+    "guard-runtime": {method: "guardRuntime", flags: ["resumePendingTest"]},
     "reset-db": {method: "resetDb", flags: ["incomplete"]},
+    template: {flags: []},
     "index-build": {method: "buildIndex", flags: []},
     "agent-tool": {flags: []},
     "dependency-invalidate": {method: "dependencyInvalidate", flags: []},
@@ -53,8 +60,14 @@ const COMMANDS = {
     "initialization-state": {flags: []},
 };
 const FLAGS = {"--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
-    "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
-const VALUES = {"--config": "config", "--adapter": "adapter", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch"};
+    "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
+const VALUES = {"--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch"};
+const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
+
+function parseIssue(value) {
+    if (!/^[1-9]\d*$/.test(value ?? "") || !Number.isSafeInteger(Number(value))) { throw new Error("Issue must be a positive safe integer."); }
+    return Number(value);
+}
 
 function parse(args) {
     const options = {}, flags = {}, positional = [];
@@ -84,36 +97,48 @@ function parse(args) {
     for (const flag of Object.keys(flags)) {
         if (!definition.flags.includes(flag)) { throw new Error(`Option ${flag} is not valid for ${command}.`); }
     }
+    if (command === "template") {
+        const [action, issue] = rest;
+        if (!Object.hasOwn(TEMPLATE_METHODS, action) || rest.length !== (action === "build" ? 2 : 1)) {
+            throw new Error("Invalid template command. Use --help.");
+        }
+        return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
+    }
     const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config"].includes(command) ? [0] : [1];
     if (!counts.includes(rest.length)) { throw new Error(`Invalid arguments for ${command}. Use --help.`); }
     let issue;
-    if (!["ls", "gc", "edge", "init-config", "dependency-invalidate", "agent-tool"].includes(command) && rest.length) {
-        if (!/^[1-9]\d*$/.test(rest[0]) || !Number.isSafeInteger(Number(rest[0]))) { throw new Error("Issue must be a positive safe integer."); }
-        issue = Number(rest[0]);
+    if (!["ls", "gc", "edge", "init-config", "dependency-invalidate", "agent-tool", "guard-runtime"].includes(command) && rest.length) {
+        issue = parseIssue(rest[0]);
     }
     if (command === "initialization-state" && !["dev", "test"].includes(rest[1])) { throw new Error("Initialization kind must be dev or test."); }
     if (command === "edge" && !["enable", "disable"].includes(rest[0])) { throw new Error("Edge action must be enable or disable."); }
-    if (command !== "init-config" && (!options.adapter || !options.managementRoot)) { throw new Error("Supply --adapter and --management-root from the consumer configuration."); }
+    if (flags.onDemand && !flags.ifNeeded) { throw new Error("--on-demand requires --if-needed."); }
+    if (command === "guard-runtime" && (!["dev", "test"].includes(rest[0]) || flags.resumePendingTest && rest[0] !== "test")) {
+        throw new Error("Use guard-runtime dev or guard-runtime test [--resume-pending-test].");
+    }
     return {options, flags, command, rest, issue, toolArgs, method: definition.method};
 }
 
-const output = value => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+const output = (value, indentation = 2) => process.stdout.write(`${JSON.stringify(value, null, indentation)}\n`);
 
 export async function main(args = process.argv.slice(2)) {
     if (!args.length || args[0] === "--help" || args[0] === "-h") { process.stdout.write(HELP); return 0; }
+    let failureCode = 1;
     try {
         const {options, flags, command, rest, issue, toolArgs, method} = parse(args);
+        if (command === "guard-runtime") { failureCode = 2; }
         const callerRoot = realpathSync(resolveRepositoryRoot(options.callerRoot ?? process.cwd()));
-        const managementRoot = options.managementRoot ? realpathSync(path.resolve(options.managementRoot)) : callerRoot;
-        const configFile = options.config ? path.resolve(callerRoot, options.config) : path.join(managementRoot, ".agents/multienv.json");
+        const managementRoot = managingCheckout(callerRoot);
+        if (options.managementRoot && realpathSync(path.resolve(options.managementRoot)) !== managementRoot) {
+            throw new Error("Caller worktree does not belong to the supplied managing checkout.");
+        }
+        const configFile = options.config ? path.resolve(callerRoot, options.config) : path.join(managementRoot, ".agents/config/multienv.json");
         if (command === "init-config") {
             output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url)));
             return 0;
         }
         const configuration = loadConfiguration(configFile);
-        const adapterFile = path.resolve(callerRoot, options.adapter);
-        const {adapter} = await import(pathToFileURL(adapterFile).href);
-        const engine = createEngine(adapter, {managementRoot, callerRoot, configuration, invocation: {adapterFile, configFile}});
+        const engine = createEngine(configuration, {managementRoot, callerRoot, configFile});
         installSignalHandlers();
         if (command === "agent-tool") {
             const [tool] = rest;
@@ -133,6 +158,12 @@ export async function main(args = process.argv.slice(2)) {
             process.stdout.write(`${engine.modules.registry.initializationStatus(engine.paths, issue, rest[1])}\n`);
             return 0;
         }
+        if (command === "guard-runtime") { await engine.run(method, rest[0], flags); return 0; }
+        if (command === "template") {
+            const parameters = method === "templateBuildForIssue" ? [issue, event => output(event, 0)] : [];
+            output(await engine.run(method, ...parameters));
+            return 0;
+        }
         const parameters = ["edge", "dependency-invalidate"].includes(command) ? [rest[0]] : ["ls"].includes(command) ? []
             : command === "gc" ? [flags] : [issue ?? null, flags];
         const value = await engine.run(method, ...parameters);
@@ -144,7 +175,7 @@ export async function main(args = process.argv.slice(2)) {
     } catch (error) {
         if (error.gitUpdatePayload) { output(error.gitUpdatePayload); }
         const message = error.gitUpdatePayload?.git_update?.message ?? error.message;
-        process.stderr.write(`${error.code === "ERR_MODULE_NOT_FOUND" ? "Multienv dependency or adapter module is missing: " : ""}${message}\n`);
-        return isAborted() ? abortExitCode() : 1;
+        process.stderr.write(`${error.code === "ERR_MODULE_NOT_FOUND" ? "Multienv dependency or hook module is missing: " : ""}${message}\n`);
+        return isAborted() ? abortExitCode() : failureCode;
     }
 }

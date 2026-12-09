@@ -1,12 +1,11 @@
-import {mkdtempSync, rmSync, mkdirSync, readFileSync, symlinkSync} from "node:fs";
+import {mkdtempSync, rmSync, mkdirSync, readFileSync, existsSync, symlinkSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {afterEach, expect, it, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
-import {assertAdapter, portsForKind} from "../../../.agents/skills/_shared/scripts/multienv/adapter.mjs";
+import {portsForKind, checkPorts} from "../../../.agents/skills/_shared/scripts/multienv/ports.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true})));
 function repo() {
@@ -15,15 +14,14 @@ function repo() {
     execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"]);
     return root;
 }
-it("rejects incompatible API before creating state and accepts the minimal adapter", () => {
-    const root = repo(), adapter = syntheticAdapter(); adapter.apiVersion = 2;
-    expect(() => createEngine(adapter, {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root})).toThrow("Unsupported");
-    adapter.apiVersion = 1;
-    expect(() => assertAdapter({apiVersion: 1, steps: adapter.steps})).not.toThrow();
+it("rejects an API v1 adapter before creating state", () => {
+    const root = repo(), adapter = {apiVersion: 1, steps: {configuration: {completion: "Complete.", resume: "Retry."}}};
+    expect(() => createEngine(adapter, {managementRoot: root, callerRoot: root})).toThrow("normalized configuration");
+    expect(existsSync(path.join(root, ".worktree"))).toBe(false);
 });
 it("keeps state and durable UUID in each manager, reuses it and isolates the same issue", async () => {
-    const a = repo(), b = repo(), adapter = syntheticAdapter();
-    const first = createEngine(adapter, {configuration: syntheticConfiguration(), managementRoot: a, callerRoot: a}), second = createEngine(adapter, {configuration: syntheticConfiguration(), managementRoot: b, callerRoot: b});
+    const a = repo(), b = repo();
+    const first = createEngine(syntheticConfiguration(), {managementRoot: a, callerRoot: a}), second = createEngine(syntheticConfiguration(), {managementRoot: b, callerRoot: b});
     for (const engine of [first, second]) { mkdirSync(engine.paths.locks, {recursive: true}); }
     const id = await first.modules.registry.installationId(first.paths);
     expect(await first.modules.registry.installationId(first.paths)).toBe(id);
@@ -31,14 +29,14 @@ it("keeps state and durable UUID in each manager, reuses it and isolates the sam
     await first.modules.registry.upsertEnvironment(first.paths, {issue: 7, runtimeMode: "prepared"});
     expect(second.modules.registry.readRegistry(second.paths).environments).toEqual([]);
     expect(JSON.parse(readFileSync(path.join(first.paths.directory, "environments.json"))).version).toBe(1);
-    await expect(first.run("testStart", 7)).rejects.toThrow("Unsupported adapter capability");
+    await expect(first.run("testStart", 7)).rejects.toThrow("Disabled multienv feature");
 });
 it("refuses a caller from a different managing checkout without creating state", () => {
     const a = repo(), b = repo();
-    expect(() => createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: a, callerRoot: b})).toThrow("does not belong");
+    expect(() => createEngine(syntheticConfiguration(), {managementRoot: a, callerRoot: b})).toThrow("does not belong");
 });
 it("preserves namespace-specific ownership and detects a changed generation", () => {
-    const root = repo(), engine = createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root});
+    const root = repo(), engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root});
     const resources = engine.modules.resources;
     const identity = {installationId: "owner-a", attemptId: "generation-a", issue: 7, kind: "test", role: "environment"};
     const volume = {name: "synthetic-i7-test_db_data", createdAt: "2026-01-01T00:00:00Z", labels: resources.resourceLabels(identity)};
@@ -48,19 +46,16 @@ it("preserves namespace-specific ownership and detects a changed generation", ()
     expect(resources.markerMatches(marker, {...volume, labels: resources.resourceLabels({...identity, attemptId: "generation-b"})})).toBe(false);
     expect(resources.classifyResource({inspection: {status: "error"}, expected: volume.labels}).status).toBe("inspection-error");
 });
-it("checks selected ports and rejects duplicate mappings", async () => {
+it("maps only the configured TEST ports", () => {
     const configuration = syntheticConfiguration({features: {test: true}});
-    const adapter = {...syntheticAdapter(), configuration: {...configuration}, capabilities: {...configuration.capabilities}};
-    expect(portsForKind(adapter, 7, "test")).toEqual([20015]);
-    adapter.configuration.ports = () => ({http: 1, testDb: 1});
-    expect(() => portsForKind(adapter, 7, "test")).toThrow("Invalid adapter ports");
-
+    expect(portsForKind(configuration, 7, "test")).toEqual([20015]);
+    const ports = {...configuration.portFormula, offsets: {...configuration.portFormula.offsets, testDb: 0}};
+    expect(() => syntheticConfiguration({ports})).toThrow("Port collides");
 });
 it("prepares and resolves through real Git with optional infrastructure disabled", async () => {
     const root = repo(), remote = repo();
     execFileSync("git", ["-C", root, "remote", "add", "origin", remote]);
-    const adapter = syntheticAdapter();
-    const engine = createEngine(adapter, {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root});
+    const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root});
     const result = await engine.run("prepare", 7, {branch: "issue/7-test"});
     expect(result.environment).toBe("prepared");
     expect(result.runtimeMode).toBe("prepared");
@@ -71,23 +66,21 @@ it("prepares and resolves through real Git with optional infrastructure disabled
     expect(resolution.payload.next_wp).toBe(null);
 });
 it("admits only selected stack ports, retains owned bindings and propagates inspection failure", async () => {
-    const {checkPorts} = await import("../../../.agents/skills/_shared/scripts/multienv/ports.mjs");
     const configuration = syntheticConfiguration({features: {test: true}});
-    const adapter = {...syntheticAdapter(), configuration: {...configuration}, capabilities: {...configuration.capabilities, dev: true}};
     const registry = {installationId: async () => "owner-a", readRegistry: () => ({}), findEnvironment: () => ({})};
     const probe = vi.fn(async port => port !== 20014), docker = {portsUsedByIssue: async () => [], isPortFree: probe};
-    await checkPorts(adapter, registry, docker, {}, 7, "test");
+    await checkPorts(configuration, registry, docker, {}, 7, "test");
     expect(probe.mock.calls).toEqual([[20015]]);
-    await expect(checkPorts(adapter, registry, docker, {}, 7, "dev")).rejects.toThrow("Ports already in use");
+    await expect(checkPorts(configuration, registry, docker, {}, 7, "dev")).rejects.toThrow("Ports already in use");
     docker.portsUsedByIssue = async () => [20014];
-    await checkPorts(adapter, registry, docker, {}, 7, "dev");
+    await checkPorts(configuration, registry, docker, {}, 7, "dev");
     docker.portsUsedByIssue = async () => { throw new Error("inspection unavailable"); };
-    await expect(checkPorts(adapter, registry, docker, {}, 7, "test")).rejects.toThrow("inspection unavailable");
+    await expect(checkPorts(configuration, registry, docker, {}, 7, "test")).rejects.toThrow("inspection unavailable");
 });
 
 it("runs list through a symlink to the managing checkout", async () => {
     const root = repo(), parent = mkdtempSync(path.join(tmpdir(), "multienv-link-")); roots.push(parent);
     const link = path.join(parent, "checkout"); symlinkSync(root, link);
-    const engine = createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: link, callerRoot: link});
+    const engine = createEngine(syntheticConfiguration(), {managementRoot: link, callerRoot: link});
     await expect(engine.run("list")).resolves.toMatchObject({environments: []});
 });

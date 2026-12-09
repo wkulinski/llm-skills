@@ -11,13 +11,12 @@ import {withLock} from "../../../.agents/skills/_shared/scripts/multienv/lock.mj
 import {checkpointedEffect} from "../../../.agents/skills/_shared/scripts/multienv/checkpoints.mjs";
 import {installSignalHandlers, assertNotAborted, abortExitCode} from "../../../.agents/skills/_shared/scripts/multienv/signals.mjs";
 import {syntheticConfiguration} from "./config.mjs";
-import {syntheticAdapter} from "./adapter.mjs";
 const [root, pause, protocol] = process.argv.slice(2);
 if (protocol) {
     await runProtocol(JSON.parse(protocol));
 } else {
     installSignalHandlers();
-    const engine = createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root});
+    const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root});
     mkdirSync(engine.paths.locks, {recursive: true});
     const registry = engine.modules.registry, issue = 7;
     try {
@@ -50,7 +49,7 @@ async function runProtocol(options) {
         modules = {registry, lock, signals};
         paths = git.managementPaths(root);
     } else {
-        const engine = createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: root});
+        const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root});
         ({modules, paths} = engine);
     }
     const {registry, lock, signals} = modules;

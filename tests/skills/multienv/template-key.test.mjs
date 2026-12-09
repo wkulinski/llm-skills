@@ -6,7 +6,6 @@ import {expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 
 it("keys the selected database image, migration trees and ordered seed paths from the commit", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-key-"));
@@ -31,7 +30,7 @@ it("keys the selected database image, migration trees and ordered seed paths fro
             },
         }});
         const fake = dockerProcess(configuration);
-        const engine = createEngine(syntheticAdapter(), {configuration, managementRoot: root, callerRoot: root, execute: fake.exec});
+        const engine = createEngine(configuration, {managementRoot: root, callerRoot: root, execute: fake.exec});
         const read = kind => engine.modules.templates.templateIdentity(root, "HEAD", kind);
         const dev = read("dev"), test = read("test");
         expect(dev).toMatchObject({image: "postgres:18.6", migrations: [["migrations", expect.stringMatching(/^[a-f0-9]{40}$/)]]});

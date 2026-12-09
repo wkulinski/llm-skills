@@ -16,6 +16,17 @@ export function samePath(left, right) {
         : path.resolve(left) === path.resolve(right);
 }
 
+export function managingCheckout(cwd, git = (root, ...args) => execFileSync("git", args, {
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+}).trim()) {
+    const common = realpathSync(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+    const main = path.dirname(common);
+    if (path.basename(common) !== ".git" || realpathSync(git(main, "rev-parse", "--show-toplevel")) !== main) {
+        throw new Error("Main checkout unavailable or unsupported Git layout.");
+    }
+    return main;
+}
+
 export function createGit(dependencies, configuration) {
     const {assertLocksHeld, isAborted} = dependencies.signals;
     const {exec} = dependencies.exec;
@@ -43,11 +54,7 @@ export function createGit(dependencies, configuration) {
     }
 
     function managementPaths(cwd, {create = true} = {}) {
-        const common = realpathSync(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"));
-        const main = path.dirname(common);
-        if (realpathSync(git(main, "rev-parse", "--show-toplevel")) !== main || path.basename(common) !== ".git") {
-            throw new Error("Main checkout unavailable or unsupported Git layout.");
-        }
+        const main = managingCheckout(cwd, git);
         const state = path.join(main, `${configuration.worktreesDirectory}/state`);
         if (!create) {
             return {

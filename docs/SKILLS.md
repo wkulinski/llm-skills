@@ -78,7 +78,7 @@ before installing. The alphabetical skill list is at the end.
 
 | Intent | Skill | Next step |
 | --- | --- | --- |
-| Select, prepare, start, stop or clean up issue worktree environments | [`$multienv`](../.agents/skills/multienv/SKILL.md) | use the consumer adapter; activation and destructive cleanup require explicit instructions |
+| Select, prepare, start, stop or clean up issue worktree environments | [`$multienv`](../.agents/skills/multienv/SKILL.md) | use the consumer configuration. Activation and destructive cleanup require explicit instructions |
 
 ### Communication
 
@@ -120,9 +120,9 @@ Install only the branches you intend to use, together with their tools. The
 remaining skills are independent opt-in entrypoints.
 
 `$multienv` is opt-in. Install its complete directory and only its declared
-`shared_files` closure to obtain the CLI and engine, including the canonical
-adapter API contract. The consumer supplies its adapter and stack tools;
-installing the skill does not start DEV or TEST or add it to the starter set.
+`shared_files` closure to obtain the CLI and engine. The consumer supplies
+its project configuration and stack tools. DEV and TEST activation are separate
+commands.
 
 ## Skill list
 

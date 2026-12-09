@@ -9,7 +9,7 @@ import {AbortError, isAborted} from "./signals.mjs";
 const cli = fileURLToPath(new URL("../../../multienv/scripts/cli.mjs", import.meta.url));
 const budget = {CBM_WORKERS: "2", CBM_MEM_BUDGET_MB: "1536"};
 
-export function createCmm({exec: {exec, spawnDetached}, git, lock: {withLock}, naming, registry, index_control}, configuration, invocation) {
+export function createCmm({exec: {exec, spawnDetached}, git, lock: {withLock}, naming, registry, index_control}, configuration, configFile) {
     const {indexAdmission, ensureIndexGeneration, indexIsCurrent, joinCancelledIndex, processIdentity, sameProcess, runIndexProcess} = index_control;
     const worktreePath = (paths, issue) => path.join(paths.worktrees, naming.envAlias(issue));
 
@@ -57,11 +57,11 @@ export function createCmm({exec: {exec, spawnDetached}, git, lock: {withLock}, n
             const previousStatus = state.status;
             Object.assign(state, {status: "queued", ticket});
             try {
-                if (!invocation?.adapterFile || !invocation.configFile || !lstatSync(cli, {throwIfNoEntry: false})?.isFile()) {
-                    throw new Error("The installed multienv CLI or its adapter/configuration path is unavailable.");
+                if (!configFile || !lstatSync(cli, {throwIfNoEntry: false})?.isFile()) {
+                    throw new Error("The installed multienv CLI or its configuration path is unavailable.");
                 }
                 await spawnDetached(process.execPath, [cli, "--management-root", paths.main, "--caller-root", worktree,
-                    "--adapter", invocation.adapterFile, "--config", invocation.configFile, "index-build", String(issue)], {
+                    "--config", configFile, "index-build", String(issue)], {
                     cwd: worktree, env: {...process.env, [INDEX_GENERATION]: generation, [INDEX_TICKET]: ticket},
                 });
             } catch (error) {

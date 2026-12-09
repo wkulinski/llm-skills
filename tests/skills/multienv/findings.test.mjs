@@ -19,7 +19,6 @@ import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {createServer} from "node:http";
 import {createHash, randomUUID} from "node:crypto";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 
 const removalProbe = vi.hoisted(() => ({target: null, failed: false}));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -51,14 +50,13 @@ function githubProcess(args) {
 
 function fixture(operations = {}, overrides = {}) {
     const root = repo(), remote = repo(), configuration = syntheticConfiguration(overrides);
-    const adapter = {...syntheticAdapter(), configuration, capabilities: {...configuration.capabilities}};
     git(root, "remote", "add", "origin", remote);
     const project = {...operations};
-    const engine = createEngine(adapter, {configuration: adapter.configuration, managementRoot: root, callerRoot: root,
+    const engine = createEngine(configuration, {managementRoot: root, callerRoot: root,
         execute: (command, args, options) => command === "gh" ? githubProcess(args) : exec(command, args, options)});
     for (const name of ["prepareWorkspace", "environmentFiles"]) { if (project[name]) { engine.modules.commands[name] = project[name]; } }
     const prepare = () => engine.run("prepare", 7, {branch: "issue/7-test"});
-    return {root, remote, adapter, engine, paths: engine.paths, registry: engine.modules.registry, prepare, project};
+    return {root, remote, configuration, engine, paths: engine.paths, registry: engine.modules.registry, prepare, project};
 }
 
 // Keep real Docker operations and ownership guards; control only the process.
@@ -66,19 +64,18 @@ let runtimeSerial = 0;
 async function runtime(f, capabilities = {}) {
     const server = createServer((_request, response) => response.end("ready")); servers.push(server);
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const stack = {...f.adapter.configuration.stack,
+    const stack = {...f.configuration.stack,
         imageTag: {dev: "fixture:dev", test: "fixture:test"},
         readiness: {dev: `http://127.0.0.1:${server.address().port}`, test: `http://127.0.0.1:${server.address().port}`}};
-    const configuration = syntheticConfiguration({stack, names: f.adapter.configuration.names, workspace: f.adapter.configuration.workspace, commands: f.adapter.configuration.commands, ports: {...f.adapter.configuration.portFormula, base: 61000 + runtimeSerial++ * 2},
+    const configuration = syntheticConfiguration({stack, names: f.configuration.names, workspace: f.configuration.workspace, commands: f.configuration.commands, ports: {...f.configuration.portFormula, base: 61000 + runtimeSerial++ * 2},
         features: {dev: true, test: true, ...capabilities}, ...(capabilities.templates ? {templates: {
             projectName: "synthetic-tpl-{key}", imageTag: "synthetic-tpl:{commit}-{kind}",
             kinds: Object.fromEntries(["dev", "test"].map(kind => [kind, {composeFile: `compose.${kind}.yaml`, migrationPaths: [], seedPaths: []}]))}} : {})});
-    const adapter = {...f.adapter, configuration, capabilities: {...configuration.capabilities}, operations: {...f.adapter.operations}};
     const project = {...f.project, prepareFiles: vi.fn(), ensureImage: vi.fn(), initializeCaches: vi.fn(), devDependencies: vi.fn(), testDependencies: vi.fn()};
     await f.registry.installationId(f.paths);
     const fake = dockerProcess(configuration);
     const processExec = vi.fn(async (command, args, options) => command === "gh" ? githubProcess(args) : fake.exec(command, args, options));
-    const dependencies = {...f.engine.modules, naming: {...configuration.naming, migrationChanges: vi.fn(configuration.naming.migrationChanges)}, exec: {...f.engine.modules.exec, exec: processExec}, adapter: {...f.engine.modules.adapter, adapter},
+    const dependencies = {...f.engine.modules, naming: {...configuration.naming, migrationChanges: vi.fn(configuration.naming.migrationChanges)}, exec: {...f.engine.modules.exec, exec: processExec},
         database: {ensureDatabaseCredentials: vi.fn(), databaseState: (_paths, issue, kind) => f.registry.findEnvironment(f.registry.readRegistry(f.paths), issue)?.databases?.[kind] ?? null}};
     function injectExec(execute) {
         dependencies.exec = {...dependencies.exec, exec: execute};
@@ -116,7 +113,7 @@ async function runtime(f, capabilities = {}) {
     };
     dependencies.templates = {...dependencies.templates, withTemplateCopy: async (_paths, _key, action) => action()};
     const effects = () => processExec.mock.calls.filter(([, args]) => args[0] === "compose" && args.some(arg => ["up", "stop", "rm", "exec", "run"].includes(arg)));
-    return {adapter, project, docker, fake, processExec, effects, injectExec, publishTemplate, prepareDatabase, database: dependencies.database,
+    return {configuration, project, docker, fake, processExec, effects, injectExec, publishTemplate, prepareDatabase, database: dependencies.database,
         teardown: dependencies.teardown, dependencies, lifecycle: createLifecycle(dependencies, configuration)};
 }
 
@@ -146,7 +143,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
             mkdirSync(path.dirname(path.join(directory, relative)), {recursive: true});
             writeFileSync(path.join(directory, relative), "first");
         }
-        const workspace = {...f.adapter.configuration.workspace, generatedDirectories: ["build"]};
+        const workspace = {...f.configuration.workspace, generatedDirectories: ["build"]};
         const teardown = createTeardown(f.engine.modules, syntheticConfiguration({workspace}));
         const approved = await teardown.directoryEvidence(directory);
         writeFileSync(path.join(directory, "build/result.txt"), "rebuilt");
@@ -171,7 +168,6 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         expect(result.warnings).toContainEqual(expect.stringContaining("Running environments: issue-7."));
         const error = new Error("address already in use"); r.fake.composeError = error;
         await expect(r.docker.compose(result.worktree, 7, "dev", false, ["up", "-d"])).rejects.toMatchObject({code: "COMPOSE_PORT_CONFLICT", cause: error});
-        expect(r.adapter.operations).not.toHaveProperty("compose");
     });
 
     it("F2 refuses the first destroy when the observed volume conflicts with the registry generation", async () => {
@@ -190,7 +186,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         r.dependencies.teardown = r.injectExec(dockerExec);
         const recorded = f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7);
         expect(() => r.dependencies.teardown.assertOwnedResource({type: "volume", id: name, created, labels: labels("a"), value: {}}, 7, owner, recorded)).not.toThrow();
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         await expect(lifecycle.destroy(f.paths, 7)).rejects.toThrow("generation proof mismatch");
         const record = f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7);
         expect(record.removal.resources).toEqual([]);
@@ -303,7 +299,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         const published = await r.publishTemplate("test", "wp4-test");
         const buildTemplate = vi.fn(async () => published);
         r.dependencies.templates = {...r.dependencies.templates, buildTemplate, withDatabasePreparation: async (_paths, action) => action({})};
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         for (let count = 0; count < 2; count++) { await lifecycle.testStart(f.paths, 7); }
         expect(buildTemplate).toHaveBeenCalledTimes(status === "ready" ? 1 : 2);
         expect(r.project.testDependencies.mock.calls.map(([context]) => context.cold)).toEqual([true, status !== "ready"]);
@@ -331,7 +327,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         expect((await r.lifecycle.testReadiness(f.paths, 7)).current).toBe(false);
         // Controlled Docker discovery for down, then DEV restart through the same up path used by edge.
         r.dependencies.edge = {stopEdge: vi.fn()};
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         await lifecycle.down(f.paths, 7);
         await lifecycle.up(f.paths, 7);
         expect(await lifecycle.edgeControl(f.paths, "disable")).toMatchObject({environments: [{runtimeMode: "full"}]});
@@ -357,7 +353,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         r.dependencies.naming = {...r.dependencies.naming, migrationChanges: () => ({changed: false, files: []})};
         r.dependencies.templates = {withDatabasePreparation: async (_paths, action) => action({}),
             buildTemplate: vi.fn(async (_paths, _commit, kind) => r.publishTemplate(kind, `${kind}-key`)), withTemplateCopy: async (_paths, _key, action) => action()};
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         await lifecycle.up(f.paths, 7);
         const after = f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7);
         expect(after.attempts[attempt.id]).toEqual(before.attempts[attempt.id]);
@@ -396,7 +392,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         }
     });
 
-    it.each(["dev", "test"])("F10 rejects reset before effects for a %s-only adapter", async kind => {
+    it.each(["dev", "test"])("F10 rejects reset before effects for a %s-only stack", async kind => {
         const f = fixture(); await f.prepare();
         const r = await runtime(f, {dev: kind === "dev", test: kind === "test", templates: true});
         await expect(r.lifecycle.resetDb(f.paths, 7)).rejects.toThrow("requires both DEV and TEST");
@@ -421,7 +417,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
             buildTemplate: vi.fn(async (_paths, _commit, kind) => r.publishTemplate(kind, `${kind}-template`)), withTemplateCopy: async (_paths, _key, action) => action()};
         const migrate = vi.fn(); r.project.migrateDatabase = migrate;
         r.fake.stopCode = code;
-        const resetting = createLifecycle(r.dependencies, r.adapter.configuration).resetDb(f.paths, 7);
+        const resetting = createLifecycle(r.dependencies, r.configuration).resetDb(f.paths, 7);
         if (code) { await expect(resetting).rejects.toThrow("Compose failed (9)"); }
         else { expect(await resetting).toMatchObject({status: "reset"}); }
         expect(migrate).toHaveBeenCalledOnce();
@@ -444,7 +440,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         git(root, "worktree", "add", "-b", "missing", missing);
         git(root, "worktree", "add", "-b", "caller", caller);
         renameSync(missing, `${missing}-moved`);
-        const engine = createEngine(syntheticAdapter(), {configuration: syntheticConfiguration(), managementRoot: root, callerRoot: caller});
+        const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: caller});
         expect(engine.callerRoot).toBe(caller);
         expect((await engine.run("resolve", 7)).payload.environment).toBe("missing");
     });
@@ -472,7 +468,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         await expect(teardown.assertCurrentResource(item, 7, owner, environment)).rejects.toThrow(/generation proof mismatch/);
         // Even an internally consistent approved snapshot cannot authorize a different registry generation.
         await expect(teardown.actOnResource(item, "remove", {issue: 7, installationId: owner, environment})).rejects.toThrow(/generation proof mismatch/);
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         if (type === "container") { await expect(lifecycle.down(f.paths, 7)).rejects.toThrow(/generation proof mismatch/); }
         await expect(lifecycle.destroy(f.paths, 7)).rejects.toThrow(/generation proof mismatch/);
         expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).removal.resources).toEqual([]);
@@ -544,14 +540,13 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         const f = fixture(); await f.prepare();
         f.registry.writeConfig(f.paths, {tailscaleEnabled: true, memoryWarnMb: 2048});
         await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: "full"});
-        const r = await runtime(f), edgeCall = vi.fn(() => { throw new Error("disabled edge called"); });
+        const r = await runtime(f, {cmm: true}), edgeCall = vi.fn(() => { throw new Error("disabled edge called"); });
         r.dependencies.edge = {enabled: false, tailnetNodeName: edgeCall};
         const priority = vi.fn((_worktree, _kind, callback) => callback());
         r.dependencies.index_control = {...r.dependencies.index_control, withIndexPriority: priority};
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         expect((await lifecycle.resolve(f.paths, 7)).payload).toMatchObject({addresses: {tailnet: null}, warnings: expect.arrayContaining([expect.stringContaining("project configuration disables edge")])});
         expect((await lifecycle.list(f.paths)).environments).toHaveLength(1);
-        r.adapter.capabilities.indexing = true;
         for (const command of ["up", "testStart"]) { await expect(lifecycle[command](f.paths, 7)).rejects.toThrow("migrate the configuration before activation"); }
         expect(priority).not.toHaveBeenCalled();
         expect(edgeCall).not.toHaveBeenCalled();
@@ -563,7 +558,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         expect(() => syntheticConfiguration({features: {templates: true}})).toThrow("$.templates");
     });
 
-    it("review F10 tags permission recovery with the adapter environment variable", async () => {
+    it("review F10 tags permission recovery with the configured environment variable", async () => {
         const f = fixture(); await f.prepare();
         await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: "full"});
         const worktree = path.join(f.root, ".worktree/i7"), r = await runtime(f);
@@ -578,7 +573,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         });
         r.dependencies.exec = {...r.dependencies.exec, exec: run};
         removalProbe.target = worktree;
-        await expect(createLifecycle(r.dependencies, r.adapter.configuration).destroy(f.paths, 7, {force: true})).rejects.toThrow("registration remains");
+        await expect(createLifecycle(r.dependencies, r.configuration).destroy(f.paths, 7, {force: true})).rejects.toThrow("registration remains");
         const call = run.mock.calls.find(([command, args]) => command === "docker" && args[0] === "run");
         expect(call).toBeDefined();
         const token = f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).removal.cleanup.token;
@@ -591,7 +586,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: "full"});
         const r = await runtime(f, {templates: true});
         r.project.migrateDatabase = vi.fn();
-        const lifecycle = createLifecycle(r.dependencies, r.adapter.configuration);
+        const lifecycle = createLifecycle(r.dependencies, r.configuration);
         const entered = deferred(), release = deferred();
         const owner = withLock(f.registry.issueLock(f.paths, 7), "exclusive", async () => {
             entered.resolve(); await release.promise;

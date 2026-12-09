@@ -7,7 +7,6 @@ import {afterEach, describe, expect, it, vi} from "vitest";
 import {loadConfiguration, normalizeConfiguration, validateConfiguration, branchSlug, INDEX_STORAGE_VERSION} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {collecta} from "../../fixtures/multienv/collecta-config.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const TEMPLATE = new URL("../../../.agents/skills/multienv/templates/multienv.dist.json", import.meta.url);
@@ -28,8 +27,8 @@ function repo(origin) {
 }
 function cli(root, args) { return spawnSync(process.execPath, [CLI, ...args], {cwd: root, encoding: "utf8"}); }
 function save(root, config) {
-    mkdirSync(path.join(root, ".agents"), {recursive: true});
-    writeFileSync(path.join(root, ".agents/multienv.json"), JSON.stringify(config));
+    mkdirSync(path.join(root, ".agents/config"), {recursive: true});
+    writeFileSync(path.join(root, ".agents/config/multienv.json"), JSON.stringify(config));
 }
 
 describe("multienv configuration v1", () => {
@@ -52,7 +51,7 @@ describe("multienv configuration v1", () => {
         const result = validateConfiguration(data);
         expect(result).toMatchObject({valid: false, configuration: null});
         expect(result.errors.some(error => error.path === field)).toBe(true);
-        const run = cli(root, ["--management-root", root, "--adapter", "does-not-exist.mjs", "prepare", "7"]);
+        const run = cli(root, ["prepare", "7"]);
         expect(run.status).toBe(1); expect(run.stderr).toContain(field);
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
     });
@@ -81,7 +80,7 @@ describe("multienv configuration v1", () => {
         [data => { delete data.hooks; }, "$.commands[0].evidence.qualificationHook"],
     ])("rejects incomplete enabled-stack and evidence declarations", (mutate, field) => {
         const root = repo(), data = collecta(); mutate(data); save(root, data);
-        const result = cli(root, ["--management-root", root, "--adapter", "missing.mjs", "prepare", "7"]);
+        const result = cli(root, ["prepare", "7"]);
         expect(result.status).toBe(1); expect(result.stderr).toContain(field);
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
     });
@@ -108,8 +107,8 @@ describe("multienv configuration v1", () => {
         expect(config.branchName(4553, "Example")).toBe("issue/4553-example");
         expect(() => config.ports(4553)).toThrow("65536");
         expect(() => config.assertIssue(4554)).toThrow("4553");
-        const adapter = syntheticAdapter(), effect = vi.fn();
-        const engine = createEngine(adapter, {managementRoot: root, callerRoot: root, configuration: config, execute: effect});
+        const effect = vi.fn();
+        const engine = createEngine(config, {managementRoot: root, callerRoot: root, execute: effect});
         await expect(engine.run("prepare", 4553)).rejects.toThrow("65536");
         expect(existsSync(path.join(root, ".worktree"))).toBe(false); expect(effect).not.toHaveBeenCalled();
     });
@@ -118,7 +117,7 @@ describe("multienv configuration v1", () => {
         const root = repo();
         let result = cli(root, ["init-config"]);
         expect(result.status, result.stderr).toBe(0);
-        const file = path.join(root, ".agents/multienv.json"), bytes = readFileSync(file, "utf8");
+        const file = path.join(root, ".agents/config/multienv.json"), bytes = readFileSync(file, "utf8");
         expect(bytes).toBe(readFileSync(TEMPLATE, "utf8"));
         expect(loadConfiguration(file).namespace).toBe("example");
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
@@ -128,23 +127,22 @@ describe("multienv configuration v1", () => {
         expect(result.status, result.stderr).toBe(0); expect(readFileSync(path.join(root, "config/custom.json"), "utf8")).toBe(bytes);
     });
 
-    it("rejects missing or unnormalized configuration and never consults adapter naming or capabilities", () => {
-        const root = repo(), adapter = syntheticAdapter();
-        expect(Object.hasOwn(adapter, "configuration")).toBe(false); expect(Object.hasOwn(adapter, "capabilities")).toBe(false);
-        expect(() => createEngine(adapter, {managementRoot: root, callerRoot: root})).toThrow("normalized configuration");
-        expect(() => createEngine(adapter, {managementRoot: root, callerRoot: root, configuration: raw()})).toThrow("normalized configuration");
+    it("requires a validated configuration and keeps it immutable", () => {
+        const root = repo(), options = {managementRoot: root, callerRoot: root};
+        expect(() => createEngine(null, options)).toThrow("normalized configuration");
+        expect(() => createEngine(raw(), options)).toThrow("normalized configuration");
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
         const config = normalizeConfiguration(raw());
-        const engine = createEngine({...adapter, configuration: {}, capabilities: {test: true}}, {managementRoot: root, callerRoot: root, configuration: config});
+        const engine = createEngine(config, options);
         expect(engine.configuration).toBe(config);
-        expect(engine.modules.adapter.adapter.capabilities.test).toBe(false);
+        expect(engine.configuration.capabilities.test).toBe(false);
         expect(() => { config.namespace = "other"; }).toThrow();
     });
 
     it("uses the configured alias for first prepare, index lease, and inverse directory discovery", async () => {
         const root = repo(), remote = repo(), data = raw(); data.names.envAlias = "issue-{issue}";
         git(root, "remote", "add", "origin", remote);
-        const config = normalizeConfiguration(data), engine = createEngine(syntheticAdapter(), {managementRoot: root, callerRoot: root, configuration: config});
+        const config = normalizeConfiguration(data), engine = createEngine(config, {managementRoot: root, callerRoot: root});
         await engine.run("prepare", 7, {branch: "issue/7-original"});
         const directory = path.join(root, ".worktree/issue-7");
         expect(engine.modules.lifecycle.worktreePath(engine.paths, 7)).toBe(directory);
@@ -152,7 +150,7 @@ describe("multienv configuration v1", () => {
         expect(engine.modules.registry.indexLock(engine.paths, 7)).toBe(path.join(directory, "var/agent/locks/codebase-memory.lock"));
         mkdirSync(path.join(root, ".worktree/i70")); mkdirSync(path.join(root, ".worktree/issue-0"));
         expect(engine.modules.registry.worktreeIssueNames(engine.paths)).toEqual([7]);
-        const existing = createEngine(syntheticAdapter(), {managementRoot: root, callerRoot: directory, configuration: config});
+        const existing = createEngine(config, {managementRoot: root, callerRoot: directory});
         expect((await existing.run("resolve", 7)).payload.worktree).toBe(directory);
     });
 
@@ -163,8 +161,8 @@ describe("multienv configuration v1", () => {
         if (location === "local") { git(root, "branch", "task/7/original"); }
         else { git(remote, "update-ref", "refs/heads/task/7/original", git(remote, "rev-parse", "HEAD")); }
         git(root, "branch", "task/70/original");
-        const config = normalizeConfiguration(data), adapter = syntheticAdapter();
-        const engine = createEngine(adapter, {managementRoot: root, callerRoot: root, configuration: config});
+        const config = normalizeConfiguration(data);
+        const engine = createEngine(config, {managementRoot: root, callerRoot: root});
         await engine.modules.git.fetchSnapshot(root);
         expect(config.branchName(7, "Changed title")).toBe("task/7/changed-title");
         expect(engine.modules.git.issueBranches(root, 7)).toEqual([{name: "task/7/original", local: location === "local", remote: location === "origin"}]);

@@ -36,18 +36,16 @@ its ownership cannot be inferred; this includes an existing role adapter or plug
 The optional [`multienv` skill](../.agents/skills/multienv/SKILL.md) is outside
 the default skill set above. A selective installer delivers its directory and
 the exact `shared_files` declared by that definition, preserving executable
-modes. This includes the engine closure and the single adapter API v1 contract;
-it does not require the full source checkout. The adapter and configuration
-remain consumer-owned. Skill installation does not activate DEV or TEST.
+modes. The delivered files include the shared engine and configuration template.
+The active configuration remains consumer-owned. DEV and TEST activation are
+separate commands.
 
 ### multienv delivery and updates
 
 The [multienv skill](../.agents/skills/multienv/SKILL.md) owns environment
-selection and lifecycle operations; its
-[adapter contract](../.agents/skills/multienv/references/adapter-contract.md)
-is the single API v1 specification. The engine coordinates registry writes,
-locks, checkpoints and ownership checks. Application commands and optional
-indexing, GitHub, plan and edge integrations belong to the consumer adapter.
+selection and lifecycle operations. The engine coordinates registry writes,
+locks, checkpoints and ownership checks. The consumer declares application
+commands and enables optional integrations in `.agents/config/multienv.json`.
 Supported operation is Linux with Git worktrees and `flock`, plus Docker
 Compose for the declared stack. Windows and macOS support and an additional
 consumer acceptance are outside this delivery.

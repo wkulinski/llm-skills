@@ -7,7 +7,6 @@ import {afterEach, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "./config.mjs";
-import {syntheticAdapter} from "./adapter.mjs";
 import {dockerProcess} from "./docker.mjs";
 
 const roots = [], servers = [];
@@ -41,8 +40,7 @@ export async function projectRuntime(overrides = {}) {
         stack: {...base.stack, ...overrides.stack, readiness: {dev: `http://127.0.0.1:${server.address().port}`, test: `http://127.0.0.1:${server.address().port}`}}});
     const fake = dockerProcess(configuration);
     const execute = vi.fn((binary, args, options) => binary === "docker" ? fake.exec(binary, args, options) : exec(binary, args, options));
-    const adapter = syntheticAdapter();
-    const engine = createEngine(adapter, {managementRoot: root, callerRoot: root, configuration, execute});
+    const engine = createEngine(configuration, {managementRoot: root, callerRoot: root, execute});
     const prepare = () => engine.run("prepare", 7, {branch: "issue/7-test"});
     const worktree = path.join(engine.paths.worktrees, configuration.naming.envAlias(7));
     const record = () => engine.modules.registry.findEnvironment(engine.modules.registry.readRegistry(engine.paths), 7);

@@ -6,7 +6,6 @@ import {expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {syntheticAdapter} from "../../fixtures/multienv/adapter.mjs";
 
 it.each([false, true])("retains references by the configured worktree alias (unregistered=%s)", async unregistered => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-gc-"));
@@ -21,7 +20,7 @@ it.each([false, true])("retains references by the configured worktree alias (unr
             templates: {projectName: "test-{key}", imageTag: "test:{commit}-{kind}", kinds: {dev: kind, test: kind}},
         });
         const fake = dockerProcess(configuration);
-        const engine = createEngine(syntheticAdapter(), {configuration, managementRoot: root, callerRoot: root, execute: fake.exec});
+        const engine = createEngine(configuration, {managementRoot: root, callerRoot: root, execute: fake.exec});
         const {git: commands, registry, templates, resources, docker} = engine.modules;
         const paths = commands.managementPaths(root);
         mkdirSync(path.join(paths.worktrees, "issue-7"));

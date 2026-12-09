@@ -1,5 +1,10 @@
+import {execFile} from "node:child_process";
+import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from "node:fs";
+import path from "node:path";
+import {promisify} from "node:util";
 import {beforeAll, describe, expect, it} from "vitest";
-import {available, required, reason, fixture, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, required, reason, fixture, git, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
+import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
 
 function volumeProbe(name) {
     return rawDocker("run", "--rm", "--network", "none", "--mount", `type=volume,source=${name},target=/target,readonly`,
@@ -49,5 +54,108 @@ describe.skipIf(!available && !required)(`engine Docker integration${reason}`, {
         expect(f.calls.some(call => call.args[0] === "compose" && call.args.includes("up"))).toBe(false);
         const [preserved] = JSON.parse(rawDocker("inspect", id));
         expect(preserved.Id).toBe(id); expect(preserved.Config.Labels).toMatchObject(labels); expect(preserved.State.Running).toBe(false);
+    });
+
+    it("WP8 dispatches templates and admits TEST through the selectively installed wrapper", async () => {
+        const f = await fixture({templates: true, test: true});
+        const installed = installMultienv(() => mkdtempSync(path.join(f.root, ".git/install-")));
+        const cli = path.join(installed, SKILL, "scripts/cli.mjs");
+        const bin = path.join(f.root, ".git", "fixture-bin");
+        mkdirSync(bin);
+        writeFileSync(path.join(bin, "gh"), `#!/bin/sh
+case "$1:$2:$5" in
+    issue:view:title) echo '{"title":"Fixture"}';;
+    issue:view:state) echo '{"state":"OPEN"}';;
+    issue:view:assignees) echo '{"assignees":[{"login":"fixture-user"}]}';;
+    pr:list:*) echo '[]';;
+    api:user:*) echo 'fixture-user';;
+    *) exit 1;;
+esac
+`, {mode: 0o755});
+        const env = {...process.env, PATH: `${bin}:${process.env.PATH}`};
+        const options = ["--config", path.join(f.root, ".git/multienv-fixture.json")];
+        const invoke = async (cwd, ...args) => {
+            try {
+                const output = await promisify(execFile)(process.execPath, [cli, ...options, ...args], {cwd, env, timeout: 120_000});
+                return {...output, status: 0};
+            } catch (error) {
+                if (!Number.isInteger(error.code)) { throw error; }
+                return {status: error.code, stderr: error.stderr};
+            }
+        };
+        const ok = async (cwd, ...args) => {
+            const result = await invoke(cwd, ...args);
+            expect(result.status, result.stderr).toBe(0);
+            return result.stdout;
+        };
+        const trace = [];
+        const proxyTest = async ({dryRun = false} = {}) => {
+            trace.length = 0;
+            let start;
+            if (!dryRun) {
+                trace.push("test-start");
+                start = await invoke(f.worktree, "test-start", "7", "--if-needed", "--on-demand");
+                if (start.status) { return start; }
+            }
+            trace.push("guard-runtime");
+            const guard = await invoke(f.worktree, "guard-runtime", "test");
+            if (guard.status) { return guard; }
+            trace.push("enter");
+            return start ?? guard;
+        };
+        const registry = f.modules.registry.registryPath(f.paths);
+        const prepared = readFileSync(registry, "utf8");
+        expect((await proxyTest()).stderr).toContain("explicitly before using TEST on demand");
+        expect(trace).toEqual(["test-start"]);
+        expect(readFileSync(registry, "utf8")).toBe(prepared);
+
+        const build = await ok(f.worktree, "template", "build", "7");
+        const events = build.slice(0, build.indexOf("\n{\n")).trim().split("\n").filter(Boolean);
+        for (const event of events) { expect(JSON.parse(event)).toHaveProperty("kind"); }
+        const publication = JSON.parse(build.slice(build.indexOf("\n{\n") + 1));
+        expect(publication.commit).toBe(git(f.root, "rev-parse", "origin/main"));
+        expect(publication.templates.map(item => item.kind)).toEqual(["dev", "test"]);
+        const catalog = JSON.parse(await ok(f.worktree, "template", "ls"));
+        expect(catalog.map(item => item.key).sort()).toEqual(publication.templates.map(item => item.key).sort());
+
+        await ok(f.root, "up", "7");
+        expect(await ok(f.worktree, "guard-runtime", "dev")).toBe("");
+        expect((await proxyTest({dryRun: true})).status).toBe(2);
+        expect(trace).toEqual(["guard-runtime"]);
+        const project = f.configuration.projectName(7, "test");
+        const containers = () => rawDocker("ps", "-aq", "--no-trunc", "--filter", `label=com.docker.compose.project=${project}`);
+        expect(containers()).toBe("");
+        const first = await proxyTest();
+        expect(first.status, first.stderr).toBe(0);
+        expect(JSON.parse(first.stdout)).toMatchObject({status: "running", initialization: {test: {status: "ready"}}});
+        expect(trace).toEqual(["test-start", "guard-runtime", "enter"]);
+        const started = containers();
+        expect(started).not.toBe("");
+        const ready = readFileSync(registry, "utf8");
+        const second = await proxyTest();
+        expect(second.status, second.stderr).toBe(0);
+        expect(JSON.parse(second.stdout)).toEqual({issue: 7, status: "running", reused: true});
+        expect(containers()).toBe(started);
+        expect(readFileSync(registry, "utf8")).toBe(ready);
+        expect(trace).toEqual(["test-start", "guard-runtime", "enter"]);
+
+        await f.modules.registry.checkpointIntent(f.paths, 7, "removal", {stage: "intent"});
+        const removal = readFileSync(registry, "utf8");
+        expect((await proxyTest()).stderr).toContain("unfinished removal");
+        expect(trace).toEqual(["test-start"]);
+        expect(readFileSync(registry, "utf8")).toBe(removal);
+
+        const dev = catalog.find(item => item.kind === "dev"), stale = [];
+        for (const day of [1, 2, 3]) {
+            const key = f.modules.git.digest([dev.key, day]);
+            stale.push(key);
+            writeFileSync(path.join(f.paths.templates, `dev-${key}.json`), JSON.stringify({...dev, key,
+                volume: f.configuration.templateVolumeName("dev", key), createdAt: `2000-01-0${day}T00:00:00.000Z`}));
+        }
+        const issueVolume = `${project}_pg_store`;
+        const prior = rawDocker("volume", "inspect", issueVolume);
+        expect(JSON.parse(await ok(f.worktree, "template", "gc"))).toEqual({removed: [stale[0]]});
+        expect(rawDocker("volume", "inspect", issueVolume)).toBe(prior);
+        expect(readFileSync(registry, "utf8")).toBe(removal);
     });
 });

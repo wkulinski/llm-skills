@@ -12,7 +12,7 @@ This repository is a source catalog of reusable agent workflows. Start with the
 | Set documentation paths, profiles, roles, tools and MCP access | [Consumer configuration](CONFIGURATION.md) |
 | Diagnose a missing dependency or blocked workflow | [Troubleshooting](TROUBLESHOOTING.md) |
 | Choose a skill by intent | [Skills index](SKILLS.md) |
-| Manage issue environments through a project adapter | [multienv](../.agents/skills/multienv/SKILL.md) |
+| Manage issue environments from project configuration | [multienv](../.agents/skills/multienv/SKILL.md) |
 | Understand permissions, secrets and security reporting | [Security and trust boundaries](../SECURITY.md) |
 
 ## Scope
@@ -21,8 +21,7 @@ This repository is a source catalog of reusable agent workflows. Start with the
 - Project-local OpenCode extensions live in `.opencode/`; [configuration](CONFIGURATION.md) explains consumer runtime setup and [development](DEVELOPMENT.md) explains catalog-local extensions.
 - Tests for repository tooling and reference delivery live under `tests/`.
 - The optional multienv skill owns the environment procedure and shared engine;
-  its [API v1 contract](../.agents/skills/multienv/references/adapter-contract.md)
-  defines the consumer-owned adapter. The consumer configures stack commands,
+  the consumer configures stack commands in `.agents/config/multienv.json`, along with
   ports, resource naming and the engine's optional integrations. Each managing
   checkout keeps its installation UUID, registry and locks when the skill is
   updated.

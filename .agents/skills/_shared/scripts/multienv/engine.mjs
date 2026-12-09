@@ -27,16 +27,11 @@ import {createDatabase} from "./database.mjs";
 import {createTemplates} from "./templates.mjs";
 import {createDocker} from "./docker.mjs";
 import {assertConfiguration} from "./config.mjs";
-import {assertAdapter, portsForKind} from "./adapter.mjs";
 
-export const apiVersion = 1;
-
-// A factory keeps simultaneous consumers isolated without a global active adapter.
-export function createEngine(projectAdapter, {managementRoot, callerRoot, configuration, invocation, execute = exec.exec}) {
+// A factory keeps simultaneous consumers isolated.
+export function createEngine(configuration, {managementRoot, callerRoot, configFile, execute = exec.exec}) {
     if (typeof execute !== "function") { throw new Error("Engine executor must be a function."); }
     assertConfiguration(configuration);
-    assertAdapter(projectAdapter);
-    const adapter = {...projectAdapter, configuration, capabilities: configuration.capabilities};
     const managingCheckout = realpathSync(managementRoot);
     const dependencies = {exec: {...exec, exec: execute}, lock, signals, progress, checkpoints, port_admission};
     dependencies.git = createGit(dependencies, configuration);
@@ -56,39 +51,44 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     dependencies.docker = createDocker(dependencies, configuration);
     dependencies.edge = createEdge(dependencies, configuration);
     dependencies.index_control = createIndexControl({...dependencies, paths}, configuration);
-    dependencies.cmm = createCmm(dependencies, configuration, invocation);
+    dependencies.cmm = createCmm(dependencies, configuration, configFile);
     dependencies.serena = createSerena(dependencies);
     dependencies.phpactor = createPhpactor(dependencies);
     dependencies.teardown_runtime = createRuntimeTeardown(dependencies);
     dependencies.database = createDatabase(dependencies, configuration);
     dependencies.templates = createTemplates(dependencies, configuration);
     dependencies.teardown = createTeardown(dependencies, configuration);
-    dependencies.adapter = {adapter, assertAdapter, portsForKind};
     dependencies.activation = createActivation(dependencies, configuration);
     dependencies.initialization = createInitialization(dependencies, configuration);
     dependencies.commands = createCommands(dependencies, configuration);
     const lifecycle = createLifecycle(dependencies, configuration);
     dependencies.lifecycle = lifecycle;
-    const activate = command => dependencies.git.managementPaths(callerRoot, {create: !["resolve", "list", "testReadiness", "resetDb"].includes(command)});
-    return Object.freeze({apiVersion, configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
+    const readOnly = ["resolve", "list", "testReadiness", "resetDb", "guardRuntime", "templateList"];
+    const capabilityByCommand = {up: "dev", testStart: "test", testStop: "test", testReadiness: "test",
+        edgeControl: "edge", buildIndex: "cmm", resetDb: "templates",
+        templateBuild: "templates", templateBuildForIssue: "templates", templateList: "templates", templateGc: "templates"};
+    const supported = ["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb",
+        "edgeControl", "buildIndex", "templateBuild", "templateBuildForIssue", "templateList", "templateGc", "dependencyInvalidate", "guardRuntime"];
+    return Object.freeze({configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
         async run(command, ...args) {
-            assertAdapter(projectAdapter);
-            const capability = ({up: "dev", testStart: "test", testStop: "test", testReadiness: "test", edgeControl: "edge", buildIndex: "cmm", resetDb: "templates", templateBuild: "templates"})[command];
-            if (capability && !adapter.capabilities[capability]) { throw new Error(`Unsupported adapter capability: ${capability}.`); }
-            if (!["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb", "edgeControl", "buildIndex", "templateBuild", "dependencyInvalidate"].includes(command)) {
+            if (!supported.includes(command)) {
                 throw new Error(`Unsupported multienv command: ${command}.`);
             }
+            const capability = capabilityByCommand[command];
+            if (capability && !configuration.capabilities[capability]) { throw new Error(`Disabled multienv feature: ${capability}.`); }
             if (args.length && ["prepare", "up", "testStart", "testStop"].includes(command)) {
-                const issue = configuration.assertIssue(args[0]);
-                configuration.ports(issue);
-                for (const kind of ["dev", "test"].filter(kind => adapter.capabilities[kind])) { portsForKind(adapter, issue, kind); }
+                configuration.ports(args[0]);
             }
-            // Validate roots again before effects, including after an adapter update.
+            // Validate roots again before effects.
             if (managingCheckout !== dependencies.git.managementPaths(callerRoot, {create: false}).main) { throw new Error("Managing checkout changed."); }
+            if (command === "guardRuntime") { return lifecycle.guardRuntime(paths, ...args); }
             if (command === "dependencyInvalidate") { return dependencies.commands.invalidateDependencies(caller, args[0]); }
             await dependencies.commands.validate(managingCheckout);
-            if (command === "templateBuild") { return dependencies.templates.buildTemplate(activate(command), ...args); }
-            return lifecycle[command](activate(command), ...args);
+            const templateActions = {templateBuild: dependencies.templates.buildTemplate, templateBuildForIssue: dependencies.templates.buildForIssue,
+                templateList: dependencies.templates.readTemplates, templateGc: dependencies.templates.gc};
+            const createsState = !readOnly.includes(command) && !(command === "testStart" && args[1]?.onDemand);
+            const operationPaths = createsState ? dependencies.git.managementPaths(callerRoot) : paths;
+            return (templateActions[command] ?? lifecycle[command])(operationPaths, ...args);
         },
     });
 }

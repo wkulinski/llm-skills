@@ -33,7 +33,7 @@ function checkout() {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-installer-"));
     roots.push(root);
     git(root, "init", "-q");
-    mkdirSync(path.join(root, ".agents"));
+    mkdirSync(path.join(root, ".agents/config"), {recursive: true});
     const configuration = JSON.parse(readFileSync(template, "utf8"));
     configuration.commands = stages.map(id => ({
         id, operation: "devDependencies", mode: "host", args: ["true"], completion: "Complete.", resume: "Retry.",
@@ -41,9 +41,8 @@ function checkout() {
             environmentPrefixes: [], ownershipDirectories: [], wrappers: []},
     }));
     configuration.commands.push({...configuration.commands[1], operation: "testDependencies"});
-    writeFileSync(path.join(root, ".agents/multienv.json"), JSON.stringify(configuration));
-    writeFileSync(path.join(root, "adapter.mjs"), "export const adapter={apiVersion:1,operations:{},integrations:{},steps:{configuration:{completion:'Complete.',resume:'Retry.'}}};");
-    const invalidate = stage => spawnSync(process.execPath, [cli, "--adapter", "adapter.mjs", "--management-root", root, "dependency-invalidate", stage], {
+    writeFileSync(path.join(root, ".agents/config/multienv.json"), JSON.stringify(configuration));
+    const invalidate = stage => spawnSync(process.execPath, [cli, "dependency-invalidate", stage], {
         cwd: root, encoding: "utf8", timeout: 10_000,
     });
     const generation = id => readFileSync(path.join(root, metadata, `${id}.generation`), "utf8");
@@ -75,10 +74,9 @@ import {createEngine} from ${JSON.stringify(engineModule.href)};
 import {createEvidence} from ${JSON.stringify(evidenceModule.href)};
 import {loadConfiguration} from ${JSON.stringify(configModule.href)};
 import {installSignalHandlers} from ${JSON.stringify(signalsModule.href)};
-import {adapter} from "./adapter.mjs";
 const root = process.cwd();
-const configuration = loadConfiguration(path.join(root, ".agents/multienv.json"));
-const engine = createEngine(adapter, {managementRoot: root, callerRoot: root, configuration});
+const configuration = loadConfiguration(path.join(root, ".agents/config/multienv.json"));
+const engine = createEngine(configuration, {managementRoot: root, callerRoot: root});
 const implementation = createEvidence(engine.modules, configuration);
 const stage = configuration.commands[1];
 const command = {...stage, mode: "service", evidence: {...stage.evidence, sharedDirectories: ["output"], readyFiles: ["output/ready"]}};
