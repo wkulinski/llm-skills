@@ -183,15 +183,32 @@ Wariant `incomplete` uzgadnia wyłącznie nieukończone kopie i nie wymaga
 polecenia migracji ani obu stosów.
 
 `integrations` dostarcza pozostałe liściaste moduły projektu. Docker i Compose
-są modułami silnika; adapter nie dostarcza grupy `docker` ani operacji
+oraz obsługa baz i szablonów są modułami silnika. Adapter nie dostarcza
+grup `docker`, `database`, `templates` ani operacji
 `compose`, `supportVolumes`, `imageTag` i `readiness`. Nazwy funkcji wymagane
 przez zadeklarowane możliwości definiuje
 `_shared/scripts/multienv/bindings.mjs`; silnik sprawdza je przed mutacjami.
-Grupy to `database`, `templates`, `edge`, `plans`, `phpactor`,
+Grupy to `edge`, `plans`, `phpactor`,
 `agent_runtime`, `index_control` i `teardown_runtime`. Brak opcjonalnej
 możliwości nie wymaga jej modułów. Kod CMM, konfiguracja Phpactora,
-identyfikacja schematu i seedów oraz konkretne polecenia aplikacji pozostają
-w tych modułach projektu. Nie stanowią importów silnika.
+oraz integracje indeksowania nadal należą do modułów projektu. Wzorce ścieżek
+migracji i uporządkowana lista wejść zalążka szablonu pochodzą z deklaracji.
+Polecenia zalążka są krokami `templateSeed` dostarczonymi przez projekt.
+
+Wywołanie `engine.run("templateBuild", commit, kind)` buduje lub odczytuje
+publikację bez przygotowania issue. `templates.kinds.<kind>.composeFile` wskazuje plik w
+drzewie commita, w którym zadeklarowana usługa bazy ma literalny obraz
+PostgreSQL w blokowym YAML lub JSON. Opcjonalny `seedComposeFile` dodaje
+usługi zasiewające pod tymczasowym projektem Compose, w sieci `default`.
+Deklarowane w nim nazwane wolumeny muszą być zewnętrzne. Projekt podaje
+hasło szablonu w zmiennej wskazanej przez `database.kinds.<kind>.template.passwordEnvironment`.
+Kroki `templateSeed` dostają ścieżkę tymczasowego worktree, nazwę projektu
+Compose w `projectName` oraz identyfikator próby w `templateAttempt`.
+
+Weryfikacja hasła używa klienta PostgreSQL 16 lub nowszego z obrazu
+potwierdzonego kontenera bazy. Proces kliencki łączy się z jednym wspólnym
+segmentem sieci aplikacji i bazy. Hasło aplikacji pochodzi ze zmiennej
+środowiskowej zadeklarowanej dla usługi aplikacji w modelu Compose.
 
 Moduły wspólne są fabrykami ze wstrzykiwanymi zależnościami; dwa silniki
 w jednym procesie nie mają globalnego aktywnego adaptera. Procesowe narzędzia

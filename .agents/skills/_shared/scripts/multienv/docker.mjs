@@ -204,12 +204,12 @@ export function createDocker(dependencies, configuration) {
 
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
-    async function composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local"} = {}) {
+    async function composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local", env = {}} = {}) {
         const args = composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment, mode});
         let result;
         try {
             result = await exec("docker", ["compose", ...args, "--profile", "*", "config", "--format", "json"], {
-                cwd: worktree, env: composeEnvironment(worktree, issue, kind), allowFailure: true, cleanup: true,
+                cwd: worktree, env: composeEnvironment(worktree, issue, kind, env), allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
         if (result.code !== 0) { throw new Error(`Cannot read ${kind} Compose model.`); }
@@ -369,21 +369,21 @@ export function createDocker(dependencies, configuration) {
         return {name, created: true};
     }
 
-    async function removeVolume(name, {generation, attempt} = {}) {
+    async function removeVolume(name, {generation, attempt, cleanup = false} = {}) {
         if (generation) {
             if (generation.name !== name) { throw new Error("Removal target does not match its generation."); }
-            const current = await inspectVolume(name);
+            const current = await inspectVolume(name, {cleanup});
             if (current.status !== "present" || current.volume.createdAt !== generation.createdAt
                 || !labelsMatch(current.volume.labels, generation.labels) || !labelsMatch(generation.labels, current.volume.labels)) {
                 throw new Error("Volume generation changed before removal.");
             }
         }
         if (generation) {
-            const attached = await volumeAttachments(name);
+            const attached = await volumeAttachments(name, {cleanup});
             if (attached.status !== "ok" || attached.containers.length) { throw new Error(`Volume ${name} is not confirmed inactive.`); }
         }
         const env = attempt ? {...process.env, [ATTEMPT_ENV]: attemptToken(attempt)} : (generation ? taskEnvironment(generation) : null);
-        const removed = await exec("docker", ["volume", "rm", name], {allowFailure: true, ...(env ? {env} : {})});
+        const removed = await exec("docker", ["volume", "rm", name], {allowFailure: true, cleanup, ...(env ? {env} : {})});
         if (generation && removed.code !== 0) { throw new Error(`Volume ${name} removal failed; generation preserved.`); }
     }
 
@@ -528,9 +528,9 @@ export function createDocker(dependencies, configuration) {
                 test ! -L /target/${COMPLETION_FILE}
                 cmp -s "$temporary" /target/${COMPLETION_FILE}
             else
-                sync
+                sync "$temporary"
                 mv "$temporary" /target/${COMPLETION_FILE}
-                sync
+                sync /target/${CONTROL_DIRECTORY}
             fi`), {input, log, env: taskEnvironment(volume)});
     }
 
@@ -566,10 +566,15 @@ export function createDocker(dependencies, configuration) {
     async function assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent = true} = {}) {
         const model = await composeModel(worktree, issue, kind, edgeEnabled);
         const binding = databaseBinding(configuration, model, issue, kind);
+        await mountedDatabase(worktree, issue, kind, edgeEnabled, binding, allowAbsent);
+        return binding;
+    }
+
+    async function mountedDatabase(worktree, issue, kind, edgeEnabled, binding, allowAbsent) {
         const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-aq", binding.service], {allowFailure: true});
         if (selected.code !== 0) { throw new Error("Cannot inspect PostgreSQL container selection."); }
         const ids = selected.stdout.split(/\s+/).filter(Boolean);
-        if (!ids.length && allowAbsent) { return binding; }
+        if (!ids.length && allowAbsent) { return null; }
         if (ids.length !== 1 || !/^[a-f0-9]{12,64}$/.test(ids[0])) { throw new Error("Cannot confirm PostgreSQL container."); }
         const item = await inspectResource("container", ids[0]);
         if (!item || item.labels["com.docker.compose.project"] !== projectName(issue, kind)
@@ -579,7 +584,32 @@ export function createDocker(dependencies, configuration) {
         }
         const paths = managementPaths(worktree), state = readRegistry(paths), environment = findEnvironment(state, issue);
         await dependencies.teardown.assertCurrentResource(item, issue, state.installationId, environment);
-        return binding;
+        return item;
+    }
+
+    async function databaseEndpoint(worktree, issue, kind, edgeEnabled, volume, image) {
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {env: imageEnvironment(kind, image)});
+        const binding = databaseBinding(configuration, model, issue, kind);
+        const item = await mountedDatabase(worktree, issue, kind, edgeEnabled, binding, false);
+        if (binding.name !== volume || !item.value.State.Running) { throw new Error("Cannot confirm running PostgreSQL container and volume."); }
+        const service = model.services[binding.service];
+        const application = model.services[configuration.stack.services[kind].application];
+        if (!application || application.network_mode || service.network_mode) { throw new Error("Cannot determine the application network for PostgreSQL."); }
+        const common = Object.keys(application.networks ?? {default: null}).filter(key => Object.hasOwn(service.networks ?? {default: null}, key));
+        if (common.length !== 1) { throw new Error("Expected one shared network for the application and PostgreSQL."); }
+        const name = model.networks?.[common[0]]?.name ?? `${projectName(issue, kind)}_${common[0]}`;
+        const endpoint = item.value.NetworkSettings?.Networks?.[name];
+        if (!endpoint?.NetworkID || !endpoint.EndpointID || !net.isIPv4(endpoint.IPAddress) || endpoint.GlobalIPv6Address) {
+            throw new Error("Cannot confirm a unique IPv4 endpoint for PostgreSQL.");
+        }
+        const network = await inspectResource("network", endpoint.NetworkID);
+        if (network?.value.Name !== name || network.value.Containers?.[item.id]?.IPv4Address?.split("/")[0] !== endpoint.IPAddress) {
+            throw new Error("PostgreSQL network endpoint changed.");
+        }
+        const password = application.environment?.[binding.application.passwordEnvironment];
+        const templatePassword = process.env[binding.template.passwordEnvironment] ?? service.environment?.[binding.template.passwordEnvironment];
+        return {id: item.id, endpoint: endpoint.EndpointID, network: network.id, address: endpoint.IPAddress,
+            image: item.value.Image, password, templatePassword};
     }
     async function databaseVolumeMounted(worktree, issue, kind, edgeEnabled, volume) {
         try { return (await assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent: false})).name === volume; }
@@ -701,5 +731,5 @@ export function createDocker(dependencies, configuration) {
             ...Object.fromEntries(Object.entries(configuration.ports(issue)).map(([key, value]) => [`port.${key}`, value]))});
     }
     async function readiness({issue, kind = "dev"}) { return waitForHttp(readinessAddress(issue, kind)); }
-    return {composeArguments, composeEnvironment, compose, composeModel, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, volumeAttachments, containersForIssue};
+    return {composeArguments, composeEnvironment, compose, composeModel, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
 }

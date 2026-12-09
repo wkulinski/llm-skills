@@ -14,6 +14,9 @@ shared_files:
   - _shared/scripts/multienv/cli.mjs
   - _shared/scripts/multienv/docker.mjs
   - _shared/scripts/multienv/postgresql.mjs
+  - _shared/scripts/multienv/database.mjs
+  - _shared/scripts/multienv/templates.mjs
+  - _shared/scripts/multienv/template-key.mjs
   - _shared/scripts/multienv/engine.mjs
   - _shared/scripts/multienv/adapter.mjs
   - _shared/scripts/multienv/activation.mjs

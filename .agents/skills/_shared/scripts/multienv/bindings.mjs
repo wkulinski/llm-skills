@@ -1,18 +1,4 @@
 export const requiredBindings = {
-    "database": [
-        "databaseState",
-        "ensureDatabaseCredentials",
-        "reconcileDatabaseLocked",
-        "recoverFailedEmptyLocked"
-    ],
-    "templates": [
-        "buildTemplate",
-        "collectTemplates",
-        "environmentReferences",
-        "readTemplates",
-        "withDatabasePreparation",
-        "withTemplateCopy"
-    ],
     "edge": [
         "edgeReady",
         "startEdge",

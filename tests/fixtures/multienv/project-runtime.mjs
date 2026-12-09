@@ -39,20 +39,12 @@ export async function projectRuntime(overrides = {}) {
         ports: {...base.portFormula, base: 64000 + serial++ * 2},
         features: {dev: true, test: true, ...overrides.features},
         stack: {...base.stack, ...overrides.stack, readiness: {dev: `http://127.0.0.1:${server.address().port}`, test: `http://127.0.0.1:${server.address().port}`}}});
-    const database = {
-        databaseState: (_paths, issue, kind) => engine.modules.registry.findEnvironment(engine.modules.registry.readRegistry(engine.paths), issue)?.databases?.[kind],
-        ensureDatabaseCredentials: vi.fn(), recoverFailedEmptyLocked: async () => null,
-        reconcileDatabaseLocked: async (_paths, worktree, issue, kind) => {
-            const inspected = await engine.modules.docker.inspectVolume(`${configuration.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}`);
-            return {exists: inspected.status === "present", state: database.databaseState(null, issue, kind)};
-        },
-    };
     const fake = dockerProcess(configuration);
     const execute = vi.fn((binary, args, options) => binary === "docker" ? fake.exec(binary, args, options) : exec(binary, args, options));
-    const adapter = {...syntheticAdapter(), integrations: {database}};
+    const adapter = syntheticAdapter();
     const engine = createEngine(adapter, {managementRoot: root, callerRoot: root, configuration, execute});
     const prepare = () => engine.run("prepare", 7, {branch: "issue/7-test"});
     const worktree = path.join(engine.paths.worktrees, configuration.naming.envAlias(7));
     const record = () => engine.modules.registry.findEnvironment(engine.modules.registry.readRegistry(engine.paths), 7);
-    return {root, remote, engine, configuration, fake, execute, prepare, worktree, record, database};
+    return {root, remote, engine, configuration, fake, execute, prepare, worktree, record};
 }

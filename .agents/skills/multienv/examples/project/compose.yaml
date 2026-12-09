@@ -5,6 +5,7 @@ services:
       POSTGRES_USER: example
       POSTGRES_DB: example
       POSTGRES_PASSWORD: local-example-password
+      DB_PASS: local-example-password
     volumes:
       - pg_store:/var/lib/postgresql
       - archive_store:/archive

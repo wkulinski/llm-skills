@@ -4,6 +4,7 @@ import {spawnSync} from "../../_shared/scripts/file-process.mjs";
 import {requireRepositoryRoot} from "../../_shared/scripts/repo-root.mjs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import {normalizePhpactorPaths} from "./phpactor-output-paths.mjs";
 
 const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skillsRoot = path.resolve(skillDir, "..");
@@ -147,7 +148,7 @@ function summarizeJson(payload) {
         return summarizeCommandHelp(payload);
     }
 
-    return compact(normalizePaths(payload));
+    return compact(normalizePhpactorPaths(payload, repoRoot));
 }
 
 function summarizeCommandList(payload) {
@@ -243,7 +244,7 @@ function summarizeText(stdout) {
 function resolveTool(tool) {
     const envLoadPath = path.join(skillsRoot, "_shared/scripts/env-load.sh");
     const script = `source ${shellQuote(envLoadPath)}; resolve_tool_cmd ${shellQuote(tool)}`;
-    const resolved = spawnSync("bash", ["-lc", script], {
+    const resolved = spawnSync("bash", ["-c", script], {
         cwd: repoRoot,
         encoding: "utf8",
     });
@@ -251,45 +252,6 @@ function resolveTool(tool) {
         throw new Error(`Unable to resolve tool: ${tool}. ${resolved.error?.message ?? resolved.stderr.trim()}`);
     }
     return [resolved.stdout.trim()];
-}
-
-function relativePath(filePath) {
-    if (!repoRoot || !path.isAbsolute(filePath)) {
-        return filePath;
-    }
-    const relative = path.relative(repoRoot, filePath);
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        return filePath;
-    }
-    return relative || ".";
-}
-
-function normalizePaths(value) {
-    if (Array.isArray(value)) {
-        return value.map(normalizePaths);
-    }
-
-    if (value && typeof value === "object") {
-        const output = {};
-        for (const [key, item] of Object.entries(value)) {
-            output[key] = normalizePathEntry(key, item);
-        }
-        return output;
-    }
-
-    return value;
-}
-
-function normalizePathEntry(key, item) {
-    if (typeof item === "string" && isPathKey(key)) {
-        return relativePath(item);
-    }
-
-    return normalizePaths(item);
-}
-
-function isPathKey(key) {
-    return key === "path" || key.endsWith("_path") || key.endsWith("Path") || key === "file";
 }
 
 function shellQuote(value) {

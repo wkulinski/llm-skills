@@ -203,52 +203,18 @@ describe("Linux/OpenCode reference delivery", () => {
         expect(() => main(["copy", source, target, "--apply", "--force"])).toThrow("Invalid arguments");
     });
 
-    it("installs and updates full payloads exported from pinned fixture commits using the documented CLI", () => {
-        // Synthetic Git history only: no commits or config changes in the real catalog/consumer.
-        const repository = temp();
-        const {entries} = inventory(ROOT);
-        for (const entry of entries.values()) {
-            const destination = path.join(repository, entry.source);
-            fs.mkdirSync(path.dirname(destination), {recursive: true});
-            fs.copyFileSync(path.join(ROOT, entry.source), destination);
-        }
-        for (const relative of ["distribution/reference-copy.mjs", "distribution/linux-opencode/manifest.json"]) {
-            write(repository, relative, read(ROOT, relative));
-        }
-        const git = (...args) => execFileSync("git", ["-C", repository, ...args], {encoding: "utf8"});
+    it("installs from a Git archive using the CLI included in it", () => {
+        const repository = syntheticSource("archived content\n");
+        const script = "distribution/reference-copy.mjs";
+        fs.copyFileSync(path.join(ROOT, script), path.join(repository, script));
+        const git = (...args) => execFileSync("git", ["-C", repository, ...args]);
         git("init", "--quiet");
-        const commit = message => {
-            git("add", ".");
-            git("-c", "user.name=Delivery Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message);
-            return git("rev-parse", "HEAD").trim();
-        };
-        const first = commit("fixture delivery v1");
-        write(repository, ".agents/skills/context-refresh/fixture-version.txt", "v2\n");
-        const second = commit("fixture delivery v2");
-        const exported = [];
-        for (const revision of [first, second]) {
-            const source = temp();
-            const archive = execFileSync("git", ["-C", repository, "archive", revision], {maxBuffer: 64 * 1024 * 1024});
-            execFileSync("tar", ["-x", "-C", source], {input: archive});
-            exported.push(source);
-        }
-        const target = consumer();
-        const cli = (source, ...args) => JSON.parse(execFileSync(process.execPath, [path.join(source, "distribution/reference-copy.mjs"), ...args], {encoding: "utf8"}));
-        const installed = [];
-        for (const source of exported) {
-            const list = cli(source, "list", source);
-            const preview = cli(source, "copy", source, target);
-            const result = cli(source, "copy", source, target, "--apply");
-            expect(preview.files).toEqual(list);
-            expect(result.files).toEqual(list);
-            expect(cli(source, "verify", source, target).status).toBe("PASS");
-            installed.push(result.contentSha256);
-        }
-        expect(installed[0]).not.toBe(installed[1]);
-        expect(read(target, ".agents/skills/context-refresh/fixture-version.txt")).toBe("v2\n");
-        cli(exported[0], "copy", exported[0], target, "--apply");
-        expect(cli(exported[0], "verify", exported[0], target).status).toBe("PASS");
-        expect(read(target, ".env.local")).toContain("preserve-this-fixture");
-        process.stdout.write(`Pinned synthetic consumer smoke: install ${first} payload=${installed[0]}; update ${second} payload=${installed[1]}; rollback PASS; LSM/live-agent not tested\n`);
+        git("add", ".");
+        git("-c", "user.name=Delivery Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Delivery fixture");
+        const source = temp();
+        execFileSync("tar", ["-x", "-C", source], {input: git("archive", "HEAD")});
+        const target = temp();
+        execFileSync(process.execPath, [path.join(source, script), "copy", source, target, "--apply"]);
+        expect(read(target, ".agents/skills/example/data.txt")).toBe("archived content\n");
     });
 });

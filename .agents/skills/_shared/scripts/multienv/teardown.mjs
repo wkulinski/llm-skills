@@ -244,6 +244,23 @@ export function createTeardown(dependencies, configuration) {
         return generation;
     }
 
+    async function assertLegacyDatabaseMount(item, issue, installationId, environment, kind) {
+        const {volumeKey} = databaseDeclaration(configuration, kind);
+        const project = projectName(issue, kind), name = `${project}_${volumeKey}`;
+        const overlay = environment?.worktree ? readDatabaseGeneration(environment.worktree, issue, kind) : null;
+        if (overlay || hasResourceIdentity(environment?.databases?.[kind]?.generation?.labels)
+            || !databaseMountMatches(configuration, item.value.Mounts, kind, name)) {
+            throw new Error(`Legacy database container mount proof mismatch for container:${item.id}.`);
+        }
+        const volume = await inspectResource("volume", name);
+        if (!volume || hasResourceIdentity(volume.labels) || !labelsMatch(volume.labels, {
+            "com.docker.compose.project": project, "com.docker.compose.volume": volumeKey,
+        })) {
+            throw new Error(`Missing legacy database generation proof for container:${item.id}.`);
+        }
+        assertOwnedResource(volume, issue, installationId, environment);
+    }
+
     async function assertCurrentGeneration(item, issue, installationId, environment, kind = "test") {
         const role = item.labels[`${configuration.labelPrefix}role`];
         const service = item.labels["com.docker.compose.service"];
@@ -252,7 +269,10 @@ export function createTeardown(dependencies, configuration) {
         if (item.type === "container" && cleanup && item.value.Name?.replace(/^\//, "") === cleanup.name
             && labelsMatch(item.labels, cleanup.labels)) {
             identity = {installationId, issue, kind, role, attemptId: environment.removal.id};
-        } else if (role === "environment" && service !== databaseDeclaration(configuration, kind).service) {
+        } else if (role === "environment") {
+            if (service === databaseDeclaration(configuration, kind).service) {
+                await assertLegacyDatabaseMount(item, issue, installationId, environment, kind);
+            }
             identity = environment?.runtimeResources?.[kind] ?? (environment?.worktree ? readEnvironmentIdentity(environment.worktree, issue, kind) : null);
         } else if (service === databaseDeclaration(configuration, kind).service) {
             const generation = await assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind);

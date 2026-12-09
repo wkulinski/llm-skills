@@ -24,6 +24,7 @@ export function dockerProcess(configuration) {
         const value = {name: project, services: Object.fromEntries(names.map(name => [name, {image: "fixture:database", labels: {}, volumes: [], ...(state.profile ? {profiles: [state.profile]} : {})}])),
             volumes: Object.fromEntries(configuration.volumeNames[kind].map(name => [name, {name: `${project}_${name}`, labels: {}}])),
             networks: {default: {name: `${project}_default`, labels: {}}}};
+        value.services[roles.application].environment = {[binding.application.passwordEnvironment]: "fixture-password"};
         value.services[roles.database].volumes = [{type: "volume", source: binding.volumeKey, target: binding.mountPath}];
         for (let index = 0; index < args.length; index++) {
             if (args[index] !== "-f") { continue; }
@@ -31,7 +32,9 @@ export function dockerProcess(configuration) {
             if (!file.endsWith(".json") || !existsSync(file)) { continue; }
             const overlay = JSON.parse(readFileSync(file, "utf8"));
             for (const [name, service] of Object.entries(overlay.services ?? {})) {
-                value.services[name] = {...value.services[name], ...service, labels: {...value.services[name]?.labels, ...service.labels}};
+                const previous = value.services[name];
+                value.services[name] = {...previous, ...service, labels: {...previous?.labels, ...service.labels},
+                    environment: {...previous?.environment, ...service.environment}};
             }
             for (const [name, network] of Object.entries(overlay.networks ?? {})) {
                 value.networks[name] = {...value.networks[name], ...network};
@@ -42,6 +45,13 @@ export function dockerProcess(configuration) {
     function inspect(type, id) {
         const value = (type === "container" ? containers : type === "volume" ? volumes : networks).get(id)
             ?? [...containers.values()].find(item => item.Name.replace(/^\//, "") === id);
+        if (type === "network" && value && value.Name.endsWith("_default")) {
+            const endpoints = [...containers.values()].filter(item => item.State.Running
+                && item.NetworkSettings?.Networks?.[value.Name]?.IPAddress);
+            return result(JSON.stringify([{...value, Containers: {...value.Containers, ...Object.fromEntries(endpoints.map(item => [
+                item.Id, {IPv4Address: `${item.NetworkSettings.Networks[value.Name].IPAddress}/24`},
+            ]))}}]));
+        }
         return value ? result(JSON.stringify([value])) : missing(type, id);
     }
     function compose(args, options) {
@@ -65,10 +75,10 @@ export function dockerProcess(configuration) {
             for (const name of selected.length ? selected : Object.keys(rendered.services)) {
                 const definition = rendered.services[name], previous = candidates.find(item => item.Config.Labels["com.docker.compose.service"] === name);
                 const id = previous?.Id ?? (++serial).toString(16).padStart(64, "0");
-                containers.set(id, {Id: id, Name: `/${project}-${name}-1`, Created: previous?.Created ?? new Date().toISOString(),
+                containers.set(id, {Id: id, Image: `sha256:${"f".repeat(64)}`, Name: `/${project}-${name}-1`, Created: previous?.Created ?? new Date().toISOString(),
                     Config: {Labels: {...definition.labels, "com.docker.compose.project": project, "com.docker.compose.service": name}}, State: {Running: true},
                     Mounts: (definition.volumes ?? []).map(mount => ({Type: mount.type, Name: state.mountOverride ?? rendered.volumes[mount.source].name, Destination: mount.target, RW: true})),
-                    NetworkSettings: {Networks: {[`${project}_default`]: {NetworkID: `${project}_network`}}, Ports: {}}});
+                    NetworkSettings: {Networks: {[`${project}_default`]: {NetworkID: `${project}_network`, EndpointID: id, IPAddress: "172.20.0.2"}}, Ports: {}}});
             }
             networks.set(`${project}_network`, {Id: `${project}_network`, Name: `${project}_default`, Created: new Date().toISOString(), Labels: {...rendered.networks.default.labels, "com.docker.compose.project": project}, Containers: {}});
         }
@@ -99,6 +109,7 @@ export function dockerProcess(configuration) {
         if (args[0] === "rm") { containers.delete(args.at(-1)); return result(); }
         if (args[1] === "rm") { (args[0] === "volume" ? volumes : networks).delete(args.at(-1)); return result(); }
         if (args[0] === "run") {
+            if (args.includes("postgresql-client")) { return result("authenticated"); }
             const mount = args.find(arg => arg.startsWith("type=volume,") && arg.includes("target=/target"));
             const name = mount?.match(/source=([^,]+)/)?.[1];
             if (options.input) { markers.set(name, JSON.parse(options.input)); }

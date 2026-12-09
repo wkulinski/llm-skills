@@ -118,7 +118,7 @@ function summarizeNonJsonOutput(stdout) {
 function resolveTool(tool) {
     const envLoadPath = path.join(skillsRoot, "_shared/scripts/env-load.sh");
     const script = `source ${shellQuote(envLoadPath)}; resolve_tool_cmd ${shellQuote(tool)}`;
-    const resolved = spawnSync("bash", ["-lc", script], {
+    const resolved = spawnSync("bash", ["-c", script], {
         cwd: repoRoot,
         encoding: "utf8",
     });

@@ -42,7 +42,7 @@ const schema = {
         service: optional("name"), action: optional(choice("exec", "run")), user: optional("string"), env: optional(record("text")),
         args: optional(array("text")), hook: optional("identifier"), completion: "string", resume: "string", evidence: optional(evidence)}),
     database: optional({driver: choice("postgresql"), kinds: kinds({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: credentials})}),
-    templates: optional({projectName: "string", imageTag: "string", kinds: kinds({composeFile: "path", migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})})}),
+    templates: optional({projectName: "string", imageTag: "string", kinds: kinds({composeFile: "path", seedComposeFile: optional("path"), migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})})}),
     edge: optional({composeFile: "path", projectName: "name", service: "name", stateVolume: "name", network: "name", configDirectory: "path", configEnvironment: "environment", webAlias: "string", webPort: "port"}),
     hooks: optional({module: "path"}), launcherName: optional("string"), migrationPaths: array("pattern"),
 };

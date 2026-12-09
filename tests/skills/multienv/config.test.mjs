@@ -16,8 +16,12 @@ const roots = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true})));
 const raw = () => JSON.parse(readFileSync(TEMPLATE, "utf8"));
 const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
-function repo() {
+function repo(origin) {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-config-")); roots.push(root);
+    if (origin) {
+        git(root, "clone", "-q", origin, ".");
+        return root;
+    }
     git(root, "init", "-q", "--initial-branch=main");
     git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture", "--allow-empty");
     return root;
@@ -153,9 +157,8 @@ describe("multienv configuration v1", () => {
     });
 
     it.each(["local", "origin"])("reuses %s branch for task/{issue}/{slug} after its title changed and excludes issue 70", async location => {
-        const root = repo(), remote = repo(), data = raw();
+        const remote = repo(), root = repo(remote), data = raw();
         data.git.branchPrefix = "task/"; data.git.branchName = "task/{issue}/{slug}";
-        git(root, "remote", "add", "origin", remote);
         const tip = git(root, "rev-parse", "HEAD");
         if (location === "local") { git(root, "branch", "task/7/original"); }
         else { git(remote, "update-ref", "refs/heads/task/7/original", git(remote, "rev-parse", "HEAD")); }

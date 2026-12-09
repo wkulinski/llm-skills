@@ -16,6 +16,8 @@ import {createResourceAttempts} from "./resource-attempts.mjs";
 import {createLifecycle} from "./lifecycle.mjs";
 import {requiredBindings} from "./bindings.mjs";
 import {createCommands} from "./commands.mjs";
+import {createDatabase} from "./database.mjs";
+import {createTemplates} from "./templates.mjs";
 import {createDocker} from "./docker.mjs";
 import {assertConfiguration} from "./config.mjs";
 import {assertAdapter, portsForKind} from "./adapter.mjs";
@@ -30,9 +32,8 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     assertAdapter(projectAdapter, configuration.capabilities);
     const adapter = {...projectAdapter, configuration, capabilities: configuration.capabilities};
     const managingCheckout = realpathSync(managementRoot);
-    const runtime = adapter.capabilities.dev || adapter.capabilities.test;
     for (const [group, members] of Object.entries(requiredBindings)) {
-        const enabled = ({database: runtime, templates: adapter.capabilities.templates, edge: adapter.capabilities.edge,
+        const enabled = ({edge: adapter.capabilities.edge,
             plans: adapter.capabilities.plans, phpactor: adapter.capabilities.indexing, agent_runtime: adapter.capabilities.indexing,
             index_control: adapter.capabilities.indexing, teardown_runtime: adapter.capabilities.indexing})[group];
         if (!enabled) { continue; }
@@ -51,12 +52,14 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     dependencies.naming = createNaming(dependencies, configuration);
     dependencies.registry = createRegistry(dependencies, configuration);
     dependencies.resources = createResources(dependencies, configuration);
-    for (const name of ["database", "templates", "edge", "plans", "phpactor", "agent_runtime", "index_control", "teardown_runtime"]) {
+    for (const name of ["edge", "plans", "phpactor", "agent_runtime", "index_control", "teardown_runtime"]) {
         dependencies[name] = adapter.integrations?.[name] ?? {};
     }
     dependencies.callerRoot = caller;
     dependencies.resource_attempts = createResourceAttempts(dependencies, configuration);
     dependencies.docker = createDocker(dependencies, configuration);
+    dependencies.database = createDatabase(dependencies, configuration);
+    dependencies.templates = createTemplates(dependencies, configuration);
     dependencies.teardown = createTeardown(dependencies, configuration);
     dependencies.adapter = {adapter, assertAdapter, portsForKind};
     dependencies.activation = createActivation(dependencies, configuration);
@@ -68,9 +71,9 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
     return Object.freeze({apiVersion, configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
         async run(command, ...args) {
             assertAdapter(projectAdapter, configuration.capabilities);
-            const capability = ({up: "dev", testStart: "test", testStop: "test", testReadiness: "test", edgeControl: "edge", buildIndex: "indexing", resetDb: "templates"})[command];
+            const capability = ({up: "dev", testStart: "test", testStop: "test", testReadiness: "test", edgeControl: "edge", buildIndex: "indexing", resetDb: "templates", templateBuild: "templates"})[command];
             if (capability && !adapter.capabilities[capability]) { throw new Error(`Unsupported adapter capability: ${capability}.`); }
-            if (!["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb", "edgeControl", "buildIndex"].includes(command)) {
+            if (!["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb", "edgeControl", "buildIndex", "templateBuild"].includes(command)) {
                 throw new Error(`Unsupported multienv command: ${command}.`);
             }
             if (args.length && ["prepare", "up", "testStart", "testStop"].includes(command)) {
@@ -81,6 +84,7 @@ export function createEngine(projectAdapter, {managementRoot, callerRoot, config
             // Validate roots again before effects, including after an adapter update.
             if (managingCheckout !== dependencies.git.managementPaths(callerRoot, {create: false}).main) { throw new Error("Managing checkout changed."); }
             await dependencies.commands.validate(managingCheckout);
+            if (command === "templateBuild") { return dependencies.templates.buildTemplate(activate(command), ...args); }
             return lifecycle[command](activate(command), ...args);
         },
     });

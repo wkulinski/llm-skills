@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {spawn, spawnSync} from "node:child_process";
 import {afterEach, describe, expect, it} from "vitest";
+import {normalizePhpactorPaths} from "../../../.agents/skills/php-structure-refactor/scripts/phpactor-output-paths.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
 const SCRIPT = path.join(ROOT, ".agents/skills/php-structure-refactor/scripts/phpactor-cli.mjs");
@@ -54,7 +55,7 @@ describe("phpactor CLI wrapper", () => {
         }
     });
 
-    it("passes help command through to backend Phpactor", () => {
+    it("passes help through to Phpactor found on the inherited PATH", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "phpactor-cli-pass-through-test-"));
         try {
             initializeRepository(tempRoot);
@@ -72,7 +73,8 @@ process.stdout.write("BACKEND_HELP\\n");
                 env: {
                     ...process.env,
                     APP_ENV: "test",
-                    BIN_PATH: binDir,
+                    BIN_PATH: "",
+                    PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
                     PHP_ACTOR_ARGS: marker,
                 },
                 encoding: "utf8",
@@ -107,10 +109,11 @@ process.stdout.write("BACKEND_HELP\\n");
             writeFileSync(path.join(sourceDir, "Old.php"), "<?php class Original {}\n");
             writeExecutable(path.join(binDir, "phpactor"), `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const args = process.argv.slice(2);
 fs.writeFileSync(process.env.PHP_ACTOR_RECORD, JSON.stringify({cwd: process.cwd(), args}));
 fs.renameSync(args[1], args[2]);
-console.log(JSON.stringify({moved: true}));
+console.log(JSON.stringify({moved: true, path: path.resolve(args[2])}));
 `);
 
             const result = spawnSync(process.execPath, [SCRIPT, "class:move", "src/Old.php", "src/New.php"], {
@@ -126,7 +129,7 @@ console.log(JSON.stringify({moved: true}));
             });
 
             expect(result.status).toBe(0, result.stderr);
-            expect(JSON.parse(result.stdout).ok).toBe(true);
+            expect(JSON.parse(result.stdout)).toMatchObject({ok: true, json: {moved: true, path: "src/New.php"}});
             const backend = JSON.parse(readFileSync(marker, "utf8"));
             expect(backend.cwd).toBe(tempRoot);
             expect(backend.args).toEqual([
@@ -217,13 +220,8 @@ process.exit(37);
     });
 
     it("keeps foreign output paths literal even when a matching local file exists", () => {
-        const root = consumer(`#!/usr/bin/env node
-console.log(JSON.stringify({path: "/backend/src/Existing.php", file: "src/Existing.php", own_path: process.cwd() + "/src/Existing.php"}));
-`);
-        mkdirSync(path.join(root, "src"));
-        writeFileSync(path.join(root, "src/Existing.php"), "<?php\n");
-        const payload = JSON.parse(invoke(root, ["class:reflect", "Demo\\Existing"]).stdout);
-        expect(payload.json).toEqual({path: "/backend/src/Existing.php", file: "src/Existing.php", own_path: "src/Existing.php"});
+        const output = {path: "/backend/README.md", file: "README.md", own_path: path.join(ROOT, "README.md")};
+        expect(normalizePhpactorPaths(output, ROOT)).toEqual({path: "/backend/README.md", file: "README.md", own_path: "README.md"});
     });
 
     it("runs two consumers concurrently with their own entrypoints, cwd and inherited markers", async () => {
