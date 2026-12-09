@@ -316,7 +316,7 @@ export function createLifecycle(dependencies, configuration) {
         await step("database-dev-start", () => startDatabase(paths, worktree, issue, "dev", edgeEnabled, image, log));
         await step("database-dev-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "dev", edgeEnabled, image));
         await docker.validateEnvironmentIdentity(worktree, issue, "dev", edgeEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.dev);
-        await step("services-dev", () => docker.compose(worktree, issue, "dev", edgeEnabled, [...configuration.stack.profiles.dev.flatMap(profile => ["--profile", profile]), "up", "-d", "--remove-orphans"], environment));
+        await step("services-dev", () => docker.compose(worktree, issue, "dev", edgeEnabled, ["up", "-d", "--remove-orphans"], environment));
         await commands.run("devDependencies", stackContext(paths, worktree, issue, "dev", edgeEnabled, {image, log, cold}), step);
     }
 
@@ -342,6 +342,7 @@ export function createLifecycle(dependencies, configuration) {
     async function serveIssues(paths) {
         const environments = registry.readRegistry(paths).environments;
         const running = [];
+        if (!configuration.stack.services.dev) { return running; }
         for (const environment of environments) {
             if (!environment.removal && await docker.containerRunning(naming.projectName(environment.issue, "dev"), configuration.stack.services.dev.web)) {
                 running.push(environment.issue);
@@ -865,8 +866,12 @@ export function createLifecycle(dependencies, configuration) {
 
     async function stopIssueTasks(paths, issue, installationId, environment, {kinds = ["dev", "test"]} = {}) {
         const attempts = new Map();
+        function taskIdentity(kind) {
+            const project = naming.projectName(issue, kind), binding = configuration.database?.kinds[kind];
+            return {issue, kind, project, ...(binding ? {volume: `${project}_${binding.volumeKey}`} : {})};
+        }
         for (const kind of kinds) {
-            const identity = {issue, kind, volume: `${naming.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}`, project: naming.projectName(issue, kind)};
+            const identity = taskIdentity(kind);
             const found = await discoverAttemptProcesses(installationId, identity);
             for (const id of await docker.databaseTaskAttempts(installationId, issue, kind)) { attempts.set(id, {id, installationId, identity}); }
             // Only project-only read commands are ignored. Untagged exec, run and
@@ -879,7 +884,7 @@ export function createLifecycle(dependencies, configuration) {
             }
         }
         if (kinds.includes("dev") && environment?.removal?.cleanup) {
-            attempts.set(environment.removal.id, {id: environment.removal.id, installationId, nativeOnly: true, identity: {issue, kind: "dev", volume: `${naming.projectName(issue, "dev")}_${configuration.database.kinds.dev.volumeKey}`, project: naming.projectName(issue, "dev")}});
+            attempts.set(environment.removal.id, {id: environment.removal.id, installationId, nativeOnly: true, identity: taskIdentity("dev")});
         }
         for (const attempt of attempts.values()) {
             await stopAttemptProcesses(attempt);

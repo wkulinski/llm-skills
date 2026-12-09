@@ -63,11 +63,11 @@ export function createDocker(dependencies, configuration) {
         if (values[imageKey]) { env[imageKey] = values[imageKey]; }
         const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
         if (database) { env[ATTEMPT_ENV] = attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}); }
-        return {...env, ...extra};
+        return {...env, ...extra, COMPOSE_PROFILES: configuration.stack.profiles[kind].join(",")};
     }
 
     function composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, includeDatabase = true,
-        mode = "local", environmentFiles = stackEnvironmentFiles(worktree, kind)} = {}) {
+        mode = "local", environmentFiles = stackEnvironmentFiles(worktree, kind), profiles = configuration.stack.profiles[kind]} = {}) {
         if (!["local", "ci"].includes(mode)) { throw new Error("Compose mode must be local or ci."); }
         const definition = configuration.stack.composeFiles[kind];
         const files = [...definition[mode], ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
@@ -77,7 +77,7 @@ export function createDocker(dependencies, configuration) {
         if (database) { files.push(database.filename); }
         const envFiles = environmentFiles.filter(existsSync);
         return [...files.flatMap(file => ["-f", file]), ...envFiles.flatMap(file => ["--env-file", file]),
-            "--project-name", projectName(issue, kind)];
+            "--project-name", projectName(issue, kind), ...profiles.flatMap(profile => ["--profile", profile])];
     }
 
     // Docker can leave a stopped container without endpoints after a failed port
@@ -93,7 +93,7 @@ export function createDocker(dependencies, configuration) {
         if (!definition || definition.external) { return; }
         const network = snapshots.find(item => item.type === "network" && item.value.Name === (definition.name ?? `${projectName(issue, kind)}_default`));
         if (!network) { return; }
-        const profiles = args.filter((_, index) => args[index - 1] === "--profile");
+        const profiles = [...configuration.stack.profiles[kind], ...args.filter((_, index) => args[index - 1] === "--profile")];
         const state = readRegistry(managementPaths(worktree)), owner = state.installationId;
         const environment = findEnvironment(state, issue);
         let restored = false;
@@ -199,7 +199,8 @@ export function createDocker(dependencies, configuration) {
             labels: ownershipLabels(model.services[name].labels),
         }]));
         const generation = readDatabaseGeneration(worktree, issue, kind);
-        const projection = {version: 1, project: projectName(issue, kind), services,
+        const profiles = [...new Set(configuration.stack.profiles[kind])].sort();
+        const projection = {version: 1, project: projectName(issue, kind), services, ...(profiles.length ? {profiles} : {}),
             network: {name: model.networks.default.name, labels: ownershipLabels(model.networks.default.labels)},
             database: generation ? Object.fromEntries(["name", "createdAt", "protocol", "installationId", "attemptId", "role", "kind", "issue"].map(key => [key, generation[key]])) : null};
         return {version: 1, sha256: createHash("sha256").update(JSON.stringify(projection)).digest("hex")};
@@ -208,10 +209,10 @@ export function createDocker(dependencies, configuration) {
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
     async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, ...options} = {}) {
-        const args = composeArguments(worktree, issue, kind, edgeEnabled, options);
+        const args = composeArguments(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options});
         let result;
         try {
-            result = await exec("docker", ["compose", ...args, "--profile", "*", "config", "--format", "json"], {
+            result = await exec("docker", ["compose", ...args, "config", "--format", "json"], {
                 cwd: worktree, env: composeEnvironment(worktree, issue, kind, env, options), allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
@@ -669,7 +670,8 @@ export function createDocker(dependencies, configuration) {
             throw new Error("PostgreSQL network endpoint changed.");
         }
         const password = application.environment?.[binding.application.passwordEnvironment];
-        const templatePassword = process.env[binding.template.passwordEnvironment] ?? service.environment?.[binding.template.passwordEnvironment];
+        const templateKey = binding.template?.passwordEnvironment;
+        const templatePassword = templateKey ? process.env[templateKey] ?? service.environment?.[templateKey] : undefined;
         return {id: item.id, endpoint: endpoint.EndpointID, network: network.id, address: endpoint.IPAddress,
             image: item.value.Image, password, templatePassword};
     }

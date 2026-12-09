@@ -78,14 +78,15 @@ export function createEngine(configuration, {managementRoot, callerRoot, configF
             const capability = capabilityByCommand[command];
             if (capability && !configuration.capabilities[capability]) { throw new Error(`Disabled multienv feature: ${capability}.`); }
             if (args.length && ["prepare", "up", "testStart", "testStop"].includes(command)) {
+                configuration.assertIssue(args[0]);
                 configuration.ports(args[0]);
             }
             // Validate roots again before effects.
             if (managingCheckout !== dependencies.git.managementPaths(callerRoot, {create: false}).main) { throw new Error("Managing checkout changed."); }
             if (command === "guardRuntime") { return lifecycle.guardRuntime(paths, ...args); }
             if (command === "dependencyInvalidate") { return dependencies.commands.invalidateDependencies(caller, args[0]); }
-            if (command === "checkConfig") { return checkConfiguration(dependencies, configuration, paths); }
             await dependencies.commands.validate(managingCheckout);
+            if (command === "checkConfig") { return checkConfiguration(dependencies, configuration, paths); }
             const templateActions = {templateBuild: dependencies.templates.buildTemplate, templateBuildForIssue: dependencies.templates.buildForIssue,
                 templateList: dependencies.templates.readTemplates, templateGc: dependencies.templates.gc};
             const createsState = !readOnly.includes(command) && !(command === "testStart" && args[1]?.onDemand);

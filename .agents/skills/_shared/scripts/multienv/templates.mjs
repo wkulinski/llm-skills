@@ -24,7 +24,7 @@ export function createTemplates(dependencies, configuration) {
 
     async function run(command, args, options = {}) {
         try {
-            return (await exec(command, args, options)).stdout;
+            return await exec(command, args, options);
         } catch (error) {
             assertLocksHeld();
             if (error instanceof AbortError) { throw error; }
@@ -163,7 +163,7 @@ export function createTemplates(dependencies, configuration) {
     async function buildForIssue(paths, issue, notify) {
         const commit = dependencies.git.issueCommit(paths.main, configuration.assertIssue(issue));
         const templates = [];
-        for (const kind of ["dev", "test"]) {
+        for (const kind of ["dev", "test"].filter(kind => configuration.templates.kinds[kind])) {
             templates.push(await buildTemplate(paths, commit, kind, notify));
         }
         return {commit, templates};
@@ -218,7 +218,7 @@ export function createTemplates(dependencies, configuration) {
             }, observe);
             if (base) { await copyTemplateBase(paths, base, identity, installationId, resource, attempt, ops, command); }
             if (declaration.seedComposeFile) {
-                const names = (await compose(["config", "--services"], {log: undefined})).split(/\s+/).filter(Boolean);
+                const names = (await compose(["config", "--services"], {log: undefined})).stdout.split(/\s+/).filter(Boolean);
                 const definition = composeDefinition(binding, identity, resource, names);
                 writeFileSync(composeFile, JSON.stringify(definition), {mode: 0o600});
             }
@@ -448,7 +448,7 @@ export function createTemplates(dependencies, configuration) {
 
     async function assertBuildStack(ops, args, env, cwd, binding, identity, resource) {
         const rendered = await ops.command("docker", [...args, "config", "--format", "json"], {env, cwd});
-        const model = JSON.parse(rendered), database = model.services?.[binding.service];
+        const model = JSON.parse(rendered.stdout), database = model.services?.[binding.service];
         const labels = resourceLabels({...resource, role: "template-task"});
         const mounts = database?.volumes ?? [];
         if (!database || database.image !== identity.image || mounts.length !== 1 || mounts[0].target !== binding.mountPath

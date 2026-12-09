@@ -49,8 +49,10 @@ export async function checkConfiguration({docker, commands, edge, callerRoot, ex
 
     await probe("git --version", "git", ["--version"]);
     await probe("flock --version", "flock", ["--version"]);
-    await probe("docker compose version", "docker", ["compose", "version"]);
-    await probe("docker info", "docker", ["info", "--format", "{{.ServerVersion}}"]);
+    if (["dev", "test", "templates", "edge"].some(feature => configuration.features[feature])) {
+        await probe("docker compose version", "docker", ["compose", "version"]);
+        await probe("docker info", "docker", ["info", "--format", "{{.ServerVersion}}"]);
+    }
     await probe("gh auth status", "gh", ["auth", "status"]);
     for (const [feature, tool] of [["cmm", "codebase-memory-mcp"], ["serena", "serena"], ["phpactor", "phpactor"]]) {
         if (configuration.features[feature]) {
@@ -80,7 +82,7 @@ export async function checkConfiguration({docker, commands, edge, callerRoot, ex
                 for (const mode of ["local", "ci"]) {
                     const description = `${kind} ${mode}${edgeEnabled ? " with edge" : ""}`;
                     const model = await docker.composeModel(callerRoot, issue, kind, edgeEnabled,
-                        {mode, includeEnvironment: false, includeDatabase: false, environmentFiles});
+                        {mode, profiles: configuration.stack.profiles[kind], includeEnvironment: false, includeDatabase: false, environmentFiles});
                     checkStack(configuration, model, issue, kind, description);
                     stacks.push(description);
                 }

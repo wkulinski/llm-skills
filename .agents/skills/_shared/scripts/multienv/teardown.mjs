@@ -425,7 +425,8 @@ export function createTeardown(dependencies, configuration) {
             catch (error) { residuals.push({id: item.id, name: item.value.Name?.replace(/^\//, "") ?? item.id, kind: containerProjectKind(item, issue), reason: error.message}); }
         }
         const test = running.filter(item => containerProjectKind(item, issue) === "test");
-        if (test.length && !test.some(item => item.labels["com.docker.compose.service"] === configuration.stack.services.test.application)) {
+        const testApplication = configuration.stack.services.test?.application;
+        if (test.length && (!testApplication || !test.some(item => item.labels["com.docker.compose.service"] === testApplication))) {
             addMissingTestAppResiduals(test, residuals);
         }
         const state = kind => snapshot.inspectionErrors.some(error => error.kind === null || error.kind === kind) ? "unknown"

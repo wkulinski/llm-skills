@@ -17,19 +17,20 @@ const evidence = {
     wrappers: array({path: "path", marker: "string"}),
     qualificationHook: optional("identifier"), readinessHook: optional("identifier"),
 };
+const operation = choice("prepareWorkspace", "prepareFiles", "environmentFiles", "ensureImage", "initializeCaches", "devDependencies", "testDependencies", "migrateDatabase", "prepareDatabase", "templateSeed");
 const schema = {
     version: choice(1),
     git: {baseRef: "string", branchPrefix: "string", branchName: "string"},
     worktreesDirectory: "path", namespace: "name", marker: "path", labelPrefix: "string",
     attemptEnvironment: "environment", maxIssue: "positive",
-    names: {envAlias: "string", projectBase: "string", projectName: "string", templateVolumeName: "string", localAddress: "string", tailnetAddress: "string"},
+    names: {envAlias: "string", projectBase: "string", projectName: "string", templateVolumeName: "string", localAddress: optional("string"), tailnetAddress: optional("string")},
     ports: {base: "nonnegative", issueStep: "positive", offsets: record("nonnegative"), dev: array("identifier"), test: array("identifier")},
     features: {dev: "boolean", test: "boolean", templates: "boolean", edge: "boolean", cmm: "boolean", serena: "boolean", phpactor: "boolean", github: optional("boolean"), plans: "boolean"},
     stack: {
         composeFiles: kinds({local: array("path"), ci: array("path"), edge: array("path")}),
         environmentFiles: kinds(array("path")), unsetEnvironment: array("environment"), profiles: kinds(array("name")),
-        imageTag: kinds("string"), imageInputs: kinds(array("path")), readiness: kinds("string"),
-        services: kinds({database: "name", application: "name", web: "name"}),
+        imageTag: kinds(optional("string")), imageInputs: kinds(array("path")), readiness: kinds(optional("string")),
+        services: kinds(optional({database: "name", application: "name", web: "name"})),
         volumes: kinds(array("name")), sharedVolumes: array("name"), sharedNetworks: array("name"),
         imageEnvironment: kinds("environment"),
     },
@@ -37,17 +38,44 @@ const schema = {
         copy: array("path"), copyIfMissing: array("path"), links: array({source: "path", target: "path"}),
         environmentFiles: array({path: "path", template: "string"}), generatedDirectories: array("path"),
     },
-    commands: array({id: "identifier", operation: choice("prepareWorkspace", "prepareFiles", "environmentFiles", "ensureImage", "initializeCaches", "devDependencies", "testDependencies", "migrateDatabase", "prepareDatabase", "templateSeed"),
+    commands: array({id: "identifier", operation: optional(operation), operations: optional(array(operation)),
         mode: choice("service", "host", "hook"), kind: optional(choice("dev", "test")), when: optional(choice("cold")),
         service: optional("name"), action: optional(choice("exec", "run")), user: optional("string"), env: optional(record("text")),
-        args: optional(array("text")), hook: optional("identifier"), completion: "string", resume: "string", evidence: optional(evidence)}),
-    database: optional({driver: choice("postgresql"), kinds: kinds({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: credentials})}),
-    templates: optional({projectName: "string", imageTag: "string", kinds: kinds({composeFile: "path", seedComposeFile: optional("path"), migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})})}),
+        args: optional(array("text")), hook: optional("identifier"), completion: optional("string"), resume: optional("string"), evidence: optional(evidence)}),
+    database: optional({driver: choice("postgresql"), kinds: kinds(optional({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: optional(credentials)}))}),
+    templates: optional({projectName: "string", imageTag: "string", kinds: kinds(optional({composeFile: "path", seedComposeFile: optional("path"), migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})}))}),
     edge: optional({composeFile: "path", projectName: "name", service: "name", stateVolume: "name", network: "name", configDirectory: "path", configEnvironment: "environment", webAlias: "string", webPort: "port"}),
     hooks: optional({module: "path"}), launcherName: optional("string"), migrationPaths: array("pattern"),
 };
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+// Merge only declared defaults. Explicit invalid values and unknown fields still reach the schema.
+function withDefaults(value, defaults) {
+    if (value === undefined) { return defaults; }
+    if (!object(value) || !object(defaults)) { return value; }
+    return {...defaults, ...Object.fromEntries(Object.entries(value).map(([key, entry]) =>
+        [key, Object.hasOwn(defaults, key) ? withDefaults(entry, defaults[key]) : entry]))};
+}
+
+function projectDefaults(input) {
+    const namespace = typeof input?.namespace === "string" ? input.namespace : "";
+    const stacks = {local: [], ci: [], edge: []};
+    return withDefaults(input, {
+        git: {branchPrefix: "issue/", branchName: "issue/{issue}-{slug}"},
+        worktreesDirectory: ".worktree", maxIssue: Number.MAX_SAFE_INTEGER,
+        labelPrefix: `com.${namespace}.`, marker: `.${namespace}-env`,
+        attemptEnvironment: `MULTIENV_${namespace.replace(/[^A-Za-z0-9_]/g, "_").toUpperCase()}_ATTEMPT`,
+        names: {envAlias: "i{issue}", projectBase: `${namespace}-{alias}`, projectName: "{projectBase}-{kind}",
+            templateVolumeName: `${namespace}-tpl-{kind}-{key}`},
+        features: {dev: false, test: false, templates: false, edge: false, cmm: false, serena: false, phpactor: false, plans: false},
+        ports: input?.ports === undefined ? {base: 0, issueStep: 1, offsets: {}, dev: [], test: []} : {dev: [], test: []},
+        stack: {composeFiles: kinds(stacks), services: {}, volumes: kinds([]), environmentFiles: kinds([]),
+            profiles: kinds([]), imageTag: {}, imageInputs: kinds([]), readiness: {}, imageEnvironment: {dev: "APP_IMAGE", test: "APP_IMAGE_TEST"},
+            sharedVolumes: [], sharedNetworks: [], unsetEnvironment: []},
+        workspace: {copy: [], copyIfMissing: [], links: [], environmentFiles: [], generatedDirectories: []},
+        commands: [], migrationPaths: [],
+    });
+}
 const safePath = value => !path.posix.isAbsolute(value) && !value.includes("\\") && !/[\x00-\x1f]/.test(value)
     && value.split("/").every(part => part && part !== "." && part !== "..");
 const predicates = {
@@ -115,7 +143,11 @@ function semanticErrors(data, errors) {
         templateVolumeName: [["kind", "key"], ["kind", "key"]], localAddress: [["issue", "alias", ...Object.keys(data.ports.offsets).filter(name => name !== "_comment").map(name => `port.${name}`)], []],
         tailnetAddress: [["nodeName", "issue", "alias", ...Object.keys(data.ports.offsets).filter(name => name !== "_comment").map(name => `port.${name}`)], ["nodeName"]],
     };
-    for (const [name, [tokens, required]] of Object.entries(allowed)) { checkTemplate(data.names[name], `$.names.${name}`, tokens, required, errors); }
+    for (const [name, [tokens, required]] of Object.entries(allowed)) {
+        if (data.names[name] !== undefined) { checkTemplate(data.names[name], `$.names.${name}`, tokens, required, errors); }
+    }
+    if ((data.features.dev || data.features.test) && !data.names.localAddress) { add("$.names.localAddress", "Enabled stack requires a local address."); }
+    if (data.features.edge && !data.names.tailnetAddress) { add("$.names.tailnetAddress", "Enabled edge requires a tailnet address."); }
     issuePattern(data.names.envAlias, "$.names.envAlias", errors);
     if (!safePath(data.names.envAlias.replace("{issue}", "7"))) { add("$.names.envAlias", "Expected a safe directory alias."); }
     if (!variables(data.names.projectBase).some(name => ["issue", "alias"].includes(name))) { add("$.names.projectBase", "Project base must identify the issue."); }
@@ -131,39 +163,7 @@ function semanticErrors(data, errors) {
             if (!/^[a-z0-9][a-z0-9_.-]*$/.test(renderTemplate(data.names[name], samples))) { add(`$.names.${name}`, "Expected a valid resource name."); }
         }
     }
-    const offsets = Object.entries(data.ports.offsets).filter(([name]) => name !== "_comment");
-    if (!offsets.length) { add("$.ports.offsets", "At least one named port is required."); }
-
-    for (const [name, offset] of offsets) {
-        const field = `$.ports.offsets.${name}`, first = data.ports.base + data.ports.issueStep + offset;
-        if (!Number.isSafeInteger(first) || first < 1 || first > 65535) { add(field, "Port for issue 1 is outside 1..65535."); }
-        if (offsets.some(([other, value]) => other !== name && (offset - value) % data.ports.issueStep === 0
-            && Math.abs(offset - value) / data.ports.issueStep < data.maxIssue)) { add(field, "Port collides with another named port or issue."); }
-    }
-    for (const kind of ["dev", "test"]) {
-        checkTemplate(data.stack.imageTag[kind], `$.stack.imageTag.${kind}`, ["kind", "hash"], [], errors);
-        checkTemplate(data.stack.readiness[kind], `$.stack.readiness.${kind}`, ["issue", "alias", ...offsets.map(([name]) => `port.${name}`)], [], errors);
-        if (variables(data.stack.imageTag[kind]).includes("hash") && !data.stack.imageInputs[kind].length) { add(`$.stack.imageInputs.${kind}`, "Image hash requires declared input paths."); }
-        const names = data.ports[kind];
-        if (new Set(names).size !== names.length || names.some(name => !offsets.some(([key]) => key === name))) { add(`$.ports.${kind}`, "Duplicate or unknown named port."); }
-        if (data.features[kind] && !names.length) { add(`$.ports.${kind}`, "Enabled environment requires ports."); }
-        if (data.features[kind] && (!data.stack.composeFiles[kind].local.length || !data.stack.composeFiles[kind].ci.length)) { add(`$.stack.composeFiles.${kind}`, "Enabled environment requires local and CI Compose files."); }
-    }
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.$/.test(data.labelPrefix)) { add("$.labelPrefix", "Expected a label prefix ending with a dot."); }
-    const runtime = data.features.dev || data.features.test || data.features.templates;
-    if (runtime && !data.database) { add("$.database", "Database binding is required for enabled stacks or templates."); }
-    if (data.database) {
-        for (const kind of ["dev", "test"]) {
-            if (!data.stack.volumes[kind].includes(data.database.kinds[kind].volumeKey)) { add(`$.database.kinds.${kind}.volumeKey`, "Database volume must be declared in stack.volumes."); }
-        }
-    }
-    if (data.features.templates && !data.templates) { add("$.templates", "Template build configuration is required."); }
-    if (data.templates) {
-        checkTemplate(data.templates.projectName, "$.templates.projectName", ["key", "kind", "commit"], ["key"], errors);
-        checkTemplate(data.templates.imageTag, "$.templates.imageTag", ["commit", "kind"], ["commit", "kind"], errors);
-    }
-    if (data.features.edge && !data.edge) { add("$.edge", "Enabled edge requires its separate stack configuration."); }
-    if (data.edge) { checkTemplate(data.edge.webAlias, "$.edge.webAlias", ["issue", "alias"], [], errors); }
+    validateStacks(data, add, errors);
     data.workspace.environmentFiles.forEach((file, index) => {
         const keys = new Set();
         for (const line of file.template.split("\n")) {
@@ -173,15 +173,82 @@ function semanticErrors(data, errors) {
             keys.add(key);
         }
     });
+    validateCommands(data, add);
+}
+
+function validateStacks(data, add, errors) {
+    const offsets = Object.entries(data.ports.offsets).filter(([name]) => name !== "_comment");
+    if (!offsets.length && (data.features.dev || data.features.test)) { add("$.ports.offsets", "At least one named port is required."); }
+
+    for (const [name, offset] of offsets) {
+        const field = `$.ports.offsets.${name}`, first = data.ports.base + data.ports.issueStep + offset;
+        if (!Number.isSafeInteger(first) || first < 1 || first > 65535) { add(field, "Port for issue 1 is outside 1..65535."); }
+        if (offsets.some(([other, value]) => other !== name && (offset - value) % data.ports.issueStep === 0
+            && Math.abs(offset - value) / data.ports.issueStep < data.maxIssue)) { add(field, "Port collides with another named port or issue."); }
+    }
+    for (const kind of ["dev", "test"]) {
+        const tag = data.stack.imageTag[kind], readiness = data.stack.readiness[kind];
+        if (tag) {
+            checkTemplate(tag, `$.stack.imageTag.${kind}`, ["kind", "hash"], [], errors);
+            if (variables(tag).includes("hash") && !data.stack.imageInputs[kind].length) { add(`$.stack.imageInputs.${kind}`, "Image hash requires declared input paths."); }
+        } else if (data.features[kind]) { add(`$.stack.imageTag.${kind}`, "Enabled stack requires an image tag."); }
+        if (readiness) { checkTemplate(readiness, `$.stack.readiness.${kind}`, ["issue", "alias", ...offsets.map(([name]) => `port.${name}`)], [], errors); }
+        else if (kind === "dev" && data.features.dev) { add("$.stack.readiness.dev", "DEV requires an HTTP readiness address."); }
+        if ((data.features[kind] || data.templates?.kinds[kind]) && !data.stack.services[kind]) { add(`$.stack.services.${kind}`, "Missing service roles."); }
+        const names = data.ports[kind];
+        if (new Set(names).size !== names.length || names.some(name => !offsets.some(([key]) => key === name))) { add(`$.ports.${kind}`, "Duplicate or unknown named port."); }
+        if (data.features[kind] && !names.length) { add(`$.ports.${kind}`, "Enabled environment requires ports."); }
+        if (data.features[kind] && (!data.stack.composeFiles[kind].local.length || !data.stack.composeFiles[kind].ci.length)) { add(`$.stack.composeFiles.${kind}`, "Enabled environment requires local and CI Compose files."); }
+    }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.$/.test(data.labelPrefix)) { add("$.labelPrefix", "Expected a label prefix ending with a dot."); }
+    validateDatabaseBindings(data, add, errors);
+    if (data.features.edge && !data.edge) { add("$.edge", "Enabled edge requires its separate stack configuration."); }
+    if (data.edge) { checkTemplate(data.edge.webAlias, "$.edge.webAlias", ["issue", "alias"], [], errors); }
+}
+
+function validateDatabaseBindings(data, add, errors) {
+    const runtime = data.features.dev || data.features.test || data.features.templates;
+    if (runtime && !data.database) { add("$.database", "Database binding is required for enabled stacks or templates."); }
+    if (data.database) {
+        for (const kind of ["dev", "test"]) {
+            const binding = data.database.kinds[kind];
+            if (!binding) {
+                if (data.features[kind] || data.templates?.kinds[kind]) { add(`$.database.kinds.${kind}`, "Missing PostgreSQL binding."); }
+                continue;
+            }
+            if (data.templates?.kinds[kind] && !binding.template) { add(`$.database.kinds.${kind}.template`, "Missing template credentials."); }
+            if (!data.stack.volumes[kind].includes(binding.volumeKey)) { add(`$.database.kinds.${kind}.volumeKey`, "Database volume must be declared in stack.volumes."); }
+        }
+    }
+    if (data.features.templates && !data.templates) { add("$.templates", "Template build configuration is required."); }
+    if (data.features.templates && data.templates) {
+        const kinds = ["dev", "test"];
+        for (const kind of kinds.filter(kind => data.features[kind])) {
+            if (!data.templates.kinds[kind]) { add(`$.templates.kinds.${kind}`, "Enabled stack requires its template configuration."); }
+        }
+        if (!kinds.some(kind => data.templates.kinds[kind])) { add("$.templates.kinds", "At least one template kind is required."); }
+    }
+    if (data.templates) {
+        checkTemplate(data.templates.projectName, "$.templates.projectName", ["key", "kind", "commit"], ["key"], errors);
+        checkTemplate(data.templates.imageTag, "$.templates.imageTag", ["commit", "kind"], ["commit", "kind"], errors);
+    }
+}
+
+function validateCommands(data, add) {
     const ids = new Map();
     data.commands.forEach((command, index) => {
         const field = `$.commands[${index}]`;
+        const operations = command.operations ?? [command.operation];
+        if ((command.operation === undefined) === (command.operations === undefined) || !operations.length || new Set(operations).size !== operations.length) {
+            add(`${field}.operations`, "Provide operation or a nonempty list of distinct operations.");
+        }
         const previous = ids.get(command.id) ?? [];
-        const dependencyOperations = ["devDependencies", "testDependencies"];
-        const sharedStage = command.evidence && dependencyOperations.includes(command.operation)
-            && previous.every(other => other.evidence && other.operation !== command.operation && dependencyOperations.includes(other.operation));
-        if (previous.length && !sharedStage) { add(`${field}.id`, "Duplicate step identifier."); }
-        ids.set(command.id, [...previous, command]);
+        const dependencies = ["devDependencies", "testDependencies"];
+        if (previous.length && !(command.evidence && operations.every(op => dependencies.includes(op))
+            && previous.every(other => other.evidence && dependencies.includes(other.operation) && !operations.includes(other.operation)))) {
+            add(`${field}.id`, "Duplicate step identifier.");
+        }
+        ids.set(command.id, [...previous, ...operations.map(operation => ({operation, evidence: command.evidence}))]);
         if (command.mode === "hook") {
             if (!command.hook) { add(`${field}.hook`, "Hook command requires an export name."); }
             if (!data.hooks?.module) { add(`${field}.hook`, "Hook command requires hooks.module."); }
@@ -194,8 +261,8 @@ function semanticErrors(data, errors) {
                 for (const key of ["service", "action", "user"]) { if (command[key] !== undefined) { add(`${field}.${key}`, "Field is not valid for host commands."); } }
             }
         }
-        if (command.operation === "devDependencies" && command.kind === "test" || command.operation === "testDependencies" && command.kind === "dev") { add(`${field}.kind`, "Dependency operation conflicts with environment kind."); }
-        if (command.when && !["devDependencies", "testDependencies", "prepareDatabase", "templateSeed"].includes(command.operation)) { add(`${field}.when`, "Cold condition requires a database or dependency operation."); }
+        if (operations.includes("devDependencies") && command.kind === "test" || operations.includes("testDependencies") && command.kind === "dev") { add(`${field}.kind`, "Dependency operation conflicts with environment kind."); }
+        if (command.when && operations.some(op => !["devDependencies", "testDependencies", "prepareDatabase", "templateSeed"].includes(op))) { add(`${field}.when`, "Cold condition requires a database or dependency operation."); }
         const outputs = command.evidence?.sharedDirectories ?? [];
         if (outputs.some((output, position) => outputs.some((other, otherPosition) =>
             position !== otherPosition && (output === other || output.startsWith(`${other}/`))))) {
@@ -268,7 +335,7 @@ function namingPolicy(data) {
         return data.workspace.environmentFiles.map(file => ({path: file.path, content: renderTemplate(file.template, values)}));
     };
     return {assertIssue, envAlias, projectBase, projectName, portFor, ports, branchSlug, branchName: (issue, title) => renderTemplate(data.git.branchName, {issue: assertIssue(issue), slug: branchSlug(title)}),
-        matchesBranch, issueFromAlias, localAddress: issue => address(data.names.localAddress, issue), tailnetAddress: (nodeName, issue) => {
+        matchesBranch, issueFromAlias, localAddress: issue => data.names.localAddress ? address(data.names.localAddress, issue) : null, tailnetAddress: (nodeName, issue) => {
             if (!nodeName) { throw new Error("Tailnet node name is required."); } return address(data.names.tailnetAddress, issue, nodeName);
         }, templateVolumeName, targetsTemplateProcess, isMigrationPath, migrationChanges, environmentFile};
 }
@@ -277,10 +344,16 @@ export class ConfigurationError extends Error {
 }
 export function validateConfiguration(input) {
     const errors = [];
-    inspect(input, schema, "$", errors);
-    if (!errors.length) { semanticErrors(input, errors); }
+    const resolved = projectDefaults(input);
+    inspect(resolved, schema, "$", errors);
+    if (!errors.length) { semanticErrors(resolved, errors); }
     if (errors.length) { return {valid: false, configuration: null, errors}; }
-    const data = freeze(JSON.parse(JSON.stringify(input))), naming = namingPolicy(data);
+    resolved.commands = resolved.commands.flatMap(command => {
+        if (!command.operations) { return [command]; }
+        const {operations, ...shared} = command;
+        return operations.map(operation => ({...shared, operation}));
+    });
+    const data = freeze(JSON.parse(JSON.stringify(resolved))), naming = namingPolicy(data);
     // Older declarations can still be read. GitHub is always built in.
     const {github: _legacyGitHub, ...features} = data.features;
     const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});

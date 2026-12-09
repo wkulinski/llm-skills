@@ -1,5 +1,5 @@
 import {readFileSync} from "node:fs";
-const raw = () => JSON.parse(readFileSync(new URL("../../../.agents/skills/multienv/templates/multienv.dist.json", import.meta.url), "utf8"));
+const raw = () => JSON.parse(readFileSync(new URL("./legacy-v1.json", import.meta.url), "utf8"));
 
 export function collecta() {
     const data = raw();

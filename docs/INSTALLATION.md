@@ -75,7 +75,7 @@ files and seed data. Keep the whole directory and executable modes.
 SKILLS_ROOT="$(pwd)/.agents/skills"
 node "$SKILLS_ROOT/multienv/scripts/cli.mjs" --help
 node "$SKILLS_ROOT/multienv/scripts/cli.mjs" init-config
-# Fill in .agents/config/multienv.json and prepare your Compose input files.
+# Set namespace and git.baseRef. Add Compose inputs when enabling DEV or TEST.
 node "$SKILLS_ROOT/multienv/scripts/cli.mjs" check-config
 ```
 

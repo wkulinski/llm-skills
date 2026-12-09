@@ -5,25 +5,35 @@ rozwiązuje ścieżkę od checkoutu wywołującego. Wszystkie deklarowane ście�
 względne wobec projektu, bez segmentów `..`. Poszczególne rodzaje konfiguracji
 poniżej określają, którego checkoutu dotyczą.
 
-Na Linuksie potrzebujesz Node.js 22+, Git, `flock`, Docker z Compose v2 oraz
-zalogowanego `gh`. `features.cmm`, `features.serena` i `features.phpactor`
-wymagają odpowiednio `codebase-memory-mcp`, `serena` i `phpactor` z checkoutu
-zarządzającego, przez `BIN_PATH` lub `PATH`. Phpactor używa konfiguracji
-`.phpactor.json` w worktree, a Tailscale działa przez zadeklarowaną usługę Compose.
+## Minimalny manifest
+
+```json
+{
+  "version": 1,
+  "namespace": "example",
+  "git": {"baseRef": "origin/main"}
+}
+```
+
+`init-config` tworzy ten plik do pracy z worktree. Ustaw nazwę projektu
+i zdalną gałąź bazową. Domyślna gałąź issue to `issue/{issue}-{slug}`,
+a katalog to `.worktree/i{issue}`. Pominięte funkcje są wyłączone.
+Na Linuksie podstawowe polecenia korzystają z Node.js 22+, Git, `flock` i `gh`.
 
 ```bash
 node "$SKILLS_ROOT/multienv/scripts/cli.mjs" init-config
-# Uzupełnij plik zgodnie z rzeczywistym stosem projektu.
 node "$SKILLS_ROOT/multienv/scripts/cli.mjs" check-config
 ```
 
-`init-config` kopiuje [neutralny szablon](../templates/multienv.dist.json) do
-wybranego pliku i odmawia nadpisania istniejącego. `check-config` odczytuje JSON,
-sprawdza narzędzia i autoryzację GitHub, renderuje lokalne oraz CI warianty Compose
-dla aktywnych rodzajów stosu i sprawdza model edge. Do renderowania używa
-tymczasowych kopii deklarowanych plików środowiska. Nie uruchamia poleceń
-projektu. Przygotuj pliki wejściowe Compose, których później użyje `prepareFiles`,
-przed sprawdzeniem. [Przykładowy projekt](../examples/project/README.md).
+`init-config` zachowuje istniejący plik. `check-config` waliduje JSON, importuje
+zaufany moduł `hooks.module` z checkoutu zarządzającego i sprawdza eksporty
+wskazane przez kroki oraz ich dowody. Import wykonuje kod na najwyższym
+poziomie modułu. Operacje projektu umieść w ciałach eksportowanych funkcji.
+Następnie CLI sprawdza narzędzia aktywnych funkcji i sesję GitHub. Przy DEV,
+TEST, szablonach lub edge sprawdza też Docker z Compose. Dla aktywnych stosów
+renderuje warianty lokalne i CI z zadeklarowanymi profilami oraz sprawdza model
+edge, jeśli go włączono. Przygotuj wejściowe pliki Compose przed kontrolą.
+Renderowanie korzysta z tymczasowych plików env i nie uruchamia usług.
 
 ## Tożsamość i funkcje
 
@@ -34,10 +44,10 @@ przed sprawdzeniem. [Przykładowy projekt](../examples/project/README.md).
 | `git.baseRef`, `git.branchPrefix`, `git.branchName` | Zdalna gałąź bazowa `origin/…`, prefiks i wzór gałęzi issue. `branchName` zawiera `{issue}` i `{slug}`. Slug pochodzi z tytułu issue. |
 | `worktreesDirectory` | Katalog worktree i wspólnego stanu w checkoucie zarządzającym. |
 | `namespace`, `marker`, `labelPrefix`, `attemptEnvironment` | Przestrzeń nazw projektu, katalog znacznika ukończenia na wolumenie, prefiks etykiet Docker zakończony kropką i zmienna identyfikująca próbę szablonu. |
-| `maxIssue` | Górna granica numeru issue, zgodna z zakresem portów. |
+| `maxIssue` | Opcjonalna górna granica numeru issue. Domyślnie dopuszcza dodatnie bezpieczne liczby całkowite JavaScript. Każdy wyliczony port musi mieścić się w zakresie 1–65535. |
 | `names.envAlias`, `names.projectBase`, `names.projectName` | Wzór nazwy worktree z `{issue}`. Baza projektu z `{issue}` lub `{alias}`. Nazwa Compose z `{kind}` oraz identyfikatorem issue, np. `{projectBase}-{kind}`. |
 | `names.templateVolumeName` | Wzór wolumenu publikacji, zawiera `{kind}` i `{key}`. |
-| `names.localAddress`, `names.tailnetAddress` | URI środowiska. Dostępne są `{issue}`, `{alias}`, `{port.<nazwa>}`. Adres tailnet wymaga także `{nodeName}`. |
+| `names.localAddress`, `names.tailnetAddress` | URI środowiska. Adres lokalny jest wymagany dla DEV lub TEST, a tailnet dla edge. Dostępne są `{issue}`, `{alias}`, `{port.<nazwa>}`. Adres tailnet wymaga także `{nodeName}`. |
 | `ports.base`, `ports.issueStep`, `ports.offsets` | Port oblicza się jako `base + issue * issueStep + offsets[nazwa]`. |
 | `ports.dev`, `ports.test` | Nazwy portów sprawdzanych przed aktywacją rodzaju. |
 | `features.dev`, `features.test`, `features.templates`, `features.edge` | Dostępność aktywacji DEV/TEST, katalogu szablonów i usług edge. |
@@ -47,13 +57,19 @@ przed sprawdzeniem. [Przykładowy projekt](../examples/project/README.md).
 
 ## Stos Compose i workspace
 
-Pola z sufiksem `[kind]` definiuje się osobno dla `dev` i `test`.
+Włącz wybrane środowisko, np. `"features": {"test": true}`. Dla aktywnego
+rodzaju podaj `names.localAddress`, formułę i listę portów, lokalne i CI pliki
+Compose, role usług, prywatny wolumen, tag obrazu i wiązanie PostgreSQL.
+DEV wymaga dodatkowo adresu gotowości HTTP. Przy samym TEST sekcje DEV można
+pominąć. Listy profili, plików środowiska, zasobów współdzielonych, poleceń
+i wpisów workspace są domyślnie puste. Pełny manifest obu środowisk zawiera
+[przykładowy projekt](../examples/project/README.md).
 
 | Pole | Znaczenie |
 | --- | --- |
 | `stack.composeFiles[kind].local`, `.ci`, `.edge` | Uporządkowane pliki modelu lokalnego, CI oraz pliki dokładane przy włączonym edge. Ścieżki dotyczą checkoutu stosu. |
 | `stack.environmentFiles[kind]`, `stack.unsetEnvironment` | Kolejne pliki środowiska Compose i nazwy zmiennych usuwanych z odziedziczonego środowiska procesu. |
-| `stack.profiles[kind]` | Profile stosu zadeklarowane dla danego rodzaju. |
+| `stack.profiles[kind]` | Profile aktywne przy kontroli konfiguracji i wywołaniach Compose danego rodzaju, także z hooków. |
 | `stack.services[kind].database`, `.application`, `.web` | Usługi pełniące role bazy, aplikacji i serwera WWW. Kilka ról może wskazywać tę samą usługę. Aplikacja i baza muszą współdzielić dokładnie jedną sieć. |
 | `stack.volumes[kind]`, `stack.sharedVolumes`, `stack.sharedNetworks` | Prywatne klucze wolumenów Compose dla rodzaju oraz fizyczne nazwy zasobów współdzielonych, zachowywanych przy sprzątaniu issue. |
 | `stack.imageEnvironment[kind]` | Zmienna służąca do przekazywania tagu obrazu do Compose. |
@@ -70,7 +86,7 @@ Pola z sufiksem `[kind]` definiuje się osobno dla `dev` i `test`.
 | `database.driver` | `postgresql`. Obowiązkowy przy DEV, TEST lub szablonach. |
 | `database.kinds[kind].volumeKey`, `.mountPath` | Prywatny klucz wolumenu w modelu Compose oraz bezwzględna ścieżka montowania, domyślnie `/var/lib/postgresql`. |
 | `database.kinds[kind].application` | `role`, `database`, `host`, `port` i `passwordEnvironment`, czyli zmienna z konfiguracji usługi aplikacji. Silnik weryfikuje połączenie TCP z właściwym wolumenem, adresem i sesją. |
-| `database.kinds[kind].template` | `role`, `database`, `passwordEnvironment`. Hasło budowy idzie ze środowiska procesu. |
+| `database.kinds[kind].template` | `role`, `database`, `passwordEnvironment`. Wiązanie jest wymagane przy zadeklarowanym szablonie tego rodzaju. Hasło budowy pochodzi ze środowiska procesu. |
 | `templates.projectName`, `templates.imageTag` | Wzór projektu budowy z wymaganym `{key}` i opcjonalnym `{kind}` lub `{commit}`. Tag obrazu aplikacji budowy zawiera `{commit}` i `{kind}`. |
 | `templates.kinds[kind].composeFile`, `.seedComposeFile` | Z pierwszego pliku z drzewa Git silnik czyta literalny tag PostgreSQL. Opcjonalny drugi plik deklaruje usługi zasiewania, które wykonuje `templateSeed`. Nie może dodawać publicznych portów, obcych sieci ani lokalnych wolumenów w stosie budowy. |
 | `templates.kinds[kind].migrationPaths`, `.seedPaths` | Wyrażenia regularne ścieżek migracji i uporządkowane obiekty `{path, optional?}` wejść seed, używane do odcisku klucza publikacji w Git. |
@@ -81,7 +97,11 @@ Pola z sufiksem `[kind]` definiuje się osobno dla `dev` i `test`.
 
 ## Polecenia i dowody instalatorów
 
-Każdy wpis `commands[]` ma `id`, `operation`, `mode`, `completion` oraz `resume`.
+Każdy wpis `commands[]` ma `id`, `mode` oraz jedno z pól: `operation` albo
+`operations`. Wspólnemu instalatorowi DEV i TEST ustaw
+`"operations": ["devDependencies", "testDependencies"]`. Podaj argumenty i
+`evidence` raz. Każda operacja wykonuje wybrane kroki w kolejności z listy.
+Opcjonalne opisy `completion` i `resume` mogą objaśniać wynik lub wznowienie.
 `kind` może ograniczać wywołanie do `dev` lub `test`, a `when: "cold"` ogranicza
 do zimnej bazy operacje zależności, `prepareDatabase` i `templateSeed`.
 
@@ -105,10 +125,53 @@ Rozwinięcie argumentu nie podlega powłoce.
 
 Hook otrzymuje `issue`, `kind`, `step`, `worktree`, `managementRoot`, `log`,
 `variables`, `run(command, args, options)`, `compose(args, options)`
-oraz `assertActive()`. Hook dowodu otrzymuje też `root` i `runtime` faktycznego
-instalatora. Hook zasiewania ma `issue: null`, rodzaj publikacji oraz
-`compose` tymczasowego projektu. Oczekuj na wywołania. Po zwolnieniu kontekstu
-nie można uruchamiać nowych operacji. Wyjątek zatrzymuje krok, a silnik czeka na
-już rozpoczętą pracę, zanim zwolni blokadę.
+oraz `assertActive()`. Zarówno `run`, jak i `compose` zwracają obiekt
+`{code, stdout, stderr}`, również przy budowie szablonu. Hook dowodu otrzymuje
+też `root` i `runtime` instalatora. Hook zasiewania ma `issue: null`, rodzaj
+publikacji oraz `compose` tymczasowego projektu.
+
+Podczas inicjalizacji rejestr zapisuje identyfikator kroku przed wykonaniem.
+Hook działa pod blokadą operacji. Oczekuj na wywołania. Po zakończeniu hooka
+silnik odmawia nowych zadań i czeka na rozpoczęte przed zwolnieniem blokady.
+Wyjątek zatrzymuje dalsze kroki i zapisuje `lastFailedStage`.
+`prepareFiles` musi atomowo zapisać lokalne nakładki przed pierwszą inspekcją Compose.
+
+Szybka ścieżka TEST wymaga wszystkich plików `readyFiles` dowodów
+`testDependencies` i działających usług. Bez takich dowodów silnik przechodzi
+pełne przygotowanie bazy. `dependency-invalidate <krok>` unieważnia dowody od
+tego kroku i wypisuje ich identyfikatory w kolejności instalacji. Writer usługi
+pochodzi z wybranej instalacji skilla.
+
+## Integracje
+
+`features.plans` włącza odczyt planów z `docs/plans/` oraz wskaźnika
+`var/agent/plan-execute/last-plan.txt`. `resolve --with-plan` pokazuje pierwszy
+otwarty pakiet planu. `destroy` bez `--force` chroni worktree z otwartym pakietem
+i odmawia, gdy potrzebnego dowodu z GitHuba nie uda się odczytać.
+
+`features.edge` włącza polecenie `edge enable|disable`. Projekt deklaruje osobny
+plik Compose określający usługę Tailscale, sieć, trwały wolumen stanu i montowany
+katalog konfiguracji z plikami `authkey` oraz `serve.json`. Katalog rozwiązuje się
+względem checkoutu zarządzającego. Plik klucza ma tryb `0600`. Zapisany stan
+węzła pozwala uruchomić usługę z pustym kluczem. Cel proxy określają
+`edge.webAlias` i `edge.webPort`, a adres publiczny wynika z
+`names.tailnetAddress`. Wyłączenie zatrzymuje usługę i zachowuje wolumen stanu.
+
+Pola `features.cmm`, `features.serena` i `features.phpactor` włączają
+prywatny stan narzędzi pod `var/agent` danego worktree. Silnik rozwiązuje
+`codebase-memory-mcp`, `serena` i `phpactor` w checkoucie zarządzającym przez
+`resolve_tool_cmd` (ustawienie `BIN_PATH` lub `PATH`). Przygotowanie
+worktree kolejkuje CMM przez CLI skilla. Gdy ścieżka worktree jest za długa
+dla gniazda CMM, silnik używa krótszego katalogu procesu z trybem `0700` pod
+`/tmp`. Dane indeksu pozostają w worktree, a `destroy` usuwa katalog procesu
+po jego zatrzymaniu. Dla Phpactora wymagana jest
+`.phpactor.json` w worktree, której zaufanie trafia do jego rejestru XDG.
+
+Klient MCP uruchamia `agent-tool cmm` lub `agent-tool serena` przez CLI skilla
+z katalogiem roboczym przygotowanego worktree. Serena wiąże jego ścieżkę podczas
+startu. Phpactora uruchamia `agent-tool phpactor`. Odczyt efektywnej konfiguracji
+jest dostępny jako `agent-tool phpactor -- config:dump --config-only`. Inne
+polecenia Phpactora podaj po `--` i wykonuj w przygotowanym worktree.
+Argumenty globalne CLI podaj przed `--`.
 
 [Publiczne polecenia i cykl życia](../SKILL.md).

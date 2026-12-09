@@ -207,7 +207,7 @@ export function createResourceAttempts(dependencies, configuration) {
         const request = composeRequest(argv);
         // Strong matches take precedence over a project-only read exemption.
         for (const value of argv) {
-            if (value === identity.volume || value.includes(`source=${identity.volume},`)) { return {resource: identity.volume}; }
+            if (identity.volume && (value === identity.volume || value.includes(`source=${identity.volume},`))) { return {resource: identity.volume}; }
             if (attemptId && value.includes(attemptId)) { return {resource: attemptId}; }
             if (identity.key && configuration.targetsTemplateProcess(value, identity)) { return {resource: identity.key}; }
         }

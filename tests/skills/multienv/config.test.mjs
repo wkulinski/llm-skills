@@ -13,7 +13,7 @@ const TEMPLATE = new URL("../../../.agents/skills/multienv/templates/multienv.di
 const CLI = path.join(ROOT, ".agents/skills/multienv/scripts/cli.mjs");
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true})));
-const raw = () => JSON.parse(readFileSync(TEMPLATE, "utf8"));
+const raw = () => JSON.parse(readFileSync(new URL("../../fixtures/multienv/legacy-v1.json", import.meta.url), "utf8"));
 const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
 function repo(origin) {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-config-")); roots.push(root);
@@ -125,6 +125,62 @@ describe("multienv configuration v1", () => {
         expect(result.status).toBe(1); expect(readFileSync(file, "utf8")).toBe(bytes);
         result = cli(root, ["init-config", "--config", "config/custom.json"]);
         expect(result.status, result.stderr).toBe(0); expect(readFileSync(path.join(root, "config/custom.json"), "utf8")).toBe(bytes);
+    });
+
+    it("prepares a worktree from init-config without a stack or Docker tools", async () => {
+        const root = repo(), remote = repo();
+        git(root, "remote", "add", "origin", remote);
+        expect(cli(root, ["init-config"]).status).toBe(0);
+        const file = path.join(root, ".agents/config/multienv.json");
+        expect(Object.keys(JSON.parse(readFileSync(file, "utf8"))).sort()).toEqual(["git", "namespace", "version"]);
+        const execute = vi.fn(async command => {
+            if (command === "docker") { throw new Error("Docker unavailable"); }
+            return {code: 0, stdout: "", stderr: ""};
+        });
+        const config = loadConfiguration(file);
+        const engine = createEngine(config, {managementRoot: root, callerRoot: root, execute});
+        expect(await engine.run("checkConfig")).toMatchObject({status: "ok", stacks: [], tools: ["git --version", "flock --version", "gh auth status"]});
+        expect(cli(root, ["prepare", "7", "--branch", "issue/7-minimal"]).status).toBe(0);
+        expect(JSON.parse(cli(root, ["resolve", "7"]).stdout)).toMatchObject({environment: "prepared", worktree: path.join(root, ".worktree/i7")});
+    });
+
+    it("accepts a TEST-only binding and preserves per-operation installer order", () => {
+        const data = collecta();
+        data.features = {test: true};
+        delete data.templates;
+        delete data.database.kinds.dev;
+        delete data.database.kinds.test.template;
+        for (const field of Object.values(data.stack)) { delete field.dev; }
+        delete data.ports.dev;
+        const [composer, yarn] = data.commands;
+        const shared = {...composer, operations: ["devDependencies", "testDependencies"]};
+        delete shared.operation;
+        delete shared.completion;
+        delete shared.resume;
+        data.commands = [{id: "start", operation: "testDependencies", mode: "host", args: ["true"]}, shared, yarn];
+        const config = normalizeConfiguration(data);
+        expect(config.commands.filter(c => c.operation === "testDependencies").map(c => c.id)).toEqual(["start", "composer"]);
+        expect(config.commands.filter(c => c.operation === "devDependencies").map(c => c.id)).toEqual(["composer", "yarn"]);
+        expect(config.database.kinds.dev).toBeUndefined();
+        for (const invalid of [{...shared, operation: "devDependencies"}, {...shared, operations: []},
+            {...shared, operations: ["devDependencies", "devDependencies"]}]) {
+            expect(validateConfiguration({...data, commands: [invalid]}).valid).toBe(false);
+        }
+        expect(validateConfiguration({...data, database: {driver: "postgresql", kinds: {}}}).errors)
+            .toContainEqual(expect.objectContaining({path: "$.database.kinds.test"}));
+    });
+
+    it.each(["hook", "qualificationHook", "readinessHook"])("check-config rejects an absent %s before tool probes or state creation", async field => {
+        const root = repo(), data = collecta();
+        const cmd = data.commands[0];
+        if (field === "hook") { data.commands = [{id: "setup", mode: "hook", operation: "prepareWorkspace", hook: "absent"}]; }
+        else { data.commands = [cmd]; cmd.evidence[field] = "absent"; }
+        mkdirSync(path.join(root, "tools/env"), {recursive: true});
+        writeFileSync(path.join(root, data.hooks.module), "export function qualifyComposer() {}\nexport function composerReady() {}");
+        const execute = vi.fn(), engine = createEngine(normalizeConfiguration(data), {managementRoot: root, callerRoot: root, execute});
+        await expect(engine.run("checkConfig")).rejects.toThrow("Missing project hook export: absent");
+        expect(execute).not.toHaveBeenCalled();
+        expect(existsSync(path.join(root, ".worktree"))).toBe(false);
     });
 
     it("requires a validated configuration and keeps it immutable", () => {

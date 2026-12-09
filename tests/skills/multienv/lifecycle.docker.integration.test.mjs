@@ -37,7 +37,7 @@ function write(filename, data, mode = 0o600) {
     writeFileSync(filename, typeof data === "string" ? data : JSON.stringify(data), {mode});
 }
 
-async function fixture({cliOverlay = false} = {}) {
+async function fixture({cliOverlay = false, configure} = {}) {
     const directory = mkdtempSync(path.join(tmpdir(), "multienv-wp9-"));
     const token = randomUUID().slice(0, 12);
     const root = path.join(directory, "consumer");
@@ -62,6 +62,7 @@ async function fixture({cliOverlay = false} = {}) {
             volumes: [{type: "bind", source: installed, target: "/installed", read_only: true}],
         }}});
     }
+    configure?.(root, config);
     write(path.join(root, configFile), config);
 
     const ghLog = path.join(directory, "gh.jsonl");
@@ -215,6 +216,56 @@ function registeredGeneration(f, issue, kind) {
 describe.skipIf(!available && !required)(`installed multienv lifecycle${reason}`, {timeout: 300_000}, () => {
     beforeAll(() => { if (!available) { throw new Error(`MULTIENV_REQUIRE_DOCKER=1${reason}`); } });
 
+    it("starts TEST alone with its declared profile and returns process output to the template hook", async () => {
+        const f = await fixture({configure(root, config) {
+            config.features = {test: true, templates: true};
+            delete config.database.kinds.dev;
+            delete config.templates.kinds.dev;
+            for (const field of Object.values(config.stack)) { delete field.dev; }
+            config.workspace.environmentFiles = config.workspace.environmentFiles.filter(file => file.path.includes("test"));
+            config.stack.profiles.test = ["tools"];
+            const overlay = "compose.tools.json";
+            for (const mode of ["local", "ci"]) { config.stack.composeFiles.test[mode].push(overlay); }
+            write(path.join(root, overlay), {services: {helper: {profiles: ["tools"], image: "busybox:1.37.0-musl",
+                entrypoint: ["sleep", "infinity"]}}});
+            write(path.join(root, "profile-hooks.mjs"), `
+import {seed as seedDatabase} from "./project-hooks.mjs";
+export async function seed(ctx) {
+    await seedDatabase(ctx);
+    const result = await ctx.compose(["exec", "-T", "database", "psql", "-U", "example", "-d", "example", "-Atc", "select 42"]);
+    if (result.code !== 0 || result.stdout !== "42" || typeof result.stderr !== "string") { throw new Error("Missing Compose output"); }
+}
+export async function start({compose}) { await compose(["up", "-d", "--wait"]); }
+`);
+            config.hooks.module = "profile-hooks.mjs";
+            config.commands = [config.commands.find(command => command.operation === "ensureImage"),
+                {id: "seed", operation: "templateSeed", hook: "seed", mode: "hook"},
+                {id: "start", operation: "testDependencies", hook: "start", mode: "hook"},
+                {id: "helper", operations: ["devDependencies", "testDependencies"], mode: "service", service: "helper", args: ["true"]}];
+        }});
+        const invalid = path.join(f.root, ".git/no-profile.json");
+        const disabled = structuredClone(f.config);
+        disabled.stack.profiles.test = [];
+        write(invalid, disabled);
+        await expect(f.cli("--config", invalid, "check-config")).rejects.toMatchObject({stderr: expect.stringContaining('missing service "helper"')});
+        expect(await f.json("check-config")).toMatchObject({stacks: ["test local", "test ci"]});
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.ok("prepare", "7");
+        await f.ok("test-start", "7");
+        expect(await f.ok("test-readiness", "7")).toBe("ready");
+        expect((await f.json("template", "ls")).map(publication => publication.kind)).toEqual(["test"]);
+        expect(await f.ok("--config", invalid, "test-readiness", "7")).toBe("stale");
+        const overlay = path.join(f.worktree(7), "compose.tools.json");
+        const model = readJson(overlay);
+        model.services.helper.image = "postgres:changed-for-readiness-check";
+        write(overlay, model);
+        expect(await f.ok("test-readiness", "7")).toBe("ready");
+        await f.ok("down", "7");
+        expect(await f.ok("test-readiness", "7")).toBe("stale");
+        write(overlay, readJson(path.join(f.root, "compose.tools.json")));
+        await f.ok("destroy", "7");
+    });
+
     it("validates checkout-relative Compose and runs two isolated issues through the installed CLI", {timeout: 480_000}, async () => {
         const f = await fixture({cliOverlay: true});
         const expected = {status: "ok", stacks: ["dev local", "dev ci", "test local", "test ci"]};
@@ -331,6 +382,13 @@ describe.skipIf(!available && !required)(`installed multienv lifecycle${reason}`
         expect(registeredGeneration(f, issue, "dev")).toEqual(generation);
         expect(query(f, issue, "dev")).toBe("legacy issue row");
         expect(await f.json("template", "ls")).toEqual([publication]);
+
+        await f.ok("up", "8");
+        const copied = f.registry().environments.find(item => item.issue === 8).databases.dev;
+        expect(copied).toMatchObject({stage: "ready", origin: "template", templateKey: publication.key});
+        const client = issueContainer(f, 8, "dev", "database");
+        expect(rawDocker("exec", "-e", "PGHOST=database", "-e", "PGPASSWORD=local-example-password",
+            "-e", "PGREQUIREAUTH=scram-sha-256", client, ...psql, "SELECT message FROM example_message")).toBe("legacy template");
 
         const keep = [publication], discard = [];
         for (const kind of ["dev", "test"]) {
