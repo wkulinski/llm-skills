@@ -47,3 +47,22 @@ jobs:
           test -f tests/skills/multienv/lock.integration.test.mjs
           test -f tests/skills/multienv/recovery.integration.test.mjs
           npx --no-install vitest run --project integration tests/skills/multienv/lock.integration.test.mjs tests/skills/multienv/recovery.integration.test.mjs
+
+  multienv-docker:
+    name: Linux / Node 22 / multienv Docker integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source without retaining credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked development dependencies
+        run: npm ci
+      - name: Run all multienv integration tests with Docker required
+        run: MULTIENV_REQUIRE_DOCKER=1 npx --no-install vitest run --project integration tests/skills/multienv

@@ -119,10 +119,10 @@ For all documented specialist branches, extend that closure with
 Install only the branches you intend to use, together with their tools. The
 remaining skills are independent opt-in entrypoints.
 
-`$multienv` is opt-in. Install its complete directory and only its declared
-`shared_files` closure to obtain the CLI and engine. The consumer supplies
-its project configuration and stack tools. DEV and TEST activation are separate
-commands.
+[`$multienv`](../.agents/skills/multienv/SKILL.md) is opt-in. A pinned selective
+installation includes the whole skill and its declared shared files. The
+consumer supplies [project configuration](../.agents/skills/multienv/references/configuration.md).
+[Installation instructions](INSTALLATION.md#multienv-delivery-and-updates).
 
 ## Skill list
 

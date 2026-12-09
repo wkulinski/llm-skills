@@ -27,6 +27,7 @@ import {createDatabase} from "./database.mjs";
 import {createTemplates} from "./templates.mjs";
 import {createDocker} from "./docker.mjs";
 import {assertConfiguration} from "./config.mjs";
+import {checkConfiguration} from "./check-config.mjs";
 
 // A factory keeps simultaneous consumers isolated.
 export function createEngine(configuration, {managementRoot, callerRoot, configFile, execute = exec.exec}) {
@@ -68,7 +69,7 @@ export function createEngine(configuration, {managementRoot, callerRoot, configF
         edgeControl: "edge", buildIndex: "cmm", resetDb: "templates",
         templateBuild: "templates", templateBuildForIssue: "templates", templateList: "templates", templateGc: "templates"};
     const supported = ["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb",
-        "edgeControl", "buildIndex", "templateBuild", "templateBuildForIssue", "templateList", "templateGc", "dependencyInvalidate", "guardRuntime"];
+        "edgeControl", "buildIndex", "templateBuild", "templateBuildForIssue", "templateList", "templateGc", "dependencyInvalidate", "guardRuntime", "checkConfig"];
     return Object.freeze({configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
         async run(command, ...args) {
             if (!supported.includes(command)) {
@@ -83,6 +84,7 @@ export function createEngine(configuration, {managementRoot, callerRoot, configF
             if (managingCheckout !== dependencies.git.managementPaths(callerRoot, {create: false}).main) { throw new Error("Managing checkout changed."); }
             if (command === "guardRuntime") { return lifecycle.guardRuntime(paths, ...args); }
             if (command === "dependencyInvalidate") { return dependencies.commands.invalidateDependencies(caller, args[0]); }
+            if (command === "checkConfig") { return checkConfiguration(dependencies, configuration, paths); }
             await dependencies.commands.validate(managingCheckout);
             const templateActions = {templateBuild: dependencies.templates.buildTemplate, templateBuildForIssue: dependencies.templates.buildForIssue,
                 templateList: dependencies.templates.readTemplates, templateGc: dependencies.templates.gc};

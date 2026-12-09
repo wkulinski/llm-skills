@@ -19,6 +19,7 @@ default-reviewers.txt
 .agents/project_path.txt
 
 /docs/drafts/
+/docs/migrations/
 /docs/plans/*
 !/docs/plans/issue-*/
 

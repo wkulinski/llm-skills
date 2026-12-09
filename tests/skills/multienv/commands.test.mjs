@@ -77,7 +77,8 @@ describe("configured project commands", {timeout: 30_000}, () => {
 
     it("copies declared workspace files, preserves copy-if-missing content and maintains declared links", async () => {
         const workspace = {...syntheticConfiguration().workspace, copy: ["assets"], copyIfMissing: ["user.env"], links: [{source: "notes", target: "linked-notes"}],
-            environmentFiles: [{path: "user.env", template: "GENERATED={alias}\nPORT={port.http}\n"}]};
+            environmentFiles: [{path: "user.env", template: "GENERATED={alias}\nPORT={port.http}\n"},
+                {path: "user.env", template: "ISSUE={issue}\n"}]};
         const f = await projectRuntime({features: {dev: false, test: false}, workspace});
         mkdirSync(path.join(f.root, "assets")); mkdirSync(path.join(f.root, "notes"));
         writeFileSync(path.join(f.root, "assets/source.txt"), "asset");
@@ -85,6 +86,7 @@ describe("configured project commands", {timeout: 30_000}, () => {
         await f.prepare();
         const destination = path.join(f.worktree, "user.env");
         expect(readFileSync(destination, "utf8")).toContain("USER_VALUE=keep\nGENERATED=i7");
+        expect(readFileSync(destination, "utf8")).toContain("ISSUE=7\n");
         expect(readFileSync(path.join(f.worktree, "assets/source.txt"), "utf8")).toBe("asset");
         expect(readlinkSync(path.join(f.worktree, "linked-notes"))).toBe(path.join(f.root, "notes"));
         const first = readFileSync(destination, "utf8");

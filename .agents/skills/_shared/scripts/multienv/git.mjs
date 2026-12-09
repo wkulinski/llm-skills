@@ -89,15 +89,16 @@ export function createGit(dependencies, configuration) {
         }
     }
 
-    function safeDirectory(root, relative) {
+    function safeDirectory(root, relative, {create = true} = {}) {
         let current = realpathSync(root);
         for (const part of relative.split("/")) {
             if (!part || part === "." || part === "..") {
                 throw new Error("Unsafe management directory.");
             }
             current = path.join(current, part);
-            ensureDirectory(current);
-            if (lstatSync(current).isSymbolicLink() || !lstatSync(current).isDirectory()) {
+            if (create) { ensureDirectory(current); }
+            const info = lstatSync(current, {throwIfNoEntry: false});
+            if ((create && !info) || (info && !info.isDirectory())) {
                 throw new Error("Management directories must be real directories, not symlinks.");
             }
         }

@@ -30,6 +30,15 @@ export function databaseMountMatches(configuration, mounts, kind, name) {
         && matching[0].Destination === mountPath && matching[0].RW !== false;
 }
 
+export function applicationNetwork(application, database) {
+    if (!application || application.network_mode || database.network_mode) {
+        throw new Error("Cannot determine the application network for PostgreSQL.");
+    }
+    const common = Object.keys(application.networks ?? {default: null}).filter(key => Object.hasOwn(database.networks ?? {default: null}, key));
+    if (common.length !== 1) { throw new Error("Expected one shared network for the application and PostgreSQL."); }
+    return common[0];
+}
+
 // Resolve on the application network, then pin libpq to the inspected address.
 // The password travels via stdin and never enters Docker's container config.
 const CLIENT = String.raw`

@@ -24,7 +24,7 @@ independent CQRS/modular-monolith override; see the
 - Optional specialist workflows for UI consistency, Symfony runtime diagnosis,
   PHP structural changes, GitHub and other tasks.
 - An opt-in [multienv workflow](.agents/skills/multienv/SKILL.md) and shared
-  environment engine, connected to the consumer through its own adapter.
+  environment engine configured through the consumer’s JSON declaration.
 
 Choose a workflow in the [skills index](docs/SKILLS.md).
 
@@ -36,9 +36,10 @@ other specialist tools are needed by the workflows that declare them; see
 [configuration](docs/CONFIGURATION.md).
 
 The multienv engine supports Linux and Git worktrees with `flock`; runtime
-operations use the consumer's Docker Compose stack. Project indexing, GitHub,
-plans and edge are explicit adapter capabilities. Collecta is the integration
-covered by the extraction work; another consumer integration is not certified.
+operations use the consumer's Docker Compose stack. The engine includes GitHub
+integration. Plans, edge and project indexing are configurable. See the
+[configuration reference](.agents/skills/multienv/references/configuration.md)
+and the [example project](.agents/skills/multienv/examples/project/README.md).
 
 Start on a disposable copy or recoverable snapshot, and read
 [Security and trust boundaries](SECURITY.md) before granting tool or account access.

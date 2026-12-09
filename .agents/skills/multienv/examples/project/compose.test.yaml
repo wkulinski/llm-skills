@@ -1,0 +1,4 @@
+services:
+  database:
+    ports:
+      - "127.0.0.1:${EXAMPLE_TEST_PORT:?missing TEST database port}:5432"

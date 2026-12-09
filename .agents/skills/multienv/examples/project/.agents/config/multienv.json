@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Review project values before enabling features. init-config creates only this file.",
+  "_comment": "Runnable development example. Use a separate namespace and ports in your project.",
   "git": {
     "baseRef": "origin/main",
     "branchPrefix": "issue/",
@@ -35,33 +35,36 @@
     ]
   },
   "features": {
-    "dev": false,
-    "test": false,
-    "templates": false,
+    "dev": true,
+    "test": true,
+    "templates": true,
     "edge": false,
     "cmm": false,
     "serena": false,
     "phpactor": false,
-    "github": false,
     "plans": false
   },
   "stack": {
     "composeFiles": {
       "dev": {
         "local": [
-          "compose.yaml"
+          "compose.yaml",
+          "compose.dev.yaml"
         ],
         "ci": [
-          "compose.yaml"
+          "compose.yaml",
+          "compose.dev.yaml"
         ],
         "edge": []
       },
       "test": {
         "local": [
-          "compose.yaml"
+          "compose.yaml",
+          "compose.test.yaml"
         ],
         "ci": [
-          "compose.yaml"
+          "compose.yaml",
+          "compose.test.yaml"
         ],
         "edge": []
       }
@@ -69,8 +72,8 @@
     "services": {
       "dev": {
         "database": "database",
-        "application": "database",
-        "web": "database"
+        "application": "web",
+        "web": "web"
       },
       "test": {
         "database": "database",
@@ -95,16 +98,23 @@
       "test": "APP_IMAGE_TEST"
     },
     "environmentFiles": {
-      "dev": [],
-      "test": []
+      "dev": [
+        "var/agent/example-dev.env"
+      ],
+      "test": [
+        "var/agent/example-test.env"
+      ]
     },
-    "unsetEnvironment": [],
+    "unsetEnvironment": [
+      "EXAMPLE_HTTP_PORT",
+      "EXAMPLE_TEST_PORT"
+    ],
     "profiles": {
       "dev": [],
       "test": []
     },
     "imageTag": {
-      "dev": "postgres:18.6",
+      "dev": "busybox:1.37.0-musl",
       "test": "postgres:18.6"
     },
     "imageInputs": {
@@ -112,20 +122,113 @@
       "test": []
     },
     "readiness": {
-      "dev": "http://localhost:{port.http}",
-      "test": "http://localhost:{port.http}"
+      "dev": "http://127.0.0.1:{port.http}",
+      "test": "http://127.0.0.1:{port.testDb}"
     }
   },
   "workspace": {
     "copy": [],
     "copyIfMissing": [],
     "links": [],
-    "environmentFiles": [],
+    "environmentFiles": [
+      {
+        "path": "var/agent/example-dev.env",
+        "template": "EXAMPLE_HTTP_PORT={port.http}"
+      },
+      {
+        "path": "var/agent/example-test.env",
+        "template": "EXAMPLE_TEST_PORT={port.testDb}"
+      }
+    ],
     "generatedDirectories": [
       "var"
     ]
   },
-  "commands": [],
+  "commands": [
+    {
+      "id": "pull",
+      "operation": "ensureImage",
+      "mode": "host",
+      "args": [
+        "docker",
+        "pull",
+        "{image}"
+      ],
+      "completion": "Image is available.",
+      "resume": "Retry the image pull."
+    },
+    {
+      "id": "cold-test",
+      "operation": "testDependencies",
+      "mode": "hook",
+      "kind": "test",
+      "when": "cold",
+      "hook": "seed",
+      "completion": "Cold database initialized.",
+      "resume": "Retry the idempotent migration and seed."
+    },
+    {
+      "id": "cold-dev",
+      "operation": "devDependencies",
+      "mode": "hook",
+      "kind": "dev",
+      "when": "cold",
+      "hook": "seed",
+      "completion": "Cold database initialized.",
+      "resume": "Retry the idempotent migration and seed."
+    },
+    {
+      "id": "devDependency",
+      "operation": "devDependencies",
+      "mode": "service",
+      "service": "web",
+      "user": "{uid}:{gid}",
+      "args": [
+        "sh",
+        "-ec",
+        "mkdir -p var/example && cp public/index.html var/example/dev-ready.html"
+      ],
+      "completion": "DEV dependency files are ready.",
+      "resume": "Retry copying the DEV dependency files.",
+      "kind": "dev"
+    },
+    {
+      "id": "testDependency",
+      "operation": "testDependencies",
+      "mode": "service",
+      "service": "database",
+      "args": [
+        "psql",
+        "-U",
+        "example",
+        "-d",
+        "example",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-Atc",
+        "SELECT message FROM example_message LIMIT 1"
+      ],
+      "completion": "TEST fixture table is reachable.",
+      "resume": "Check the TEST database and retry.",
+      "kind": "test"
+    },
+    {
+      "id": "migrate",
+      "operation": "migrateDatabase",
+      "mode": "hook",
+      "completion": "Schema is ready.",
+      "resume": "Retry the idempotent migration.",
+      "hook": "migrate"
+    },
+    {
+      "id": "templateSeed",
+      "operation": "templateSeed",
+      "mode": "hook",
+      "completion": "Example template is seeded.",
+      "resume": "Retry the idempotent migration and seed.",
+      "hook": "seed"
+    }
+  ],
   "database": {
     "driver": "postgresql",
     "kinds": {
@@ -142,7 +245,7 @@
         "template": {
           "role": "example",
           "database": "example",
-          "passwordEnvironment": "POSTGRES_PASSWORD"
+          "passwordEnvironment": "EXAMPLE_TEMPLATE_PASSWORD"
         }
       },
       "test": {
@@ -158,12 +261,49 @@
         "template": {
           "role": "example",
           "database": "example",
-          "passwordEnvironment": "POSTGRES_PASSWORD"
+          "passwordEnvironment": "EXAMPLE_TEMPLATE_PASSWORD"
         }
       }
     }
   },
   "migrationPaths": [
     "^migrations/"
-  ]
+  ],
+  "templates": {
+    "projectName": "example-tpl-{key}",
+    "imageTag": "example-template:{commit}-{kind}",
+    "kinds": {
+      "dev": {
+        "composeFile": "compose.yaml",
+        "migrationPaths": [
+          "^migrations/"
+        ],
+        "seedPaths": [
+          {
+            "path": "seeds/example-message.sql"
+          },
+          {
+            "path": "project-hooks.mjs"
+          }
+        ]
+      },
+      "test": {
+        "composeFile": "compose.yaml",
+        "migrationPaths": [
+          "^migrations/"
+        ],
+        "seedPaths": [
+          {
+            "path": "seeds/example-message.sql"
+          },
+          {
+            "path": "project-hooks.mjs"
+          }
+        ]
+      }
+    }
+  },
+  "hooks": {
+    "module": "project-hooks.mjs"
+  }
 }

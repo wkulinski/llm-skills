@@ -1,0 +1,94 @@
+import {existsSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import path from "node:path";
+import {resolveAgentTool} from "./agent-runtime.mjs";
+import {applicationNetwork, databaseBinding} from "./postgresql.mjs";
+
+const operationKind = {devDependencies: "dev", testDependencies: "test", migrateDatabase: "dev"};
+
+function checkStack(configuration, model, issue, kind, description) {
+    for (const [role, service] of Object.entries(configuration.stack.services[kind])) {
+        if (!Object.hasOwn(model.services, service)) {
+            throw new Error(`${description} Compose model is missing the ${role} service "${service}".`);
+        }
+    }
+    for (const {id, operation, mode, kind: commandKind, service} of configuration.commands) {
+        const effectiveKind = commandKind ?? operationKind[operation];
+        if (mode === "service" && operation !== "templateSeed" && (!effectiveKind || effectiveKind === kind)
+            && !Object.hasOwn(model.services, service)) {
+            throw new Error(`${description} Compose model is missing service "${service}" for command "${id}".`);
+        }
+    }
+    const binding = databaseBinding(configuration, model, issue, kind);
+    const application = model.services[configuration.stack.services[kind].application];
+    if (!application.environment?.[binding.application.passwordEnvironment]) {
+        throw new Error(`${description} application service requires environment variable "${binding.application.passwordEnvironment}".`);
+    }
+    applicationNetwork(application, model.services[binding.service]);
+    if (!model.networks?.default || model.networks.default.external) {
+        throw new Error(`${description} Compose model requires a private default network.`);
+    }
+    for (const key of configuration.volumeNames[kind]) {
+        const volume = model.volumes?.[key];
+        if (!volume || volume.external || volume.name !== `${configuration.projectName(issue, kind)}_${key}`) {
+            throw new Error(`${description} Compose volume "${key}" must be defined as a private project volume.`);
+        }
+    }
+}
+
+export async function checkConfiguration({docker, commands, edge, callerRoot, exec: {exec}}, configuration, paths) {
+    const tools = [], stacks = [];
+    async function probe(label, command, args) {
+        try {
+            await exec(command, args, {cwd: paths.main});
+        } catch (error) {
+            throw new Error(`Configuration check failed: ${label}.`, {cause: error});
+        }
+        tools.push(label);
+    }
+
+    await probe("git --version", "git", ["--version"]);
+    await probe("flock --version", "flock", ["--version"]);
+    await probe("docker compose version", "docker", ["compose", "version"]);
+    await probe("docker info", "docker", ["info", "--format", "{{.ServerVersion}}"]);
+    await probe("gh auth status", "gh", ["auth", "status"]);
+    for (const [feature, tool] of [["cmm", "codebase-memory-mcp"], ["serena", "serena"], ["phpactor", "phpactor"]]) {
+        if (configuration.features[feature]) {
+            const executable = await resolveAgentTool(exec, paths.main, tool).catch(error => {
+                throw new Error(`Configuration check could not resolve ${tool}.`, {cause: error});
+            });
+            await probe(tool, executable, ["--version"]);
+        }
+    }
+
+    const scratch = mkdtempSync(path.join(tmpdir(), "multienv-check-"));
+    try {
+        const issue = (callerRoot === paths.main ? null : configuration.issueFromAlias(path.basename(callerRoot))) ?? 1;
+        const kinds = ["dev", "test"].filter(kind => configuration.features[kind]);
+        const images = Object.fromEntries(kinds.map(kind => [kind, docker.imageTag(callerRoot, kind)]));
+        for (const edgeEnabled of configuration.features.edge ? [false, true] : [false]) {
+            const rendered = new Map();
+            for (const {path: relative, content} of commands.renderEnvironmentFiles({worktree: callerRoot, issue, images, edgeEnabled})) {
+                const filename = rendered.get(relative) ?? path.join(scratch, `${rendered.size}.env`);
+                writeFileSync(filename, content, {mode: 0o600});
+                rendered.set(relative, filename);
+            }
+            for (const kind of kinds) {
+                const environmentFiles = configuration.stack.environmentFiles[kind]
+                    .map(file => rendered.get(file) ?? path.join(callerRoot, file)).filter(existsSync);
+                if (!environmentFiles.length && rendered.has(".env")) { environmentFiles.push(rendered.get(".env")); }
+                for (const mode of ["local", "ci"]) {
+                    const description = `${kind} ${mode}${edgeEnabled ? " with edge" : ""}`;
+                    const model = await docker.composeModel(callerRoot, issue, kind, edgeEnabled,
+                        {mode, includeEnvironment: false, includeDatabase: false, environmentFiles});
+                    checkStack(configuration, model, issue, kind, description);
+                    stacks.push(description);
+                }
+            }
+        }
+        if (configuration.features.edge) { await edge.validateModel(paths, {create: false}); }
+    } finally {
+        rmSync(scratch, {recursive: true, force: true});
+    }
+    return {status: "ok", tools, stacks, edge: configuration.features.edge};
+}

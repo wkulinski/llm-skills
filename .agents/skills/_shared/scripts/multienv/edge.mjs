@@ -7,8 +7,8 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
     const declaration = configuration.edge;
     const enabled = configuration.features.edge;
 
-    function configDirectory(paths) {
-        return git.safeDirectory(paths.main, declaration.configDirectory);
+    function configDirectory(paths, options) {
+        return git.safeDirectory(paths.main, declaration.configDirectory, options);
     }
 
     function authKeyStatus(directory) {
@@ -20,25 +20,26 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         return {filename, present: Boolean(stat), populated: Boolean(stat?.size)};
     }
 
-    async function edgeCompose(paths, args, options, {renderModel = false} = {}) {
+    async function edgeCompose(paths, args, options, {renderModel = false, directory} = {}) {
         const file = path.join(paths.main, declaration.composeFile);
         const info = lstatSync(file, {throwIfNoEntry: false});
         if (!info?.isFile() || realpathSync(file) !== file) {
             throw new Error(`Invalid edge Compose file: ${file}.`);
         }
-        const env = {...process.env, [declaration.configEnvironment]: configDirectory(paths)};
+        const env = {...process.env, [declaration.configEnvironment]: directory ?? configDirectory(paths)};
         delete env.COMPOSE_PROJECT_NAME;
         const project = renderModel ? [] : ["--project-name", declaration.projectName];
         return exec("docker", ["compose", "-f", file, ...project, ...args], {cwd: paths.main, env, ...options});
     }
 
-    async function validateModel(paths) {
-        const {stdout} = await edgeCompose(paths, ["config", "--format", "json"], {}, {renderModel: true});
+    async function validateModel(paths, {create = true} = {}) {
+        const directory = configDirectory(paths, {create});
+        const {stdout} = await edgeCompose(paths, ["config", "--format", "json"], {}, {renderModel: true, directory});
         const model = JSON.parse(stdout);
         const service = model.services?.[declaration.service];
         const network = Object.keys(service?.networks ?? {}).some(key => model.networks?.[key]?.name === declaration.network);
         const state = service?.volumes?.some(mount => mount.type === "volume" && model.volumes?.[mount.source]?.name === declaration.stateVolume);
-        const bind = service?.volumes?.some(mount => mount.type === "bind" && mount.source === configDirectory(paths));
+        const bind = service?.volumes?.some(mount => mount.type === "bind" && mount.source === directory);
         if (model.name !== declaration.projectName || !service || !network || !state || !bind) {
             throw new Error("Edge Compose model does not match the declared project, service, network, state volume or configuration directory.");
         }
@@ -111,5 +112,5 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         }, {timeoutMs: lock.METADATA_LOCK_TIMEOUT_MS});
     }
 
-    return {enabled, edgeReady, startEdge, stopEdge, tailnetNodeName, writeServeConfiguration};
+    return {enabled, edgeReady, startEdge, stopEdge, tailnetNodeName, writeServeConfiguration, validateModel};
 }

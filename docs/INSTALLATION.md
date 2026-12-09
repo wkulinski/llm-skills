@@ -42,31 +42,55 @@ separate commands.
 
 ### multienv delivery and updates
 
-The [multienv skill](../.agents/skills/multienv/SKILL.md) owns environment
-selection and lifecycle operations. The engine coordinates registry writes,
-locks, checkpoints and ownership checks. The consumer declares application
-commands and enables optional integrations in `.agents/config/multienv.json`.
-Supported operation is Linux with Git worktrees and `flock`, plus Docker
-Compose for the declared stack. Windows and macOS support and an additional
-consumer acceptance are outside this delivery.
+Choose and record the full commit hash of a reviewed catalog revision that
+contains the [example project](../.agents/skills/multienv/examples/project/README.md).
+Choose a branch or tag that points at that commit and substitute its name
+for `REVIEWED_REF` in the consumer's LSM source entry.
 
-Use a reviewed, delivered source commit for the consumer's manifest and
-generated lock. The installer workflow belongs to LSM and the consumer's
-installation instructions. Review the proposed file set and conflicts before
-applying an update; do not repair hashes
-by hand or force unrelated managed files. A clean checkout must restore that
-same commit from its lock without a neighboring source checkout. CI must
-receive the declared static closure explicitly when building an environment
-image, because installed skills are not necessarily tracked by the consumer.
+```json
+{
+    "source": "https://github.com/wkulinski/llm-skills/tree/REVIEWED_REF/.agents/skills",
+    "skills": ["multienv"]
+}
+```
 
-A consumer launcher may expose an explicit local candidate for development;
-that candidate is distinct from a pinned, installed release. Its resolver must
-check the API and propagate the selected installation to child processes and
-containers. An invalid selection must fail before mutation. Updating the skill
-does not recreate the consumer's UUID, registry, database generations or locks;
-API/state incompatibility requires an explicit migration decision. After an
-authorized update, validate the actual main-checkout and worktree launchers
-against the pinned installation, with the local candidate override removed.
+In an isolated copy of the consumer, run `lsm sync --update` from its root.
+Compare the source's `resolvedCommit` in `skills.lock.json` with the full hash
+you reviewed. If the reference moved, resolve the lock again from a branch
+or tag at the approved commit before changing the consumer. Transfer the
+reviewed manifest and lock together, then run `lsm sync` in the consumer.
+To reinstall, restore the same two files and run `lsm sync` without `--update`
+in a clean checkout. Verify that the lock and installed modes
+match the first installation. Preserve consumer-owned configuration.
+
+The selected skill directory and every path in `shared_files` must be
+available under the same skills root. For a colocated installation that root
+is `.agents/skills`; for a shared installation, set the absolute path.
+The selective payload includes `multienv/scripts/cli.mjs`,
+`multienv/templates/multienv.dist.json`, `multienv/assets/dependency-writer.sh`
+and `multienv/examples/project/` including its hidden configuration, Compose
+files and seed data. Keep the whole directory and executable modes.
+
+```bash
+SKILLS_ROOT="$(pwd)/.agents/skills"
+node "$SKILLS_ROOT/multienv/scripts/cli.mjs" --help
+node "$SKILLS_ROOT/multienv/scripts/cli.mjs" init-config
+# Fill in .agents/config/multienv.json and prepare your Compose input files.
+node "$SKILLS_ROOT/multienv/scripts/cli.mjs" check-config
+```
+
+In a disposable Git project using the example, copy the contents of
+`multienv/examples/project/` including dotfiles before committing them.
+The example already contains its active JSON, so proceed from its README to
+`check-config`. Use `init-config` for a new declaration. It refuses to overwrite
+an existing configuration. Successful `check-config` is the preflight before
+starting DEV or TEST.
+
+To upgrade, generate and verify a new lock for the next exact commit using the
+same procedure. Compare the managed files and retain the prior lock and
+snapshot for rollback. The consumer owns its registry, UUID and locks.
+Container images that run the CLI must include the same complete static
+payload. Local bind mounts must resolve to the selected installation.
 
 ## Shared installation and private project data
 

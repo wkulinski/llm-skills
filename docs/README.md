@@ -24,7 +24,7 @@ This repository is a source catalog of reusable agent workflows. Start with the
   the consumer configures stack commands in `.agents/config/multienv.json`, along with
   ports, resource naming and the engine's optional integrations. Each managing
   checkout keeps its installation UUID, registry and locks when the skill is
-  updated.
+  updated. See the [configuration reference](../.agents/skills/multienv/references/configuration.md).
 - Ready execution plans live in `docs/plans/`; working drafts remain in `docs/drafts/`.
 
 ## Documentation Map

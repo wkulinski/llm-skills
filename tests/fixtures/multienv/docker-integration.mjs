@@ -77,6 +77,17 @@ export async function fixture({templates = false, test = false, host = "database
     data.names.envAlias = "issue-{issue}"; data.names.projectBase = projectBase;
     data.labelPrefix = `com.example.wp5.${token}.`;
     data.features.dev = true; data.features.templates = templates; data.features.test = test;
+    // These lower-level tests exercise the base database stack. The installed-CLI
+    // lifecycle tests exercise the full example, its overlays and commands.
+    for (const kind of ["dev", "test"]) {
+        data.stack.composeFiles[kind] = {local: ["compose.yaml"], ci: ["compose.yaml"], edge: []};
+        data.stack.services[kind] = {database: "database", application: "database", web: "database"};
+        data.stack.imageTag[kind] = "postgres:18.6";
+        data.stack.environmentFiles[kind] = [];
+    }
+    data.workspace.environmentFiles = [];
+    data.commands = [];
+    delete data.hooks;
     data.database.kinds.dev.application.host = host;
     data.database.kinds.dev.application.port = port;
     // Exercise the driver's default target, while still declaring the role/key.

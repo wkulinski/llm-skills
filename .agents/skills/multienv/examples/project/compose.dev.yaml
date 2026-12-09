@@ -1,0 +1,11 @@
+services:
+  web:
+    image: busybox:1.37.0-musl
+    working_dir: /app
+    command: [httpd, -f, -p, "8080", -h, /app/public]
+    environment:
+      DB_PASS: local-example-password
+    ports:
+      - "127.0.0.1:${EXAMPLE_HTTP_PORT:?missing DEV HTTP port}:8080"
+    volumes:
+      - .:/app

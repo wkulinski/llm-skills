@@ -126,16 +126,16 @@ export function createCommands(dependencies, configuration) {
     async function prepareFiles(context, step = direct) {
         await run("prepareFiles", context, step);
     }
-    async function environmentFiles(context, step = direct) {
-        assertActive();
+    function* renderEnvironmentFiles(context) {
         const naming = configuration.naming;
         const files = naming.environmentFile({issue: context.issue, edgeEnabled: context.edgeEnabled, appImage: context.images.dev ?? "",
             appImageTest: context.images.test ?? "", defaultUri: context.edgeEnabled && context.nodeName ? naming.tailnetAddress(context.nodeName, context.issue) : naming.localAddress(context.issue),
             title: context.title ?? "", runtimeMode: context.runtimeMode ?? "full"});
+        const rendered = new Map();
         for (const file of files) {
             const filename = target(context.worktree, file.path);
             const declared = new Map(file.content.split("\n").filter(line => /^[A-Za-z_][A-Za-z0-9_]*=/.test(line)).map(line => [line.slice(0, line.indexOf("=")), line]));
-            const old = existsSync(filename) ? readFileSync(filename, "utf8") : "";
+            const old = rendered.get(filename) ?? (existsSync(filename) ? readFileSync(filename, "utf8") : "");
             const seen = new Set();
             const lines = old.split("\n").flatMap(line => {
                 const key = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1];
@@ -145,7 +145,14 @@ export function createCommands(dependencies, configuration) {
             });
             const missing = [...declared].filter(([key]) => !seen.has(key)).map(([, line]) => line);
             const content = old ? `${[...lines, ...missing].join("\n").replace(/\n+$/, "")}\n` : `${file.content.replace(/\n+$/, "")}\n`;
-            if (content !== old) { dependencies.registry.atomicWrite(filename, content); }
+            rendered.set(filename, content);
+            yield {path: file.path, filename, content, changed: content !== old};
+        }
+    }
+    async function environmentFiles(context, step = direct) {
+        assertActive();
+        for (const {filename, content, changed} of renderEnvironmentFiles(context)) {
+            if (changed) { dependencies.registry.atomicWrite(filename, content); }
         }
         await run("environmentFiles", context, step);
     }
@@ -154,5 +161,5 @@ export function createCommands(dependencies, configuration) {
         return commands.length > 0 && commands.every(command => command.evidence?.readyFiles.length > 0
             && command.evidence.readyFiles.every(relative => existsSync(path.join(worktree, relative))));
     }
-    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, readyFiles, invalidateDependencies: evidence.invalidate};
+    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, renderEnvironmentFiles, readyFiles, invalidateDependencies: evidence.invalidate};
 }

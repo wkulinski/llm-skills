@@ -5,7 +5,7 @@ import path from "node:path";
 import process from "node:process";
 import {parseEnv} from "node:util";
 import {renderTemplate} from "./config.mjs";
-import {databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {applicationNetwork, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 import {isComposePortConflict} from "./compose.mjs";
 
 export function createDocker(dependencies, configuration) {
@@ -49,30 +49,33 @@ export function createDocker(dependencies, configuration) {
         return {...env, UID: String(process.getuid?.() ?? 1000), GID: String(process.getgid?.() ?? 1000)};
     }
 
-    function composeEnvironment(worktree, issue, kind, extra = {}) {
+    const stackEnvironmentFiles = (worktree, kind) => configuration.stack.environmentFiles[kind].map(file => path.join(worktree, file));
+
+    function composeEnvironment(worktree, issue, kind, extra = {}, {environmentFiles = stackEnvironmentFiles(worktree, kind),
+        includeDatabase = true} = {}) {
         const env = baseEnvironment();
         for (const key of configuration.stack.unsetEnvironment) { delete env[key]; }
         const values = {};
-        for (const file of configuration.stack.environmentFiles[kind]) {
-            const filename = path.join(worktree, file);
+        for (const filename of environmentFiles) {
             if (existsSync(filename)) { Object.assign(values, parseEnv(readFileSync(filename, "utf8"))); }
         }
         const imageKey = configuration.stack.imageEnvironment[kind];
         if (values[imageKey]) { env[imageKey] = values[imageKey]; }
-        const database = readDatabaseOverlay(worktree, issue, kind);
+        const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
         if (database) { env[ATTEMPT_ENV] = attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}); }
         return {...env, ...extra};
     }
 
-    function composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local"} = {}) {
+    function composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, includeDatabase = true,
+        mode = "local", environmentFiles = stackEnvironmentFiles(worktree, kind)} = {}) {
         if (!["local", "ci"].includes(mode)) { throw new Error("Compose mode must be local or ci."); }
         const definition = configuration.stack.composeFiles[kind];
         const files = [...definition[mode], ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
         const runtime = includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind) : null;
         if (runtime) { files.push(runtime); }
-        const database = readDatabaseOverlay(worktree, issue, kind);
+        const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
         if (database) { files.push(database.filename); }
-        const envFiles = configuration.stack.environmentFiles[kind].map(file => path.join(worktree, file)).filter(existsSync);
+        const envFiles = environmentFiles.filter(existsSync);
         return [...files.flatMap(file => ["-f", file]), ...envFiles.flatMap(file => ["--env-file", file]),
             "--project-name", projectName(issue, kind)];
     }
@@ -204,12 +207,12 @@ export function createDocker(dependencies, configuration) {
 
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
-    async function composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, mode = "local", env = {}} = {}) {
-        const args = composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment, mode});
+    async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, ...options} = {}) {
+        const args = composeArguments(worktree, issue, kind, edgeEnabled, options);
         let result;
         try {
             result = await exec("docker", ["compose", ...args, "--profile", "*", "config", "--format", "json"], {
-                cwd: worktree, env: composeEnvironment(worktree, issue, kind, env), allowFailure: true, cleanup: true,
+                cwd: worktree, env: composeEnvironment(worktree, issue, kind, env, options), allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
         if (result.code !== 0) { throw new Error(`Cannot read ${kind} Compose model.`); }
@@ -655,10 +658,8 @@ export function createDocker(dependencies, configuration) {
         if (binding.name !== volume || !item.value.State.Running) { throw new Error("Cannot confirm running PostgreSQL container and volume."); }
         const service = model.services[binding.service];
         const application = model.services[configuration.stack.services[kind].application];
-        if (!application || application.network_mode || service.network_mode) { throw new Error("Cannot determine the application network for PostgreSQL."); }
-        const common = Object.keys(application.networks ?? {default: null}).filter(key => Object.hasOwn(service.networks ?? {default: null}, key));
-        if (common.length !== 1) { throw new Error("Expected one shared network for the application and PostgreSQL."); }
-        const name = model.networks?.[common[0]]?.name ?? `${projectName(issue, kind)}_${common[0]}`;
+        const networkKey = applicationNetwork(application, service);
+        const name = model.networks?.[networkKey]?.name ?? `${projectName(issue, kind)}_${networkKey}`;
         const endpoint = item.value.NetworkSettings?.Networks?.[name];
         if (!endpoint?.NetworkID || !endpoint.EndpointID || !net.isIPv4(endpoint.IPAddress) || endpoint.GlobalIPv6Address) {
             throw new Error("Cannot confirm a unique IPv4 endpoint for PostgreSQL.");

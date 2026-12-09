@@ -11,6 +11,7 @@ const HELP = `Usage:
 
 Commands:
   init-config [--config <file.json>]
+  check-config
   prepare <issue> [--move-changes] [--branch <name>]
   up <issue> [--move-changes] [--branch <name>]
   down <issue>
@@ -40,6 +41,7 @@ Relative --config paths are resolved from the caller. --help works outside Git.
 
 const COMMANDS = {
     "init-config": {flags: []},
+    "check-config": {method: "checkConfig", flags: []},
     prepare: {method: "prepare", flags: ["moveChanges", "branch"]},
     up: {method: "up", flags: ["moveChanges", "branch"]},
     down: {method: "down", flags: []},
@@ -104,7 +106,7 @@ function parse(args) {
         }
         return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
     }
-    const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config"].includes(command) ? [0] : [1];
+    const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config", "check-config"].includes(command) ? [0] : [1];
     if (!counts.includes(rest.length)) { throw new Error(`Invalid arguments for ${command}. Use --help.`); }
     let issue;
     if (!["ls", "gc", "edge", "init-config", "dependency-invalidate", "agent-tool", "guard-runtime"].includes(command) && rest.length) {
@@ -164,7 +166,7 @@ export async function main(args = process.argv.slice(2)) {
             output(await engine.run(method, ...parameters));
             return 0;
         }
-        const parameters = ["edge", "dependency-invalidate"].includes(command) ? [rest[0]] : ["ls"].includes(command) ? []
+        const parameters = ["edge", "dependency-invalidate"].includes(command) ? [rest[0]] : ["ls", "check-config"].includes(command) ? []
             : command === "gc" ? [flags] : [issue ?? null, flags];
         const value = await engine.run(method, ...parameters);
         if (command === "dependency-invalidate") { process.stdout.write(`${value.join(" ")}\n`); return 0; }

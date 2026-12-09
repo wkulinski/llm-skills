@@ -14,6 +14,7 @@ shared_files:
   - _shared/scripts/multienv/config.mjs
   - multienv/templates/multienv.dist.json
   - _shared/scripts/multienv/cli.mjs
+  - _shared/scripts/multienv/check-config.mjs
   - _shared/scripts/multienv/docker.mjs
   - _shared/scripts/multienv/postgresql.mjs
   - _shared/scripts/multienv/database.mjs
@@ -81,11 +82,22 @@ przed załadowaniem hooków i utworzeniem stanu. Domyślna ścieżka dotyczy
 checkoutu zarządzającego; `--config <file.json>` wybiera inny plik względem
 roota wywołującego worktree.
 
+Przed pierwszym uruchomieniem sprawdź konfigurację i dostępność narzędzi:
+
+```bash
+node <skill_dir>/scripts/cli.mjs check-config
+```
+
+Polecenie odczytuje JSON i modele Compose oraz sprawdza Docker, Git, `flock`
+i narzędzia włączonych integracji. Renderuje deklarowane pliki środowiska
+w katalogu tymczasowym. Nie uruchamia usług i nie tworzy stanu multienv.
+
 Pliki Compose, dodatkowe pliki edge, pliki środowiska, profile, zmienne obrazu,
 tagi i adresy gotowości deklaruje `stack`. Wiązanie `database.kinds` wskazuje
 usługę, klucz wolumenu i cel montowania. Silnik sprawdza model Compose oraz
-montowania istniejących kontenerów przed zmianą danych. Minimalny przykład
-PostgreSQL z usługą `database` znajduje się w `<skill_dir>/examples/project/`.
+montowania istniejących kontenerów przed zmianą danych. Działający projekt
+przykładowy z PostgreSQL, HTTP oraz konfiguracją DEV i TEST znajduje się
+w `<skill_dir>/examples/project/`. [Pełna referencja konfiguracji](references/configuration.md).
 
 
 ### Integracje
@@ -213,9 +225,13 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
 
 - Praca bez infrastruktury oznacza `prepare <issue>` i stan `prepared`.
   Pozwala pracować nad plikami; nie aktywuje DEV ani TEST.
-- `up <issue>` uruchamia wyłącznie DEV. Uruchomienie TEST wymaga
-  jawnego `test-start <issue>`. `runtime_mode: test` uprawnia do użycia TEST;
-  nie jest zgodą na DEV. Brak deklarowanej możliwości daje odmowę.
+- `test-start <issue>` po przygotowaniu worktree uruchamia tylko TEST i ustawia tryb
+  `test`. Polecenie `test-readiness <issue>` odczytuje bieżącą gotowość. Gdy
+  konfiguracja lub usługi się zmieniły, zwraca `stale`.
+- `up <issue>` uruchamia DEV i ustawia tryb `full`. TEST zaczyna pracę po
+  `test-start` albo przy pierwszym dopuszczonym wejściu proxy na żądanie.
+  Przejście do `full` zachowuje działający TEST. `down` zatrzymuje usługi,
+  zachowując konfigurację trybu oraz wolumeny. `test-stop` zatrzymuje TEST.
 - Przy niepustym `main_dirty` przed `prepare` lub `up` pokaż listę plików i zapytaj,
   czy zostawić zmiany w głównym checkoucie, czy przenieść do worktree issue.
   `--move-changes` użyj dopiero po wyborze przeniesienia. Nie przenoś zmian
