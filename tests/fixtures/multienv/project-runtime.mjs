@@ -19,7 +19,9 @@ export const git = (root, ...args) => execFileSync("git", ["-C", root, ...args],
 function repository() {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-project-")); roots.push(root);
     git(root, "init", "-q", "--initial-branch=main");
-    git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture", "--allow-empty");
+    git(root, "config", "user.name", "Test");
+    git(root, "config", "user.email", "test@example.invalid");
+    git(root, "commit", "-qm", "fixture", "--allow-empty");
     return root;
 }
 export function command(id, operation, args, extra = {}) {
