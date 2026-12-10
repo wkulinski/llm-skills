@@ -28,6 +28,7 @@ before installing. The alphabetical skill list is at the end.
 | Intent | Skill | Next step |
 | --- | --- | --- |
 | Review code/current changes or perform a separate read-only plan review | `$code-review` | findings first, coverage and verdict before merge or plan execution |
+| Look for recurring quality problems in a codebase or examine a specific risk across a project | `$code-slop-trawl` | report findings, measured scope and proposed remedies, with optional recording and GitHub publication |
 | Quickly check an increment during implementation or explicitly request a quick-check | `$review-quick` | findings-first report without a formal verdict |
 
 ### Instruction review
@@ -129,6 +130,7 @@ consumer supplies [project configuration](../.agents/skills/multienv/references/
 - `$agent-cache-clear`
 - `$code-implement`
 - `$code-review`
+- `$code-slop-trawl`
 - `$commit-message-write`
 - `$context-refresh`
 - `$dev-mate`
