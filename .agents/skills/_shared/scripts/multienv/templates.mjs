@@ -160,8 +160,8 @@ export function createTemplates(dependencies, configuration) {
         }, preparationLease);
     }
 
-    async function buildForIssue(paths, issue, notify) {
-        const commit = dependencies.git.issueCommit(paths.main, configuration.assertIssue(issue));
+    async function buildForIssue(paths, issue, notify, {branch} = {}) {
+        const commit = dependencies.git.issueCommit(paths.main, configuration.assertIssue(issue), branch);
         const templates = [];
         for (const kind of ["dev", "test"].filter(kind => configuration.templates.kinds[kind])) {
             templates.push(await buildTemplate(paths, commit, kind, notify));
@@ -218,7 +218,7 @@ export function createTemplates(dependencies, configuration) {
             }, observe);
             if (base) { await copyTemplateBase(paths, base, identity, installationId, resource, attempt, ops, command); }
             if (declaration.seedComposeFile) {
-                const names = (await compose(["config", "--services"], {log: undefined})).stdout.split(/\s+/).filter(Boolean);
+                const names = (await compose(["--profile", "*", "config", "--services"], {log: undefined})).stdout.split(/\s+/).filter(Boolean);
                 const definition = composeDefinition(binding, identity, resource, names);
                 writeFileSync(composeFile, JSON.stringify(definition), {mode: 0o600});
             }
@@ -307,6 +307,10 @@ export function createTemplates(dependencies, configuration) {
             notify({kind, key: identity.key, status: "warning", message: error.message});
         };
         if (existing && volume) { return reusePublishedTemplate(paths, identity, kind, installationId, ops, existing, volume, attempts, warn, warnings, notify); }
+        const seed = configuration.templates.kinds[kind].seedComposeFile;
+        if (seed && dependencies.git.gitOptional(paths.main, "cat-file", "-t", `${identity.commit}:${seed}`) !== "blob") {
+            throw new Error(`Missing ${kind.toUpperCase()} seed Compose file "${seed}" at template commit ${identity.commit}. Publish from a compatible base or update the issue branch to a base containing this file.`);
+        }
         if (existing) {
             await observe("publication:before-invalidate");
             await ops.invalidate(path.join(paths.templates, `${kind}-${identity.key}.json`));
@@ -447,17 +451,17 @@ export function createTemplates(dependencies, configuration) {
     }
 
     async function assertBuildStack(ops, args, env, cwd, binding, identity, resource) {
-        const rendered = await ops.command("docker", [...args, "config", "--format", "json"], {env, cwd});
+        const rendered = await ops.command("docker", [...args, "--profile", "*", "config", "--format", "json"], {env, cwd});
         const model = JSON.parse(rendered.stdout), database = model.services?.[binding.service];
         const labels = resourceLabels({...resource, role: "template-task"});
         const mounts = database?.volumes ?? [];
         if (!database || database.image !== identity.image || mounts.length !== 1 || mounts[0].target !== binding.mountPath
-            || mounts[0].source !== "template-data" || mounts[0].read_only || database.network_mode || database.ports?.length
+            || mounts[0].source !== "template-data" || mounts[0].read_only
             || model.volumes?.["template-data"]?.name !== identity.volume || !model.volumes["template-data"].external
             || !labelsMatch(model.networks?.default?.labels, labels) || model.networks.default.external
             || Object.keys(model.networks).some(name => name !== "default")
             || Object.values(model.volumes).some(volume => !volume.external)
-            || Object.values(model.services).some(service => !labelsMatch(service.labels, labels) || service.network_mode)) {
+            || Object.values(model.services).some(service => !labelsMatch(service.labels, labels) || service.network_mode || service.ports?.length)) {
             throw new Error("Template Compose stack does not match the confirmed attempt.");
         }
     }

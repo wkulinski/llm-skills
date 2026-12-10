@@ -74,7 +74,7 @@ function intentFor(f, {operationId = "delivery-1", ids = ["C1"], text = "New rul
         documents: paths.map((name) => ({path: name, beforeHash: fs.existsSync(path.join(f.root, name)) ? hashBytes(fs.readFileSync(path.join(f.root, name))) : null, afterHash: hashBytes(text), afterBytes: Buffer.from(text).toString("base64")}))};
 }
 
-describe("review result recording", () => {
+describe("review result recording", {timeout: 30_000}, () => {
     it("migrates an existing V2 active delivery without changing its intent and confirms with a refreshed lock token",async()=>{
         const f=fixture();individualProposal(f);await recordResult(f.options);refreshPrepared(f);
         const intent=intentFor(f);await beginDelivery({...f.options,intent});

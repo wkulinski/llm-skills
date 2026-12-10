@@ -67,10 +67,11 @@ describe("configured project commands", {timeout: 30_000}, () => {
         expect(readFileSync(path.join(f.worktree, "cold-result"), "utf8")).toBe("i7");
     });
 
-    it("passes the configured migration cold result through DEV activation to cold-only commands", async () => {
-        const f = await projectRuntime({commands: [command("cold-dev", "devDependencies", [process.execPath, "-e", "require('node:fs').writeFileSync('dev-cold-result', 'done')"], {when: "cold"})]});
+    it("runs cold DEV commands once per empty database even without changed migrations", async () => {
+        const f = await projectRuntime({commands: [command("cold-dev", "devDependencies",
+            [process.execPath, "-e", "require('node:fs').appendFileSync('dev-cold-result', 'done')"], {when: "cold"})]});
         await f.prepare();
-        vi.spyOn(f.engine.modules.git, "diffNameStatus").mockReturnValue("M\tmigrations/schema.sql");
+        await f.engine.run("up", 7);
         await f.engine.run("up", 7);
         expect(readFileSync(path.join(f.worktree, "dev-cold-result"), "utf8")).toBe("done");
     });

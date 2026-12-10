@@ -3,7 +3,8 @@ name: multienv
 description: >-
   Wybiera i obsługuje izolowane środowiska issue w Git worktree z konfiguracji
   projektu. Przygotowuje pliki, uruchamia TEST lub DEV i sprząta środowiska.
-  Użyj do operacji na środowiskach, nie zamiast implementacji ani QA aplikacji.
+  Użyj, gdy wybierasz worktree issue, przygotowujesz, uruchamiasz lub zatrzymujesz
+  DEV albo TEST, diagnozujesz gotowość lub usuwasz środowisko.
 shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/scripts/repo-root.mjs
@@ -59,7 +60,7 @@ shared_files:
 # $multienv
 
 Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
-`./.agents/config/multienv.json` (format `version: 1`). Silnik wykonuje Docker i Compose;
+`.agents/config/multienv.json` w checkoucie zarządzającym (format `version: 1`). Silnik wykonuje Docker i Compose;
 polecenia projektu wykonuje z konfiguracji. Wymaga Linuksa, Node.js, Gita,
 `flock` oraz zalogowanego `gh`. Docker Compose obsługuje zadeklarowany stos.
 Odczyt planów, Tailscale, Codebase Memory, Serena i Phpactor są wbudowanymi
@@ -72,10 +73,10 @@ Stosuj `<skills_root>/_shared/references/skill-structure-contract.md`.
 Na polecenie użytkownika utwórz konfigurację w checkoucie zarządzającym:
 
 ```bash
-node <skill_dir>/scripts/cli.mjs init-config
+node <skill_dir>/scripts/cli.mjs init-config --namespace example
 ```
 
-Ustaw `namespace` projektu i `git.baseRef`. Taki manifest wystarcza do
+Podaj przestrzeń nazw projektu i ustaw `git.baseRef` w wygenerowanym pliku. Taki manifest wystarcza do
 `prepare` oraz `resolve`. Po zmianie konfiguracji wykonaj:
 
 ```bash
@@ -85,6 +86,7 @@ node <skill_dir>/scripts/cli.mjs check-config
 | Zadanie | Gdzie znaleźć szczegóły |
 | --- | --- |
 | Włączenie TEST, DEV albo dodanie plików Compose | [Konfiguracja stosu](references/configuration.md#stos-compose-i-workspace) |
+| Konfiguracja bazy PostgreSQL lub publikacji szablonu | [Bazy, publikacje i edge](references/configuration.md#bazy-publikacje-i-edge) |
 | Dodanie polecenia, hooka lub instalatora | [Polecenia i dowody instalatorów](references/configuration.md#polecenia-i-dowody-instalatorów) |
 | Włączenie planów, edge lub prywatnych narzędzi | [Integracje](references/configuration.md#integracje) |
 | Uruchomienie przykładowego projektu z PostgreSQL i HTTP | [Instrukcja przykładu](examples/project/README.md) |
@@ -119,17 +121,24 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
 - `test-start <issue>` po przygotowaniu worktree uruchamia tylko TEST i ustawia tryb
   `test`. Polecenie `test-readiness <issue>` odczytuje bieżącą gotowość. Wynik
   `ready` oznacza ukończoną inicjalizację, zgodność zapisanej tożsamości zasobów
-  i działające usługi aplikacji oraz bazy. Zatrzymanie bazy daje `stale`.
+  i działające usługi aplikacji oraz bazy. Sprawdzanie HTTP dotyczy DEV.
+  Zatrzymanie bazy daje `stale`.
   Po zmianie tagu obrazu lub wartości zmiennych wykonaj jawne `test-start <issue>`.
   Przy tych zmianach `--if-needed` może ponownie użyć działającego stosu.
 - `up <issue>` uruchamia DEV i ustawia tryb `full`. TEST zaczyna pracę po
   `test-start` albo przy pierwszym dopuszczonym wejściu proxy na żądanie.
   Przejście do `full` zachowuje działający TEST. `down` zatrzymuje usługi,
   zachowując konfigurację trybu oraz wolumeny. `test-stop` zatrzymuje TEST.
+- `edge enable` i `edge disable` ponawiają aktywację DEV dla wpisów `full`
+  i starszych wpisów bez trybu. Może to wznowić DEV zatrzymane przez `down`.
 - Przy niepustym `main_dirty` przed `prepare` lub `up` pokaż listę plików i zapytaj,
   czy zostawić zmiany w głównym checkoucie, czy przenieść do worktree issue.
   `--move-changes` użyj dopiero po wyborze przeniesienia. Nie przenoś zmian
   automatycznie i nie nadpisuj istniejącej pracy.
+- Przy czystym worktree `prepare` i `up` mogą przesunąć lokalną gałąź do
+  zdalnej i wykonać rebase na `git.baseRef`. Rebase może zmienić historię
+  wypchniętej gałęzi. Pole `git_update.force_with_lease_may_be_needed`
+  sygnalizuje możliwą potrzebę późniejszego `push --force-with-lease`.
 - Po każdym `prepare` i `up` przekaż wynik `git_update`: rezultat pobrania,
   synchronizacji gałęzi, ostrzeżenia i powód zatrzymania. Raportuj go także, gdy
   późniejszy etap zakończył się błędem. Nie przedstawiaj błędu pobrania jako
@@ -155,7 +164,9 @@ jeszcze jawnego `up` lub `test-start`. W trybie dry-run proxy pomija start.
 ## Szablony bazy
 
 `template build <issue>` wybiera commit dla gałęzi issue i publikuje szablony
-zadeklarowanych rodzajów. `template ls` odczytuje metadane. `template gc` usuwa przestarzałe
+zadeklarowanych rodzajów. Przy kilku pasujących gałęziach użyj
+`template build <issue> --branch <name>`. Budowa odczytuje model seed ze wspólnego
+przodka wybranej gałęzi i bazy. `template ls` odczytuje metadane. `template gc` usuwa przestarzałe
 szablony według retencji i zachowuje zasoby issue.
 
 ## Zatrzymanie i usuwanie
@@ -163,11 +174,26 @@ szablony według retencji i zachowuje zasoby issue.
 `down <issue>` zatrzymuje środowisko odwracalnie; `test-stop <issue>` zatrzymuje
 TEST. Po zatrzymaniu wykonaj `resolve <issue>` i przekaż stan oraz pozostałości.
 Gdy `resolve` lub `ls` podaje `cleanup_candidates`, poinformuj o nich raz i
-zaproponuj `gc --apply`. Lista kandydatów nie zezwala na usuwanie.
+zaproponuj `gc --apply`. Lista kandydatów nie zezwala na usuwanie. Gdy jedyną
+przesłanką usunięcia jest zamknięte issue, `gc --apply` odświeża jego stan przed
+zatwierdzeniem usunięcia. Otwarte issue lub błąd odczytu zachowuje środowisko.
 
-`destroy <issue>`, `gc --apply`, `template gc` i usuwanie danych wymagają jawnego polecenia
-użytkownika. `--force` wymaga osobnego, wyraźnego polecenia. Nie obchodź odmowy
+`destroy <issue>`, `gc --apply`, `template gc`, pełne `reset-db <issue>`
+i usuwanie danych wymagają jawnego polecenia użytkownika. Pełny reset usuwa
+wolumeny PostgreSQL DEV i TEST i przygotowuje je od nowa.
+`reset-db --incomplete` uzgadnia niedokończoną kopię bazy. `--force` wymaga osobnego, wyraźnego polecenia. Nie obchodź odmowy
 ochrony pracy, niepotwierdzonego właściciela, generacji ani błędu inspekcji.
+`destroy` i `gc --apply` mogą usunąć potwierdzone wolumeny, także bazę,
+gdy katalog worktree już nie istnieje. Przy istniejącym czystym worktree
+potwierdzenie obecności HEAD na zdalnej gałęzi może spełnić kontrolę historii Git.
+Kandydat bez wpisu rejestru wymaga dowodu generacji. Etykieta issue sama go
+nie dostarcza. Przed usunięciem jakichkolwiek zasobów silnik odmawia, gdy nie
+potwierdzi własności jednego z nich.
 Przy włączonej obsłudze planów otwarty pakiet pracy chroni worktree przed usunięciem.
 Silnik zarządza blokadami, rejestrem i operacjami Dockera. Projekt deklaruje
 swoje polecenia i opcjonalne hooki w konfiguracji.
+
+Długie operacje zapisują fazy do prywatnych plików `var/agent/logs/env-*.log`
+w checkoucie zarządzającym i wypisują je na stderr.
+`MULTIENV_QUIET=1` wycisza wypisywanie faz. Log i komunikaty błędów są nadal
+dostępne.

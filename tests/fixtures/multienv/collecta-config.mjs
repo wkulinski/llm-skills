@@ -3,7 +3,7 @@ const raw = () => JSON.parse(readFileSync(new URL("./legacy-v1.json", import.met
 
 export function collecta() {
     const data = raw();
-    Object.assign(data, {namespace: "collecta", marker: ".collecta-env", labelPrefix: "com.collecta.", attemptEnvironment: "COLLECTA_TEMPLATE_ATTEMPT", maxIssue: 4553,
+    Object.assign(data, {namespace: "collecta", marker: ".collecta-env", labelPrefix: "com.collecta.", attemptEnvironment: "COLLECTA_TEMPLATE_ATTEMPT", maxIssue: 4552,
         git: {baseRef: "origin/develop", branchPrefix: "issue/", branchName: "issue/{issue}-{slug}"}});
     Object.assign(data.names, {projectBase: "collecta-{alias}", templateVolumeName: "collecta-tpl-{kind}-{key}"});
     data.ports = {base: 20000, issueStep: 10, offsets: {http: 0, db: 1, testDb: 2, sftp: 3, redis: 4, s3: 5, filer: 6}, dev: ["http", "db", "sftp", "redis", "s3", "filer"], test: ["testDb"]};

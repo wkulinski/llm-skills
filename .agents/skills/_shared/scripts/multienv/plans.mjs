@@ -4,7 +4,7 @@ import {assertLocksHeld, assertNotAborted} from "./signals.mjs";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import {assertRepositoryFilePath} from "../artifact-path.mjs";
+import {assertRepositoryFilePath, persistentAgentDirectory, resolveArtifactCacheRoot} from "../artifact-path.mjs";
 import {parseExecutionContract, parsePlanDocument} from "../task-plan/validate.mjs";
 
 export function planExecution(content) {
@@ -18,8 +18,7 @@ export function nextUnfinishedWp(content) {
 }
 
 export const PLANS_DIRECTORY = "docs/plans";
-export const PLAN_ARTIFACTS_DIRECTORY = "var/agent/task-plan";
-export const LAST_PLAN_POINTER = "var/agent/plan-execute/last-plan.txt";
+const planPointer = root => path.join(persistentAgentDirectory("plan-execute", root), "last-plan.txt");
 
 function regularFile(filename) {
     try {
@@ -32,7 +31,7 @@ function regularFile(filename) {
 }
 
 export function readPlanPointer(root) {
-    const filename = path.join(root, LAST_PLAN_POINTER);
+    const filename = planPointer(root);
     if (!regularFile(filename)) {
         return null;
     }
@@ -53,11 +52,11 @@ function atomicWrite(filename, content) {
 }
 
 export function writePlanPointer(root, relative) {
-    atomicWrite(assertRepositoryFilePath(LAST_PLAN_POINTER, root), `${relative}\n`);
+    atomicWrite(assertRepositoryFilePath(planPointer(root), root), `${relative}\n`);
 }
 
 export function removePlanPointer(root) {
-    const filename = path.join(root, LAST_PLAN_POINTER);
+    const filename = planPointer(root);
     if (existsSync(filename)) {
         unlinkSync(filename);
     }
@@ -103,7 +102,7 @@ export function plansWithoutIssue(entries) {
 }
 
 export function artifactPath(root, planId) {
-    return path.join(root, PLAN_ARTIFACTS_DIRECTORY, planId);
+    return path.join(persistentAgentDirectory("task-plan", root), planId);
 }
 
 function assertMissing(filename, label) {
@@ -195,7 +194,8 @@ export function assertPlansRestorable(mainRoot, worktreeRoot, isTracked) {
 
 export async function restorePlansFromWorktree(mainRoot, worktreeRoot, isTracked, observe = () => { return; }) {
     const entries = assertPlansRestorable(mainRoot, worktreeRoot, isTracked), moved = [];
-    const temporaryDirectory = path.join(mainRoot, "var/agent/cache/plan-recovery");
+    if (!entries.length) { return {moved, pointerMoved: false}; }
+    const temporaryDirectory = path.join(resolveArtifactCacheRoot(mainRoot), "plan-recovery");
     for (const entry of entries) {
         await copyRecoverable(entry.filename, path.join(mainRoot, entry.relative), temporaryDirectory);
         if (entry.planId && existsSync(artifactPath(worktreeRoot, entry.planId))) {

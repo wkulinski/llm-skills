@@ -20,7 +20,7 @@ export function beginPhase(name, details = {}) {
     const emit = event => {
         const line = `[env] ${JSON.stringify({time: new Date().toISOString(), issue: context.issue, operation: context.operation, id, phase: name, ...details, ...event})}\n`;
         appendFileSync(context.log, line, {mode: 0o600});
-        process.stderr.write(line);
+        if (process.env.MULTIENV_QUIET !== "1") { process.stderr.write(line); }
     };
     emit({event: "start"});
     let finished = false;

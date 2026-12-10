@@ -63,8 +63,6 @@ export function createGit(dependencies, configuration) {
                 templates: path.join(state, "templates"),
                 locks: path.join(state, "locks"),
                 worktrees: path.join(main, configuration.worktreesDirectory),
-                configRoot: path.join(main, `${configuration.worktreesDirectory}/config`),
-                edgeConfig: path.join(main, `${configuration.worktreesDirectory}/config/edge`),
             };
         }
         const directory = safeDirectory(main, `${configuration.worktreesDirectory}/state`);
@@ -74,8 +72,6 @@ export function createGit(dependencies, configuration) {
             templates: safeDirectory(main, `${configuration.worktreesDirectory}/state/templates`),
             locks: safeDirectory(main, `${configuration.worktreesDirectory}/state/locks`),
             worktrees: path.join(main, configuration.worktreesDirectory),
-            configRoot: path.join(main, `${configuration.worktreesDirectory}/config`),
-            edgeConfig: path.join(main, `${configuration.worktreesDirectory}/config/edge`),
         };
     }
 
@@ -105,17 +101,19 @@ export function createGit(dependencies, configuration) {
         return current;
     }
 
-    function issueCommit(root, issue) {
+    function issueCommit(root, issue, branch = null) {
         if (!/^[1-9]\d*$/.test(String(issue))) {
             throw new Error("Issue must be a positive integer.");
         }
         const refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/").split("\n");
         const matches = ref => configuration.matchesBranch(ref.replace(/^refs\/(?:heads|remotes\/origin)\//, ""), issue);
         const branches = [...new Set(refs.filter(matches).map(ref => ref.replace(/^refs\/(?:heads|remotes\/origin)\//, "")))];
-        if (branches.length !== 1) {
-            throw new Error("Expected exactly one issue branch.");
+        if (!branch && branches.length !== 1) {
+            throw new Error("Expected exactly one issue branch. Select an existing matching branch with --branch.");
         }
-        const ref = refs.includes(`refs/heads/${branches[0]}`) ? `refs/heads/${branches[0]}` : `refs/remotes/origin/${branches[0]}`;
+        const selected = branch ?? branches[0];
+        if (!branches.includes(selected)) { throw new Error("Selected branch does not exist or match the configured issue branch template."); }
+        const ref = refs.includes(`refs/heads/${selected}`) ? `refs/heads/${selected}` : `refs/remotes/origin/${selected}`;
         return git(root, "merge-base", ref, `refs/remotes/${configuration.baseRef}`);
     }
 
@@ -410,13 +408,7 @@ export function createGit(dependencies, configuration) {
     }
 
     async function stashPush(root, message) {
-        const before = gitOptional(root, "rev-parse", "--verify", "refs/stash");
         await exec("git", ["stash", "push", "--include-untracked", "--message", message], {cwd: root});
-        const after = gitOptional(root, "rev-parse", "--verify", "refs/stash");
-        if (!after || after === before) {
-            return null;
-        }
-        return "stash@{0}";
     }
 
     async function stashApply(root, reference) {

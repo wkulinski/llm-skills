@@ -4,7 +4,8 @@ export const DEFAULT_MOUNT_PATH = "/var/lib/postgresql";
 export function databaseDeclaration(configuration, kind) {
     const binding = configuration.database?.kinds[kind];
     if (!binding) { throw new Error(`Missing ${kind} PostgreSQL binding.`); }
-    return {...binding, service: configuration.stack.services[kind].database, mountPath: binding.mountPath ?? DEFAULT_MOUNT_PATH};
+    const template = binding.template && {role: binding.application.role, database: binding.application.database, ...binding.template};
+    return {...binding, template, service: configuration.stack.services[kind].database, mountPath: binding.mountPath ?? DEFAULT_MOUNT_PATH};
 }
 
 // Compose's rendered model is the authority for the physical volume name. Both

@@ -2,21 +2,13 @@
   "version": 1,
   "_comment": "Runnable development example. Use a separate namespace and ports in your project.",
   "git": {
-    "baseRef": "origin/main",
-    "branchPrefix": "issue/",
-    "branchName": "issue/{issue}-{slug}"
+    "baseRef": "origin/main"
   },
-  "worktreesDirectory": ".worktree",
   "namespace": "example",
-  "marker": ".example-env",
-  "labelPrefix": "com.example.",
   "attemptEnvironment": "EXAMPLE_TEMPLATE_ATTEMPT",
   "maxIssue": 4553,
   "names": {
     "envAlias": "issue-{issue}",
-    "projectBase": "example-{alias}",
-    "projectName": "{projectBase}-{kind}",
-    "templateVolumeName": "example-tpl-{kind}-{key}",
     "localAddress": "http://localhost:{port.http}",
     "tailnetAddress": "https://{nodeName}:{port.http}"
   },
@@ -122,8 +114,7 @@
       "test": []
     },
     "readiness": {
-      "dev": "http://127.0.0.1:{port.http}",
-      "test": "http://127.0.0.1:{port.testDb}"
+      "dev": "http://127.0.0.1:{port.http}"
     }
   },
   "workspace": {

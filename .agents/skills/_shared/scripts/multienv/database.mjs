@@ -195,7 +195,11 @@ export function createDatabase(dependencies, configuration) {
 
     function descriptionState(facts, image, templateKey) {
         const {volume, identity, previous, marker, preExposure} = facts;
+        // Preserve older exposed databases. A verified pre-exposure journal
+        // can still establish that first-use initialization is required.
+        const firstUse = preExposure && identity?.role === "database-empty" && previous?.stage !== "ready";
         const state = {
+            ...(firstUse ? {initializationSteps: {}} : {}),
             ...previous, stage: previous?.stage === "ready" ? "ready" : "credentials-pending",
             origin: identity ? (identity.role === "database-empty" ? "empty" : "template") : (previous?.origin ?? "legacy"),
             templateKey: previous?.templateKey ?? facts.record?.templateKey ?? templateKey ?? null,

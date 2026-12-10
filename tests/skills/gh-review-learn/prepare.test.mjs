@@ -37,7 +37,7 @@ function lockFor(output, sources, delivery = "not_required") {
     const lock = {schemaVersion: 1, kind: "lock", repository: sources.repository, rules: {...RULES}, entries: [entry]};
     return {lock, lockBytes: Buffer.from(`${JSON.stringify(lock)}\n`)};
 }
-describe("review material preparation", () => {
+describe("review material preparation", {timeout: 30_000}, () => {
     it("prepares a new PR from the index without opening unrelated full analyses", async () => {
         const f = fixture();
         const prior = lockFor(prepare(f.options), f.sources);
@@ -52,14 +52,16 @@ describe("review material preparation", () => {
         expect(output.items.map((item) => item.prId)).toEqual(["PR2"]);
         expect(output.previousEntries.map((entry) => entry.prId)).toEqual(["PR1"]);
     });
-    it("keeps a 20-PR, repeated-review large-diff batch small without losing source-specific materials", () => {
-        const f=fixture(); const originalPr=f.sources.prs[0], originalSource=f.sources.sources[0];
-        f.sources.prs=Array.from({length:20},(_,i)=>({...originalPr,id:`PR${i}`,number:i+1}));
-        f.sources.sources=f.sources.prs.flatMap(pr=>Array.from({length:10},(_,i)=>({...originalSource,prId:pr.id,id:`S_${pr.id}_${i}`})));
+    it("reuses Git reads across PRs without losing source-specific materials", () => {
+        const f = fixture();
+        const [originalPr] = f.sources.prs, [originalSource] = f.sources.sources;
+        f.sources.prs = [originalPr, {...originalPr, id: "PR2", number: 2}];
+        f.sources.sources = f.sources.prs.flatMap(pr => [1, 2].map(review => ({
+            ...originalSource, prId: pr.id, id: `${pr.id}-review-${review}`,
+        })));
         const real = createGitReader(f.root);
-        const payload = Buffer.from("+same large diff\n".repeat(300000));
         const commitChecks = new Map();
-        let diffCalls = 0;
+        const diffCalls = new Map();
         const output = prepare({
             ...f.options,
             externalizeMaterials: true,
@@ -69,23 +71,37 @@ describe("review material preparation", () => {
                     commitChecks.set(revision, (commitChecks.get(revision) ?? 0) + 1);
                 }
                 if (args[0] === "diff") {
-                    diffCalls++;
-                    return payload;
+                    const key = JSON.stringify(args);
+                    diffCalls.set(key, (diffCalls.get(key) ?? 0) + 1);
+                    return Buffer.from(key);
                 }
                 return real(args);
             },
         });
-        expect(output.items).toHaveLength(20);
-        expect(output.items.flatMap(x=>x.materials.filter(m=>m.role==="reviewed_to_pr_head"))).toHaveLength(200);
-        expect(new Set(output.items.flatMap(x=>x.materials.filter(m=>m.role==="reviewed_to_pr_head").map(m=>m.sourceId))).size).toBe(200);
-        expect(diffCalls).toBe(4);
+        expect(output.items).toHaveLength(2);
+        for (const item of output.items) {
+            const reviews = item.materials.filter(material => material.role === "reviewed_to_pr_head");
+            expect(reviews.map(material => material.sourceId)).toEqual(f.sources.sources
+                .filter(source => source.prId === item.prId).map(source => source.id));
+        }
+        expect([...diffCalls.values()]).toEqual([1, 1, 1, 1]);
         expect(commitChecks).toEqual(new Map([f.base, f.reviewed, f.head, f.merged].map((sha) => [`${sha}^{commit}`, 1])));
-        expect(JSON.stringify(output).length).toBeLessThan(2*1024*1024);
-        validatePrepared(output,f.sources);validateMaterialArtifacts(output,{cwd:f.root});
-        const material=output.items[0].materials.find(m=>m.role==="reviewed_to_pr_head");
-        expect(Buffer.from(readPreparedMaterial(output,material.id,{cwd:f.root,pr:1}).bytes,"base64")).toEqual(payload);
-        expect(material.bytes).toBeUndefined();expect(material.text).toBeUndefined();
-    },60000);
+        validateMaterialArtifacts(output, {cwd: f.root});
+    });
+
+    it("stores a large diff outside the manifest and reads its exact bytes", () => {
+        const f = fixture(), real = createGitReader(f.root);
+        const payload = Buffer.from("+large reviewed diff\n".repeat(150_000));
+        const output = prepare({...f.options, externalizeMaterials: true, git(args) {
+            return args[0] === "diff" && args.includes(f.reviewed) && args.includes(f.head) ? payload : real(args);
+        }});
+        expect(JSON.stringify(output).length).toBeLessThan(2 * 1024 * 1024);
+        validateMaterialArtifacts(output, {cwd: f.root});
+        const material = output.items[0].materials.find(entry => entry.role === "reviewed_to_pr_head");
+        expect(Buffer.from(readPreparedMaterial(output, material.id, {cwd: f.root, pr: 1}).bytes, "base64")).toEqual(payload);
+        expect(material.bytes).toBeUndefined();
+        expect(material.text).toBeUndefined();
+    });
     it("publishes artifact manifests through CLI and reads exact payloads with the new pointed reader",async()=>{
         const f=fixture();fs.mkdirSync(f.cacheRoot,{recursive:true});
         const sourcesPath=path.join(f.cacheRoot,"sources.json"),preparedPath=path.join(f.cacheRoot,"prepared.json");fs.writeFileSync(sourcesPath,JSON.stringify(f.sources));

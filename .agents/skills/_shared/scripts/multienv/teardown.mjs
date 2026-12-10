@@ -8,6 +8,29 @@ import path from "node:path";
 import {databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 
 
+export function privateComposeVolumes(configuration, model, issue, kind, description = kind) {
+    const required = configuration.stack.volumes[kind];
+    const allowed = new Set([...required, ...configuration.stack.optionalVolumes[kind]]);
+    const project = configuration.projectName(issue, kind);
+    const volumes = new Map();
+    for (const [name, volume] of Object.entries(model.volumes ?? {})) {
+        if (volume.external) {
+            if (allowed.has(name) || !configuration.stack.sharedVolumes.includes(volume.name)) {
+                throw new Error(`${description} Compose volume "${name}" is not approved shared storage.`);
+            }
+            continue;
+        }
+        if (!allowed.has(name) || volume.name !== `${project}_${name}` || configuration.stack.sharedVolumes.includes(volume.name)) {
+            throw new Error(`${description} Compose volume "${name}" must be declared as private project storage.`);
+        }
+        volumes.set(name, volume);
+    }
+    for (const name of required) {
+        if (!volumes.has(name)) { throw new Error(`${description} Compose model is missing private volume "${name}".`); }
+    }
+    return volumes;
+}
+
 export function createTeardown(dependencies, configuration) {
     const {exec} = dependencies.exec;
     const {hasResourceIdentity, resourceLabels, labelsMatch, completionMarker} = dependencies.resources;
@@ -34,7 +57,9 @@ export function createTeardown(dependencies, configuration) {
         if (item.type === "network" && item.value.Name !== `${project}_default`) { throw new Error(`Network ${item.id} is outside private issue storage.`); }
         if (project && !["dev", "test"].some(value => project === projectName(issue, value))) { throw new Error(`Conflicting project for ${key(item)}.`); }
         assertResourceIdentity(item, issue, installationId, environment, project, kind);
-        if (item.type === "volume" && !["dev", "test"].some(value => configuration.volumeNames[value].some(name => item.id === `${projectName(issue, value)}_${name}`))) {
+        if (item.type === "volume" && !["dev", "test"].some(value =>
+            (!kind || value === kind) && [...configuration.stack.volumes[value], ...configuration.stack.optionalVolumes[value]]
+                .some(name => item.id === `${projectName(issue, value)}_${name}`))) {
             throw new Error(`Volume ${item.id} is outside issue storage.`);
         }
     }
@@ -313,8 +338,12 @@ export function createTeardown(dependencies, configuration) {
     function assertVolumeGeneration(item, kind, environment) {
         const recorded = environment?.databases?.[kind]?.generation;
         const attempt = environment?.attempts?.[item.labels[`${configuration.labelPrefix}attempt`]];
-        const expected = recorded?.name === item.id ? recorded.labels : attempt?.identity ? resourceLabels(attempt.identity) : null;
-        if (!expected || !labelsMatch(item.labels, expected) || recorded?.name === item.id && recorded.createdAt !== item.created) {
+        const imported = environment?.legacyResources?.find(value => value.type === "volume" && value.id === item.id);
+        if (item.labels[`${configuration.labelPrefix}role`] === "environment" && !attempt && imported
+            && imported.installationId === item.labels[`${configuration.labelPrefix}installation`] && sameGeneration(imported, item)) { return; }
+        const expected = recorded?.name === item.id ? recorded.labels : attempt?.volume === item.id && attempt.identity ? resourceLabels(attempt.identity) : null;
+        if (!expected || !labelsMatch(item.labels, expected) || recorded?.name === item.id && recorded.createdAt !== item.created
+            || attempt?.generation && (attempt.generation.name !== item.id || attempt.generation.createdAt !== item.created)) {
             throw new Error(`Current generation proof mismatch for ${key(item)}.`);
         }
     }
@@ -373,6 +402,7 @@ export function createTeardown(dependencies, configuration) {
         const model = starting
             ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, {mode})
             : await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        if (starting) { privateComposeVolumes(configuration, model, issue, kind); }
         const project = projectName(issue, kind), snapshots = new Map();
         for (const item of await issueResources(issue)) {
             if (item.labels["com.docker.compose.project"] === project

@@ -1,9 +1,9 @@
 import {isAborted} from "./signals.mjs";
 
 export function createGitHub({exec: {exec}, registry}) {
-    async function read(paths, key, args, parse) {
+    async function read(paths, key, args, parse, {fresh = false} = {}) {
         try {
-            const cached = registry.readGhCache(paths, key);
+            const cached = fresh ? null : registry.readGhCache(paths, key);
             if (cached !== null) { return cached; }
             const result = await exec("gh", args, {cwd: paths.main});
             const value = parse(JSON.parse(result.stdout));
@@ -22,8 +22,8 @@ export function createGitHub({exec: {exec}, registry}) {
         };
     }
 
-    const readIssue = (paths, issue, name, valid) =>
-        read(paths, `issue-${name}-${issue}`, ["issue", "view", String(issue), "--json", name], field(name, valid));
+    const readIssue = (paths, issue, name, valid, options) =>
+        read(paths, `issue-${name}-${issue}`, ["issue", "view", String(issue), "--json", name], field(name, valid), options);
 
     async function readPullRequests(paths, branch, state, key) {
         if (!branch) { return []; }
@@ -39,8 +39,8 @@ export function createGitHub({exec: {exec}, registry}) {
         async issueTitle(paths, issue) {
             return (await readIssue(paths, issue, "title", value => typeof value === "string")).title;
         },
-        async issueState(paths, issue) {
-            return (await readIssue(paths, issue, "state", value => ["OPEN", "CLOSED"].includes(value))).state;
+        async issueState(paths, issue, options) {
+            return (await readIssue(paths, issue, "state", value => ["OPEN", "CLOSED"].includes(value), options)).state;
         },
         async mergedPullRequest(paths, branch, head = null) {
             const prs = await readPullRequests(paths, branch, "merged", `pr-merged-${branch}`);

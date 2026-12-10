@@ -133,6 +133,34 @@ Długość nie jest osobnym kryterium jakości: treść spełniająca ten wymiar
 jest skracana do limitu, a nadmiar w korzeniu rozwiązuje wydzielenie do
 referencji.
 
+### 10. Kontrakt konfiguracji konsumenta
+
+Wymiar dotyczy skilli, które wymagają w projekcie konsumenta pliku
+konfiguracyjnego, oraz dostarczanych z nimi szablonów, przykładów i instrukcji
+migracji. Ocenia kontrakt widziany przez autora konfiguracji; poprawność kodu
+walidatora i silnika pozostaje w `$code-review`.
+
+- Minimalny manifest działa: dokumentacja pokazuje najmniejszą poprawną
+  konfigurację podstawowego użycia, a polecenie inicjalizacji albo szablon
+  tworzy właśnie ją.
+- Pole wymagane ma konsumenta w działaniu skilla. Pole potrzebne wyłącznie
+  kontroli konfiguracji jest opcjonalne. Pole bez efektu schemat odrzuca albo
+  dokumentacja nazywa jego zakres, np. „tylko DEV” lub „pole przestarzałe”.
+- Wartości domyślne mają jedno źródło. Dokumentacja je nazywa, a szablony,
+  przykłady i instrukcje migracji ich nie powtarzają. Pole równe domyślnemu
+  zostaje tylko z podanym powodem, np. zgodnością z istniejącymi zasobami.
+- Ten sam blok powtórzony w kilku wpisach albo wartość wyprowadzalna z innego
+  pola to koszt utrzymania w rozumieniu wymiaru 8. Kontrakt daje sposób jej
+  uniknięcia albo raport zgłasza ją jako dług.
+- Ograniczenia obiecane w dokumentacji schematu, np. zakresy wartości, wymagane
+  polecenia i zależności między polami, egzekwuje walidator albo kontrola
+  konfiguracji. Brak egzekwowania ocenia się według wymiaru 6.
+- Instrukcja migracji projektu konsumenta podaje sprawdzalny punkt odniesienia:
+  commit albo polecenie odtwarzające stan wyjściowy. Jej konfiguracja
+  przechodzi walidator bieżącej wersji skilla, a wskazane pliki, usługi i
+  gałęzie istnieją w repozytorium docelowym albo instrukcja każe je utworzyć.
+  Zalecane obejście jest wykonalne w modelu działania silnika.
+
 ## Agent instructions (`.opencode/agents/*.md`)
 
 Dotyczy plików `.opencode/agents/*.md`; runtime, uprawnienia i wybór modelu

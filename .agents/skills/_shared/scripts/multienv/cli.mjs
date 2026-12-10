@@ -10,7 +10,7 @@ const HELP = `Usage:
   multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json>] <command>
 
 Commands:
-  init-config [--config <file.json>]
+  init-config [--config <file.json>] [--namespace <name>]
   check-config
   prepare <issue> [--move-changes] [--branch <name>]
   up <issue> [--move-changes] [--branch <name>]
@@ -26,7 +26,7 @@ Commands:
   guard-runtime dev
   guard-runtime test [--resume-pending-test]
   reset-db <issue> [--incomplete]
-  template build <issue>
+  template build <issue> [--branch <name>]
   template ls
   template gc
   edge <enable|disable>
@@ -40,7 +40,7 @@ Relative --config paths are resolved from the caller. --help works outside Git.
 `;
 
 const COMMANDS = {
-    "init-config": {flags: []},
+    "init-config": {flags: ["namespace"]},
     "check-config": {method: "checkConfig", flags: []},
     prepare: {method: "prepare", flags: ["moveChanges", "branch"]},
     up: {method: "up", flags: ["moveChanges", "branch"]},
@@ -51,7 +51,7 @@ const COMMANDS = {
     "test-readiness": {method: "testReadiness", flags: []},
     "guard-runtime": {method: "guardRuntime", flags: ["resumePendingTest"]},
     "reset-db": {method: "resetDb", flags: ["incomplete"]},
-    template: {flags: []},
+    template: {flags: ["branch"]},
     "index-build": {method: "buildIndex", flags: []},
     "agent-tool": {flags: []},
     "dependency-invalidate": {method: "dependencyInvalidate", flags: []},
@@ -63,7 +63,7 @@ const COMMANDS = {
 };
 const FLAGS = {"--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
     "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
-const VALUES = {"--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch"};
+const VALUES = {"--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace"};
 const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
 
 function parseIssue(value) {
@@ -83,7 +83,7 @@ function parse(args) {
         if (Object.hasOwn(VALUES, argument)) {
             const value = args[++index];
             if (!value || value.startsWith("--")) { throw new Error(`Missing value for ${argument}.`); }
-            const target = argument === "--branch" ? flags : options;
+            const target = ["--branch", "--namespace"].includes(argument) ? flags : options;
             const name = VALUES[argument];
             if (Object.hasOwn(target, name)) { throw new Error(`Repeated option: ${argument}.`); }
             target[name] = value;
@@ -101,7 +101,7 @@ function parse(args) {
     }
     if (command === "template") {
         const [action, issue] = rest;
-        if (!Object.hasOwn(TEMPLATE_METHODS, action) || rest.length !== (action === "build" ? 2 : 1)) {
+        if (!Object.hasOwn(TEMPLATE_METHODS, action) || rest.length !== (action === "build" ? 2 : 1) || flags.branch && action !== "build") {
             throw new Error("Invalid template command. Use --help.");
         }
         return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
@@ -136,7 +136,7 @@ export async function main(args = process.argv.slice(2)) {
         }
         const configFile = options.config ? path.resolve(callerRoot, options.config) : path.join(managementRoot, ".agents/config/multienv.json");
         if (command === "init-config") {
-            output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url)));
+            output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
         const configuration = loadConfiguration(configFile);
@@ -162,7 +162,7 @@ export async function main(args = process.argv.slice(2)) {
         }
         if (command === "guard-runtime") { await engine.run(method, rest[0], flags); return 0; }
         if (command === "template") {
-            const parameters = method === "templateBuildForIssue" ? [issue, event => output(event, 0)] : [];
+            const parameters = method === "templateBuildForIssue" ? [issue, event => output(event, 0), flags] : [];
             output(await engine.run(method, ...parameters));
             return 0;
         }

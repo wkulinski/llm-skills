@@ -53,7 +53,7 @@ function fixture(operations = {}, overrides = {}) {
     git(root, "remote", "add", "origin", remote);
     const project = {...operations};
     const engine = createEngine(configuration, {managementRoot: root, callerRoot: root,
-        execute: (command, args, options) => command === "gh" ? githubProcess(args) : exec(command, args, options)});
+        execute: (command, args, options) => command === "gh" ? (project.github ?? githubProcess)(args) : exec(command, args, options)});
     for (const name of ["prepareWorkspace", "environmentFiles"]) { if (project[name]) { engine.modules.commands[name] = project[name]; } }
     const prepare = () => engine.run("prepare", 7, {branch: "issue/7-test"});
     return {root, remote, configuration, engine, paths: engine.paths, registry: engine.modules.registry, prepare, project};
@@ -67,7 +67,7 @@ async function runtime(f, capabilities = {}) {
     const stack = {...f.configuration.stack,
         imageTag: {dev: "fixture:dev", test: "fixture:test"},
         readiness: {dev: `http://127.0.0.1:${server.address().port}`, test: `http://127.0.0.1:${server.address().port}`}};
-    const configuration = syntheticConfiguration({stack, names: f.configuration.names, workspace: f.configuration.workspace, commands: f.configuration.commands, ports: {...f.configuration.portFormula, base: 61000 + runtimeSerial++ * 2},
+    const configuration = syntheticConfiguration({maxIssue: 100, stack, names: f.configuration.names, workspace: f.configuration.workspace, commands: f.configuration.commands, ports: {...f.configuration.portFormula, base: 61000 + runtimeSerial++ * 2},
         features: {dev: true, test: true, ...capabilities}, ...(capabilities.templates ? {templates: {
             projectName: "synthetic-tpl-{key}", imageTag: "synthetic-tpl:{commit}-{kind}",
             kinds: Object.fromEntries(["dev", "test"].map(kind => [kind, {composeFile: `compose.${kind}.yaml`, migrationPaths: [], seedPaths: []}]))}} : {})});
@@ -189,7 +189,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         const lifecycle = createLifecycle(r.dependencies, r.configuration);
         await expect(lifecycle.destroy(f.paths, 7)).rejects.toThrow("generation proof mismatch");
         const record = f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7);
-        expect(record.removal.resources).toEqual([]);
+        expect(record.removal).toBeUndefined();
         expect(dockerExec.mock.calls.some(([, args]) => args[0] === "volume" && args[1] === "rm")).toBe(false);
     });
 
@@ -302,7 +302,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         const lifecycle = createLifecycle(r.dependencies, r.configuration);
         for (let count = 0; count < 2; count++) { await lifecycle.testStart(f.paths, 7); }
         expect(buildTemplate).toHaveBeenCalledTimes(status === "ready" ? 1 : 2);
-        expect(r.project.testDependencies.mock.calls.map(([context]) => context.cold)).toEqual([true, status !== "ready"]);
+        expect(r.project.testDependencies.mock.calls.map(([context]) => context.cold)).toEqual([true, true]);
         expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).initialization.test.status).toBe("ready");
     });
 
@@ -392,6 +392,30 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         }
     });
 
+    it.each([false, true])("blocks an untagged project process only for an unfinished database attempt (completed=%s)", async completed => {
+        const f = fixture();
+        await f.prepare();
+        const r = await runtime(f);
+        const installationId = await f.registry.installationId(f.paths);
+        await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: "full", infrastructureAttempted: true});
+        await f.registry.checkpointAttempt(f.paths, 7, {id: "test-database-attempt", installationId, operation: "create-volume",
+            identity: {issue: 7, kind: "test", role: "database-empty"}, applicationExposed: completed,
+            ...(completed ? {generation: {name: "synthetic-i7-test_db_data"}} : {}),
+        });
+        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "compose", "-p",
+            "synthetic-i7-test", "exec", "app", "true"], {env: {}, stdio: "ignore"});
+        const exited = new Promise(resolve => child.once("exit", resolve));
+        try {
+            await new Promise(resolve => child.once("spawn", resolve));
+            if (completed) { await expect(r.lifecycle.down(f.paths, 7)).resolves.toMatchObject({status: "stopped"}); }
+            else { await expect(r.lifecycle.down(f.paths, 7)).rejects.toThrow("Cannot confirm resource task ownership"); }
+            expect(child.exitCode).toBeNull();
+        } finally {
+            child.kill();
+            await exited;
+        }
+    });
+
     it.each(["dev", "test"])("F10 rejects reset before effects for a %s-only stack", async kind => {
         const f = fixture(); await f.prepare();
         const r = await runtime(f, {dev: kind === "dev", test: kind === "test", templates: true});
@@ -471,7 +495,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         const lifecycle = createLifecycle(r.dependencies, r.configuration);
         if (type === "container") { await expect(lifecycle.down(f.paths, 7)).rejects.toThrow(/generation proof mismatch/); }
         await expect(lifecycle.destroy(f.paths, 7)).rejects.toThrow(/generation proof mismatch/);
-        expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).removal.resources).toEqual([]);
+        expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).removal).toBeUndefined();
         expect(dockerExec.mock.calls.every(([, args]) => !["rm", "stop"].some(action => args.includes(action)))).toBe(true);
         const own = {...item, labels: {...labels, "com.synthetic.attempt": "a"}};
         await expect(teardown.assertCurrentResource(own, 7, owner, environment)).resolves.toBeUndefined();
@@ -523,6 +547,26 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         expect(await f.engine.run("list")).toMatchObject({environments: expect.any(Array), warnings: [expect.stringContaining("Cleanup candidates incomplete")]});
         await expect(f.engine.run("gc", {apply: true})).rejects.toThrow();
         await expect(f.engine.run("destroy", 7)).rejects.toThrow("Cannot confirm remote branch history");
+    });
+
+    it("preserves an environment when the only cleanup reason was cached before reopening", async () => {
+        const issueState = vi.fn(() => "CLOSED");
+        const f = fixture({github: args => args.includes("state")
+            ? {code: 0, stdout: JSON.stringify({state: issueState()}), stderr: ""}
+            : githubProcess(args)});
+        await f.prepare();
+        writeFileSync(path.join(f.root, ".git/info/exclude"), "var/\n");
+        git(f.root, "push", "-u", "origin", "issue/7-test");
+        expect(await f.engine.run("gc")).toMatchObject({candidates: [{issue: 7, reasons: ["closed issue"]}]});
+        expect(issueState).toHaveBeenCalledTimes(1);
+
+        issueState.mockReturnValue("OPEN");
+        expect(await f.engine.run("gc", {apply: true})).toMatchObject({
+            removed: [], skipped: [{issue: 7, reasons: [expect.stringContaining("Issue 7 is open")]}],
+        });
+        expect(issueState).toHaveBeenCalledTimes(2);
+        expect(existsSync(path.join(f.root, ".worktree/i7/.git"))).toBe(true);
+        expect(f.registry.findEnvironment(f.registry.readRegistry(f.paths), 7).removal).toBeUndefined();
     });
 
     it("review F7 restores a remote-only branch upstream when creation resumes after worktree add", async () => {

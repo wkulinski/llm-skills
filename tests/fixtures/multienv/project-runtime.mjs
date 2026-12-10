@@ -8,6 +8,7 @@ import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/eng
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "./config.mjs";
 import {dockerProcess} from "./docker.mjs";
+import {unusedPortBase} from "./ports.mjs";
 
 const roots = [], servers = [];
 afterEach(async () => {
@@ -27,15 +28,15 @@ export function command(id, operation, args, extra = {}) {
 export function evidence(readyFiles) {
     return {inputs: [], readyFiles, sharedDirectories: [], allowedSymlinkTargets: [], environmentPrefixes: [], ownershipDirectories: [], wrappers: []};
 }
-let serial = 0;
 export async function projectRuntime(overrides = {}) {
     const root = repository(), remote = repository();
     git(root, "remote", "add", "origin", remote);
     const server = createServer((_request, response) => response.end("ready")); servers.push(server);
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const base = syntheticConfiguration();
-    const configuration = syntheticConfiguration({...overrides,
-        ports: {...base.portFormula, base: 64000 + serial++ * 2},
+    const portBase = await unusedPortBase([14, 15]);
+    const configuration = syntheticConfiguration({maxIssue: 100, ...overrides,
+        ports: {...base.portFormula, base: portBase},
         features: {dev: true, test: true, ...overrides.features},
         stack: {...base.stack, ...overrides.stack, readiness: {dev: `http://127.0.0.1:${server.address().port}`, test: `http://127.0.0.1:${server.address().port}`}}});
     const fake = dockerProcess(configuration);

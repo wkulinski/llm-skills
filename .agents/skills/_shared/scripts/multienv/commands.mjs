@@ -59,7 +59,8 @@ export function createCommands(dependencies, configuration) {
             return dependencies.exec.exec(binary, args, {...options, cwd: context.worktree, log: context.log, env: {...process.env, ...env, ...options.env, ...context.environment}});
         };
         const hookContext = {issue: context.issue ?? null, kind: context.kind ?? null, step: command.id,
-            worktree: context.worktree, managementRoot, log: context.log, variables};
+            worktree: context.worktree, managementRoot, log: context.log, variables,
+            ...(command.evidence ? {evidence: command.evidence} : {})};
         const host = {run, compose, assertActive: ensureActive};
         const args = command.args?.map(arg => render(arg, variables));
         const user = command.user ? render(command.user, variables) : null;
@@ -98,7 +99,12 @@ export function createCommands(dependencies, configuration) {
         const commands = selected(operation, context.kind).filter(command => command.when !== "cold" || context.cold);
         const shared = evidence.start(commands, context);
         for (const command of commands) {
-            await step(command.id, () => execute(command, context, shared));
+            const key = `${operation}:${command.id}`;
+            if (command.when === "cold" && context.initializationSteps?.[key] === true) { continue; }
+            await step(command.id, async () => {
+                await execute(command, context, shared);
+                if (command.when === "cold") { await context.completeInitializationStep?.(key); }
+            });
         }
     }
     async function prepareWorkspace(context, step = direct) {

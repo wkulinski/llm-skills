@@ -9,6 +9,7 @@ import {afterEach, expect, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {exec as executeProcess} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
+import {unusedPortBase} from "./ports.mjs";
 
 const probe = spawnSync("docker", ["compose", "version"], {encoding: "utf8"});
 export const available = probe.status === 0, required = process.env.MULTIENV_REQUIRE_DOCKER === "1";
@@ -58,7 +59,7 @@ afterEach(async () => {
     }
 }, 120_000);
 
-export async function fixture({templates = false, test = false, host = "database", port = 5432, applicationPassword = "local-example-password", execute} = {}) {
+export async function fixture({templates = false, host = "database", port = 5432, applicationPassword = "local-example-password", execute} = {}) {
     const root = mkdtempSync(path.join(tmpdir(), "llm-skills-wp3-docker-"));
     const token = randomUUID().slice(0, 8), projectBase = `llm-skills-wp3-${token}-{alias}`;
     cpSync(new URL("../../../.agents/skills/multienv/examples/project/", import.meta.url), root, {recursive: true});
@@ -76,7 +77,8 @@ export async function fixture({templates = false, test = false, host = "database
     const data = JSON.parse(readFileSync(path.join(root, ".agents/config/multienv.json"), "utf8"));
     data.names.envAlias = "issue-{issue}"; data.names.projectBase = projectBase;
     data.labelPrefix = `com.example.wp5.${token}.`;
-    data.features.dev = true; data.features.templates = templates; data.features.test = test;
+    data.features.dev = true; data.features.templates = templates; data.features.test = false;
+    data.ports.base = await unusedPortBase([14]);
     // These lower-level tests exercise the base database stack. The installed-CLI
     // lifecycle tests exercise the full example, its overlays and commands.
     for (const kind of ["dev", "test"]) {
@@ -107,13 +109,9 @@ export async function fixture({templates = false, test = false, host = "database
         data.database.kinds.test.template.passwordEnvironment = "MULTIENV_WP5_FIXTURE_PASSWORD";
     }
     const configuration = normalizeConfiguration(data);
-    const kinds = test ? ["dev", "test"] : ["dev"];
-    if (test) {
-        // Use the fixture declarations in CLI subprocesses without adding them to the template source tree.
-        writeFileSync(path.join(root, ".git", "multienv-fixture.json"), JSON.stringify(data));
-    }
-    const f = {root, server, configuration, project: configuration.projectName(7, "dev"), worktree: path.join(root, ".worktree/issue-7"),
-        projects: kinds.map(kind => configuration.projectName(7, kind)), containers: new Set(), volumes: new Set(), calls: []};
+    const project = configuration.projectName(7, "dev");
+    const f = {root, server, configuration, project, worktree: path.join(root, ".worktree/issue-7"),
+        projects: [project], containers: new Set(), volumes: new Set(), calls: []};
     fixtures.push(f);
     f.newEngine = () => createEngine(configuration, {managementRoot: root, callerRoot: root,
         execute: async (command, args, options) => {
@@ -139,12 +137,10 @@ console.log(JSON.stringify(await engine.run("templateBuild", "HEAD", "dev")));
         };
     }
     if (templates) {
-        for (const kind of kinds) { f.volumes.add(engine.modules.templates.templateIdentity(root, "HEAD", kind).volume); }
+        f.volumes.add(engine.modules.templates.templateIdentity(root, "HEAD", "dev").volume);
     }
     await engine.run("prepare", 7, {branch: "issue/7-docker"});
-    for (const kind of kinds) {
-        for (const name of configuration.volumeNames[kind]) { f.volumes.add(`${configuration.projectName(7, kind)}_${name}`); }
-    }
+    for (const name of configuration.volumeNames.dev) { f.volumes.add(`${project}_${name}`); }
     f.modules.registry.writeConfig(f.paths, {tailscaleEnabled: false, memoryWarnMb: Number.MAX_SAFE_INTEGER});
     return f;
 }

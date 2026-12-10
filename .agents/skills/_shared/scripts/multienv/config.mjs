@@ -31,18 +31,19 @@ const schema = {
         environmentFiles: kinds(array("path")), unsetEnvironment: array("environment"), profiles: kinds(array("name")),
         imageTag: kinds(optional("string")), imageInputs: kinds(array("path")), readiness: kinds(optional("string")),
         services: kinds(optional({database: "name", application: "name", web: "name"})),
-        volumes: kinds(array("name")), sharedVolumes: array("name"), sharedNetworks: array("name"),
+        volumes: kinds(array("name")), optionalVolumes: kinds(array("name")), sharedVolumes: array("name"), sharedNetworks: array("name"),
         imageEnvironment: kinds("environment"),
     },
     workspace: {
         copy: array("path"), copyIfMissing: array("path"), links: array({source: "path", target: "path"}),
         environmentFiles: array({path: "path", template: "string"}), generatedDirectories: array("path"),
     },
+    evidenceDefaults: optional(Object.fromEntries(Object.entries(evidence).map(([name, rule]) => [name, optional(rule)]))),
     commands: array({id: "identifier", operation: optional(operation), operations: optional(array(operation)),
         mode: choice("service", "host", "hook"), kind: optional(choice("dev", "test")), when: optional(choice("cold")),
         service: optional("name"), action: optional(choice("exec", "run")), user: optional("string"), env: optional(record("text")),
         args: optional(array("text")), hook: optional("identifier"), completion: optional("string"), resume: optional("string"), evidence: optional(evidence)}),
-    database: optional({driver: choice("postgresql"), kinds: kinds(optional({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: optional(credentials)}))}),
+    database: optional({driver: choice("postgresql"), kinds: kinds(optional({volumeKey: "name", mountPath: optional("absolute"), application: {...credentials, host: "string", port: "port"}, template: optional({...credentials, role: optional("string"), database: optional("string")})}))}),
     templates: optional({projectName: "string", imageTag: "string", kinds: kinds(optional({composeFile: "path", seedComposeFile: optional("path"), migrationPaths: array("pattern"), seedPaths: array({path: "path", optional: optional("boolean")})}))}),
     edge: optional({composeFile: "path", projectName: "name", service: "name", stateVolume: "name", network: "name", configDirectory: "path", configEnvironment: "environment", webAlias: "string", webPort: "port"}),
     hooks: optional({module: "path"}), launcherName: optional("string"), migrationPaths: array("pattern"),
@@ -69,7 +70,7 @@ function projectDefaults(input) {
             templateVolumeName: `${namespace}-tpl-{kind}-{key}`},
         features: {dev: false, test: false, templates: false, edge: false, cmm: false, serena: false, phpactor: false, plans: false},
         ports: input?.ports === undefined ? {base: 0, issueStep: 1, offsets: {}, dev: [], test: []} : {dev: [], test: []},
-        stack: {composeFiles: kinds(stacks), services: {}, volumes: kinds([]), environmentFiles: kinds([]),
+        stack: {composeFiles: kinds(stacks), services: {}, volumes: kinds([]), optionalVolumes: kinds([]), environmentFiles: kinds([]),
             profiles: kinds([]), imageTag: {}, imageInputs: kinds([]), readiness: {}, imageEnvironment: {dev: "APP_IMAGE", test: "APP_IMAGE_TEST"},
             sharedVolumes: [], sharedNetworks: [], unsetEnvironment: []},
         workspace: {copy: [], copyIfMissing: [], links: [], environmentFiles: [], generatedDirectories: []},
@@ -131,7 +132,7 @@ function issuePattern(template, field, errors, slug = false) {
     if (!slug && /[{}\/\\]/.test(parts.join(""))) { errors.push({path: field, message: "Alias must be one directory name containing only {issue}."}); }
     return new RegExp(`^${template.split(/(\{issue\}|\{slug\})/).map(part => part === "{issue}" ? "([1-9]\\d*)" : part === "{slug}" ? "[a-z0-9]+(?:-[a-z0-9]+)*" : escapeRegExp(part)).join("")}$`);
 }
-function semanticErrors(data, errors) {
+function semanticErrors(data, errors, maxIssueDeclared) {
     const add = (field, message) => errors.push({path: field, message});
     checkTemplate(data.git.branchName, "$.git.branchName", ["issue", "slug"], ["issue", "slug"], errors);
     if (!data.git.branchName.startsWith(`${data.git.branchPrefix}{issue}`) || /[{}]/.test(data.git.branchPrefix)) { add("$.git.branchPrefix", "Must be the literal prefix immediately before {issue} in branchName."); }
@@ -163,7 +164,7 @@ function semanticErrors(data, errors) {
             if (!/^[a-z0-9][a-z0-9_.-]*$/.test(renderTemplate(data.names[name], samples))) { add(`$.names.${name}`, "Expected a valid resource name."); }
         }
     }
-    validateStacks(data, add, errors);
+    validateStacks(data, add, errors, maxIssueDeclared);
     data.workspace.environmentFiles.forEach((file, index) => {
         const keys = new Set();
         for (const line of file.template.split("\n")) {
@@ -176,13 +177,17 @@ function semanticErrors(data, errors) {
     validateCommands(data, add);
 }
 
-function validateStacks(data, add, errors) {
+function validateStacks(data, add, errors, maxIssueDeclared) {
     const offsets = Object.entries(data.ports.offsets).filter(([name]) => name !== "_comment");
     if (!offsets.length && (data.features.dev || data.features.test)) { add("$.ports.offsets", "At least one named port is required."); }
 
     for (const [name, offset] of offsets) {
         const field = `$.ports.offsets.${name}`, first = data.ports.base + data.ports.issueStep + offset;
         if (!Number.isSafeInteger(first) || first < 1 || first > 65535) { add(field, "Port for issue 1 is outside 1..65535."); }
+        const last = data.ports.base + data.maxIssue * data.ports.issueStep + offset;
+        if (maxIssueDeclared && (!Number.isSafeInteger(last) || last > 65535)) {
+            add(field, `Port for maxIssue ${data.maxIssue} is outside 1..65535.`);
+        }
         if (offsets.some(([other, value]) => other !== name && (offset - value) % data.ports.issueStep === 0
             && Math.abs(offset - value) / data.ports.issueStep < data.maxIssue)) { add(field, "Port collides with another named port or issue."); }
     }
@@ -198,7 +203,9 @@ function validateStacks(data, add, errors) {
         const names = data.ports[kind];
         if (new Set(names).size !== names.length || names.some(name => !offsets.some(([key]) => key === name))) { add(`$.ports.${kind}`, "Duplicate or unknown named port."); }
         if (data.features[kind] && !names.length) { add(`$.ports.${kind}`, "Enabled environment requires ports."); }
-        if (data.features[kind] && (!data.stack.composeFiles[kind].local.length || !data.stack.composeFiles[kind].ci.length)) { add(`$.stack.composeFiles.${kind}`, "Enabled environment requires local and CI Compose files."); }
+        if (data.features[kind] && !data.stack.composeFiles[kind].local.length) { add(`$.stack.composeFiles.${kind}`, "Enabled environment requires local Compose files."); }
+        const volumes = [...data.stack.volumes[kind], ...data.stack.optionalVolumes[kind]];
+        if (new Set(volumes).size !== volumes.length) { add(`$.stack.volumes.${kind}`, "Private volume keys must be distinct across required and optional declarations."); }
     }
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.$/.test(data.labelPrefix)) { add("$.labelPrefix", "Expected a label prefix ending with a dot."); }
     validateDatabaseBindings(data, add, errors);
@@ -345,8 +352,12 @@ export class ConfigurationError extends Error {
 export function validateConfiguration(input) {
     const errors = [];
     const resolved = projectDefaults(input);
+    if (object(resolved?.evidenceDefaults) && Array.isArray(resolved.commands)) {
+        resolved.commands = resolved.commands.map(command => object(command?.evidence)
+            ? {...command, evidence: withDefaults(command.evidence, resolved.evidenceDefaults)} : command);
+    }
     inspect(resolved, schema, "$", errors);
-    if (!errors.length) { semanticErrors(resolved, errors); }
+    if (!errors.length) { semanticErrors(resolved, errors, input?.maxIssue !== undefined); }
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     resolved.commands = resolved.commands.flatMap(command => {
         if (!command.operations) { return [command]; }
@@ -379,10 +390,12 @@ export function loadConfiguration(file) {
     catch (error) { throw new ConfigurationError([{path: "$", message: `Cannot read JSON configuration ${file}: ${error.message}`}]); }
     return normalizeConfiguration(input);
 }
-export function initConfiguration(file, templateFile) {
+export function initConfiguration(file, templateFile, {namespace} = {}) {
     const contents = readFileSync(templateFile, "utf8");
-    normalizeConfiguration(JSON.parse(contents));
+    const manifest = JSON.parse(contents);
+    if (namespace !== undefined) { manifest.namespace = namespace; }
+    normalizeConfiguration(manifest);
     mkdirSync(path.dirname(file), {recursive: true});
-    writeFileSync(file, contents, {flag: "wx", mode: 0o600});
+    writeFileSync(file, namespace === undefined ? contents : `${JSON.stringify(manifest, null, 2)}\n`, {flag: "wx", mode: 0o600});
     return {configuration: file};
 }

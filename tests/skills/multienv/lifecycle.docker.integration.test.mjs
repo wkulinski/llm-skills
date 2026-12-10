@@ -1,7 +1,6 @@
 import {execFile} from "node:child_process";
-import {createHash, randomInt, randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
-import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
@@ -9,6 +8,7 @@ import {promisify} from "node:util";
 import {afterEach, beforeAll, describe, expect, it, vi} from "vitest";
 import {available, required, reason, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
 import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
+import {unusedPortBase} from "../../fixtures/multienv/ports.mjs";
 
 const execute = promisify(execFile);
 const configFile = ".agents/config/multienv.json";
@@ -17,20 +17,6 @@ const psql = ["psql", "-U", "example", "-d", "example", "-v", "ON_ERROR_STOP=1",
 const owner = labelPrefix => `${labelPrefix}installation`;
 const readJson = filename => JSON.parse(readFileSync(filename, "utf8"));
 let currentFixture = null;
-
-async function unusedPortBase() {
-    for (let attempt = 0; attempt < 20; attempt++) {
-        const base = randomInt(41000, 53000);
-        const servers = [14, 15, 16, 17].map(() => createServer());
-        const bound = await Promise.all(servers.map((server, index) => new Promise(resolve => {
-            server.once("error", () => resolve(false));
-            server.listen(base + 14 + index, "127.0.0.1", () => resolve(true));
-        })));
-        await Promise.all(servers.filter(server => server.listening).map(server => new Promise(resolve => server.close(resolve))));
-        if (bound.every(Boolean)) { return base; }
-    }
-    throw new Error("Cannot reserve loopback ports for the fixture.");
-}
 
 function write(filename, data, mode = 0o600) {
     mkdirSync(path.dirname(filename), {recursive: true});
@@ -54,11 +40,12 @@ async function fixture({cliOverlay = false, configure} = {}) {
     config.names.templateVolumeName = `wp9-${token}-tpl-{kind}-{key}`;
     config.templates.projectName = `wp9-${token}-{key}`;
     config.labelPrefix = labelPrefix;
-    config.ports.base = await unusedPortBase();
+    config.ports.base = await unusedPortBase([14, 15, 16, 17]);
+    config.maxIssue = 8;
     if (cliOverlay) {
         config.stack.composeFiles.dev.local.push("compose.cli.json");
         write(path.join(root, "compose.cli.json"), {services: {installed_cli: {
-            image: "node:22-alpine", command: ["sleep", "infinity"],
+            image: "node:22-alpine", init: true, command: ["sleep", "infinity"],
             volumes: [{type: "bind", source: installed, target: "/installed", read_only: true}],
         }}});
     }
@@ -110,13 +97,14 @@ if (unexpected) {
 }
 `, 0o700);
 
-    const cli = (...args) => execute(process.execPath, [path.join(installed, SKILL, "scripts/cli.mjs"), ...args],
-        {cwd: root, env, timeout: 150_000, killSignal: "SIGTERM"});
+    const cliAt = (cwd, ...args) => execute(process.execPath, [path.join(installed, SKILL, "scripts/cli.mjs"), ...args],
+        {cwd, env, timeout: 150_000, killSignal: "SIGTERM"});
+    const cli = (...args) => cliAt(root, ...args);
     const ok = async (...args) => {
         try { return (await cli(...args)).stdout.trim(); }
         catch (error) { throw new Error(`multienv ${args.join(" ")} failed:\n${error.stderr}\n${error.stdout}`, {cause: error}); }
     };
-    return Object.assign(f, {token, config, installed, commit, ghLog, git, cli, ok,
+    return Object.assign(f, {token, config, installed, commit, ghLog, git, cli, cliAt, ok,
         json: async (...args) => JSON.parse(await ok(...args)),
         ghCalls: () => existsSync(ghLog) ? readFileSync(ghLog, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
         worktree: issue => path.join(root, ".worktree", `issue-${issue}`),
@@ -227,7 +215,7 @@ describe.skipIf(!available && !required)(`installed multienv lifecycle${reason}`
             const overlay = "compose.tools.json";
             for (const mode of ["local", "ci"]) { config.stack.composeFiles.test[mode].push(overlay); }
             write(path.join(root, overlay), {services: {helper: {profiles: ["tools"], image: "busybox:1.37.0-musl",
-                entrypoint: ["sleep", "infinity"]}}});
+                init: true, entrypoint: ["sleep", "infinity"]}}});
             write(path.join(root, "profile-hooks.mjs"), `
 import {seed as seedDatabase} from "./project-hooks.mjs";
 export async function seed(ctx) {
@@ -285,14 +273,29 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         write(path.join(f.state, "installation-id"), `${f.installationId}\n`);
         expect(await f.json("prepare", "7")).toMatchObject({issue: 7, environment: "prepared", worktree: f.worktree(7)});
         expect(ownedResources(f, "container", 7)).toEqual([]);
-        const build = await f.ok("template", "build", "7");
+        const fromIssue = (...args) => f.cliAt(f.worktree(7), ...args);
+        const testOnDemand = () => fromIssue("test-start", "7", "--if-needed", "--on-demand");
+        const registry = path.join(f.state, "environments.json");
+        const prepared = readFileSync(registry, "utf8");
+        await expect(testOnDemand()).rejects.toMatchObject({stderr: expect.stringContaining("explicitly before using TEST on demand")});
+        expect(readFileSync(registry, "utf8")).toBe(prepared);
+
+        const {stdout: build} = await fromIssue("template", "build", "7");
+        const reportStart = build.indexOf("\n{\n");
+        expect(reportStart).toBeGreaterThan(0);
+        for (const event of build.slice(0, reportStart).trim().split("\n")) {
+            expect(JSON.parse(event)).toHaveProperty("kind");
+        }
+        const built = JSON.parse(build.slice(reportStart));
+        expect(built.commit).toBe(f.commit);
         const publications = await f.json("template", "ls");
-        expect(build).toContain(f.commit);
+        expect(publications.map(item => item.key).sort()).toEqual(built.templates.map(item => item.key).sort());
         expect(publications.map(item => item.kind).sort()).toEqual(["dev", "test"]);
         expect(publications.every(item => item.commit === f.commit)).toBe(true);
         expect(await f.json("template", "gc")).toEqual({removed: []});
 
         await f.ok("up", "7");
+        expect((await fromIssue("guard-runtime", "dev")).stdout).toBe("");
         const url = `http://127.0.0.1:${f.config.ports.base + 14}`;
         expect(await (await fetch(url)).text()).toContain("Multienv example is running.");
         expect(existsSync(path.join(f.worktree(7), "var/example/dev-ready.html"))).toBe(true);
@@ -300,10 +303,25 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         expect(query(f, 7, "dev")).toBe("seed");
         query(f, 7, "dev", "INSERT INTO example_message VALUES ('only issue seven')");
         expect(await f.ok("test-readiness", "7")).toBe("stale");
-        await f.ok("test-start", "7");
+        await expect(fromIssue("guard-runtime", "test")).rejects.toMatchObject({code: 2});
+        expect(JSON.parse((await testOnDemand()).stdout)).toMatchObject({status: "running", initialization: {test: {status: "ready"}}});
+        expect((await fromIssue("guard-runtime", "test")).stdout).toBe("");
         expect(await f.ok("test-readiness", "7")).toBe("ready");
         expect(query(f, 7, "test")).toBe("seed");
-        expect(registeredGeneration(f, 7, "test").name).not.toBe(dev.name);
+        const test = registeredGeneration(f, 7, "test");
+        expect(test.name).not.toBe(dev.name);
+        const ready = readFileSync(registry, "utf8");
+        const testContainer = issueContainer(f, 7, "test", "database");
+        expect(JSON.parse((await testOnDemand()).stdout)).toEqual({issue: 7, status: "running", reused: true});
+        expect(issueContainer(f, 7, "test", "database")).toBe(testContainer);
+        expect(readFileSync(registry, "utf8")).toBe(ready);
+        const removing = JSON.parse(ready);
+        removing.environments.find(item => item.issue === 7).removal = {stage: "intent"};
+        write(registry, removing);
+        const removal = readFileSync(registry, "utf8");
+        await expect(testOnDemand()).rejects.toMatchObject({stderr: expect.stringContaining("unfinished removal")});
+        expect(readFileSync(registry, "utf8")).toBe(removal);
+        write(registry, ready);
 
         await f.ok("down", "7");
         expect(ownedResources(f, "container", 7).every(id => !inspect("container", id).State.Running)).toBe(true);
@@ -340,6 +358,103 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         }
         expect(await f.json("template", "ls")).toEqual(publications);
         for (const item of publications) { expect(inspect("volume", item.volume).CreatedAt).toBe(item.generation.createdAt); }
+    });
+
+    it("validates optional branch volumes and rejects incomplete Compose inputs", async () => {
+        const f = await fixture({configure(root, config) {
+            config.features.templates = false;
+            config.stack.composeFiles.test.ci = [];
+            config.stack.optionalVolumes = {test: ["branch_data"]};
+            const overlay = "compose.branch.json";
+            config.stack.composeFiles.test.local.push(overlay);
+            write(path.join(root, overlay), {services: {database: {volumes: ["branch_data:/var/branch"]}}, volumes: {branch_data: {}}});
+        }});
+        expect(await f.json("check-config")).toMatchObject({stacks: ["dev local", "dev ci", "test local"]});
+        const altered = structuredClone(f.config);
+        const invalid = path.join(f.root, ".git/invalid.json");
+        delete altered.stack.optionalVolumes;
+        write(invalid, altered);
+        await expect(f.cli("--config", invalid, "check-config")).rejects.toMatchObject({
+            stderr: expect.stringContaining('volume "branch_data" must be declared'),
+        });
+        altered.stack.optionalVolumes = f.config.stack.optionalVolumes;
+        altered.stack.environmentFiles.test.push("missing.env");
+        write(invalid, altered);
+        await expect(f.cli("--config", invalid, "check-config")).rejects.toMatchObject({
+            stderr: expect.stringContaining("Missing test Compose environment input: missing.env"),
+        });
+
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.ok("prepare", "7");
+        await f.ok("test-start", "7");
+        const saved = f.registry();
+        const environment = saved.environments.find(item => item.issue === 7);
+        const attempt = Object.values(environment.attempts).find(value => value.volume?.endsWith("_branch_data"));
+        const branchVolume = inspect("volume", attempt.volume);
+        expect(attempt.generation).toEqual({name: branchVolume.Name, createdAt: branchVolume.CreatedAt});
+        delete environment.attempts[attempt.id];
+        const registry = path.join(f.state, "environments.json");
+        write(registry, saved);
+        await expect(f.cli("destroy", "7")).rejects.toMatchObject({stderr: expect.stringContaining("Current generation proof mismatch")});
+        expect(existsSync(f.worktree(7))).toBe(true);
+        expect(query(f, 7, "test", "SELECT 42")).toBe("42");
+
+        environment.legacyResources = [{type: "volume", id: branchVolume.Name, created: branchVolume.CreatedAt,
+            labels: branchVolume.Labels, installationId: f.installationId}];
+        write(registry, saved);
+        await f.ok("test-start", "7");
+        expect(inspect("volume", branchVolume.Name).CreatedAt).toBe(branchVolume.CreatedAt);
+        await f.ok("destroy", "7");
+        expect(ownedResources(f, "volume", 7)).toEqual([]);
+    });
+
+    it("uses the chosen branch base and rejects missing or port-publishing seed models before starting services", async () => {
+        const seedFile = "seed-with-port.json";
+        const f = await fixture({configure(root, config) {
+            config.templates.kinds.dev.seedComposeFile = "missing-seed.json";
+            write(path.join(root, seedFile), {services: {helper: {image: "busybox:1.37.0-musl", profiles: ["tools"], ports: ["80"]}}});
+        }});
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.git("branch", "issue/7-first");
+        await f.git("branch", "issue/7-second");
+        await expect(f.cli("template", "build", "7")).rejects.toMatchObject({stderr: expect.stringContaining("--branch")});
+        await expect(f.cli("template", "build", "7", "--branch", "issue/7-first")).rejects.toMatchObject({
+            stderr: expect.stringContaining(`Missing DEV seed Compose file "missing-seed.json" at template commit ${f.commit}`),
+        });
+
+        const alternate = structuredClone(f.config);
+        alternate.templates.kinds.dev.seedComposeFile = seedFile;
+        const alternatePath = path.join(f.root, ".git/seed-with-port.json");
+        write(alternatePath, alternate);
+        await expect(f.cli("--config", alternatePath, "template", "build", "7", "--branch", "issue/7-second")).rejects.toMatchObject({
+            stderr: expect.stringContaining("Template Compose stack does not match the confirmed attempt"),
+        });
+        expect(ownedResources(f, "container")).toEqual([]);
+        expect(ownedResources(f, "volume")).toEqual([]);
+    });
+
+    it("checkpoints cold TEST steps on an empty generation before a later step fails", async () => {
+        const f = await fixture({configure(root, config) {
+            config.features.templates = false;
+            write(path.join(root, "interrupt.mjs"), `import {existsSync} from "node:fs";
+if (!existsSync("var/allow-test")) { throw new Error("fixture interruption"); }`);
+            config.commands.push(
+                {id: "seed-test", operation: "testDependencies", when: "cold", mode: "service", service: "database",
+                    args: [...psql, "CREATE TABLE seeded (value text); INSERT INTO seeded VALUES ('preserve me')"]},
+                {id: "interrupt-test", operation: "testDependencies", mode: "host", args: ["node", "interrupt.mjs"]},
+            );
+        }});
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.ok("prepare", "7");
+        await expect(f.cli("test-start", "7")).rejects.toMatchObject({stderr: expect.stringContaining("interrupt-test")});
+        const generation = registeredGeneration(f, 7, "test");
+        expect(query(f, 7, "test", "SELECT value FROM seeded")).toBe("preserve me");
+        query(f, 7, "test", "INSERT INTO seeded VALUES ('after failure')");
+        write(path.join(f.worktree(7), "var/allow-test"), "");
+        await f.ok("test-start", "7");
+        expect(await f.ok("test-readiness", "7")).toBe("ready");
+        expect(registeredGeneration(f, 7, "test")).toEqual(generation);
+        expect(query(f, 7, "test", "SELECT value FROM seeded ORDER BY value")).toBe("after failure\npreserve me");
     });
 
     it("reuses a manually authored registry, template publication and protocol 1 volume", async () => {
@@ -398,8 +513,18 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
                 (day === 1 ? discard : keep).push(item);
             }
         }
+        const missingKey = createHash("sha256").update(`${f.token}:missing-volume`).digest("hex");
+        write(path.join(f.state, "templates", `dev-${missingKey}.json`), {
+            ...publication, key: missingKey, volume: configuration.templateVolumeName("dev", missingKey),
+            createdAt: "2000-01-01T00:00:00.000Z",
+        });
+        const registry = path.join(f.state, "environments.json");
+        const beforeGc = readFileSync(registry, "utf8");
+        const issueVolume = inspect("volume", generation.name);
         const {removed} = await f.json("template", "gc");
-        expect(removed.sort()).toEqual(discard.map(item => item.key).sort());
+        expect(removed.sort()).toEqual([...discard.map(item => item.key), missingKey].sort());
+        expect(inspect("volume", generation.name)).toEqual(issueVolume);
+        expect(readFileSync(registry, "utf8")).toBe(beforeGc);
         const retained = await f.json("template", "ls");
         expect(retained).toHaveLength(keep.length);
         expect(retained).toEqual(expect.arrayContaining(keep));

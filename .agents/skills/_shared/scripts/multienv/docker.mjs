@@ -70,7 +70,7 @@ export function createDocker(dependencies, configuration) {
         mode = "local", environmentFiles = stackEnvironmentFiles(worktree, kind), profiles = configuration.stack.profiles[kind]} = {}) {
         if (!["local", "ci"].includes(mode)) { throw new Error("Compose mode must be local or ci."); }
         const definition = configuration.stack.composeFiles[kind];
-        const files = [...definition[mode], ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
+        const files = [...(definition[mode].length ? definition[mode] : definition.local), ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
         const runtime = includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind) : null;
         if (runtime) { files.push(runtime); }
         const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
@@ -166,7 +166,7 @@ export function createDocker(dependencies, configuration) {
         if (!existsSync(filename)) { return null; }
         safeDirectory(worktree, "var/agent");
         if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Environment overlay must be a regular file."); }
-        const value = readComposeOverlay(filename, "environment"), identity = value["x-collecta-environment"];
+        const value = readComposeOverlay(filename, "environment"), identity = (value["x-multienv-environment"] ?? value["x-collecta-environment"]);
         if (Number(identity?.issue) !== Number(issue) || identity.kind !== kind || identity.role !== "environment") { throw new Error("Environment overlay identity mismatch."); }
         const required = resourceLabels(identity);
         for (const [name, service] of Object.entries(value.services ?? {})) {
@@ -178,7 +178,9 @@ export function createDocker(dependencies, configuration) {
 
     function readEnvironmentIdentity(worktree, issue, kind) {
         const filename = readEnvironmentOverlay(worktree, issue, kind);
-        return filename ? readComposeOverlay(filename, "environment")["x-collecta-environment"] : null;
+        if (!filename) { return null; }
+        const overlay = readComposeOverlay(filename, "environment");
+        return overlay["x-multienv-environment"] ?? overlay["x-collecta-environment"];
     }
 
     function readDatabaseGeneration(worktree, issue, kind) {
@@ -324,7 +326,7 @@ export function createDocker(dependencies, configuration) {
         const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
         if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) { throw new Error("Environment overlay must be a regular file."); }
         atomicWrite(filename, `${JSON.stringify({
-            "x-collecta-environment": identity,
+            "x-multienv-environment": identity,
             services: Object.fromEntries(names.map(name => [name, {labels}])), networks: {default: {labels}},
         })}\n`);
         await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, model, {mode});
@@ -347,7 +349,7 @@ export function createDocker(dependencies, configuration) {
         safeDirectory(worktree, "var/agent");
         if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Database overlay must be a regular file."); }
         const data = readComposeOverlay(filename, "database");
-        const generation = data["x-collecta-generation"];
+        const generation = data["x-multienv-generation"] ?? data["x-collecta-generation"];
         if (generation?.protocol !== "1" || !["database-copy", "database-empty"].includes(generation.role)
             || !generation.createdAt || Number.isNaN(Date.parse(generation.createdAt))
             || generation.name !== `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}` || generation.issue !== String(issue) || generation.kind !== kind
@@ -366,7 +368,7 @@ export function createDocker(dependencies, configuration) {
         const filename = databaseOverlayPath(worktree, kind);
         if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) { throw new Error("Database overlay must be a regular file."); }
         atomicWrite(filename, `${JSON.stringify({
-            "x-collecta-generation": generation,
+            "x-multienv-generation": generation,
             services: {[configuration.stack.services[kind].database]: {labels: resourceLabels({...generation, role: "database-task"})}},
         })}\n`);
     }
@@ -452,9 +454,10 @@ export function createDocker(dependencies, configuration) {
         if (generation && removed.code !== 0) { throw new Error(`Volume ${name} removal failed; generation preserved.`); }
     }
 
-    async function databaseTaskAttempts(ownerId, issue, kind) {
+    async function databaseTaskAttempts(ownerId, issue, kind, {isComplete = () => false} = {}) {
+        const roles = ["database-task", "copy-task"];
         const ids = new Set();
-        for (const role of ["database-task", "copy-task"]) {
+        for (const role of roles) {
             const listed = await exec("docker", ["ps", "-aq", "--filter", `label=${configuration.labelPrefix}installation=${ownerId}`,
                 "--filter", `label=${configuration.labelPrefix}issue=${issue}`, "--filter", `label=${configuration.labelPrefix}kind=${kind}`, "--filter", `label=${configuration.labelPrefix}role=${role}`]);
             for (const id of listed.stdout.split(/\s+/).filter(Boolean)) { ids.add(id); }
@@ -465,11 +468,12 @@ export function createDocker(dependencies, configuration) {
             if (!item) { continue; }
             const labels = item.labels;
             const role = labels?.[`${configuration.labelPrefix}role`];
-            if (!["database-task", "copy-task"].includes(role) || labels?.[`${configuration.labelPrefix}template`]
+            if (!roles.includes(role) || labels?.[`${configuration.labelPrefix}template`]
                 || !labelsMatch(labels, resourceLabels({installationId: ownerId, attemptId: labels?.[`${configuration.labelPrefix}attempt`], role, issue, kind}))) {
                 throw new Error("Database task candidate identity is ambiguous.");
             }
-            attempts.add(labels[`${configuration.labelPrefix}attempt`]);
+            const attempt = labels[`${configuration.labelPrefix}attempt`];
+            if (role === "copy-task" || !isComplete(attempt)) { attempts.add(attempt); }
         }
         return [...attempts];
     }

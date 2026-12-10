@@ -63,23 +63,24 @@ placeholders and command examples belong in inline or fenced code, not links.
 ### Pull request CI and external tests
 
 [Catalog CI](../.github/workflows/ci.yml) runs on every pull request (including
-instruction-only changes), pushes to `master`, and manual dispatch. Its reference
-runner is GitHub-hosted Ubuntu 24.04 with Node 22. It uses `npm ci`, JavaScript
-lint, shell syntax checks, and the complete Vitest `unit` project, which includes
-the instruction contracts and the link checker above.
+instruction-only changes), on pushes to `master`, and on manual dispatch. Both
+jobs use GitHub-hosted Ubuntu 24.04 with Node 22 and install dependencies with
+`npm ci`.
 
-The job grants only `contents: read`, does not retain checkout credentials, and
-does not reference repository secrets, protected environments or self-hosted
-runners. Actions are pinned to full commit SHAs verified against their official
-release tags; reverify the tag and action runtime when updating a pin.
+- `offline` checks JavaScript lint and shell syntax. It runs the complete Vitest
+  `unit` project, including instruction contracts and link checks, plus the
+  `multienv` integration tests for process locking and recovery.
+- `multienv-docker` runs the `integration` project for `tests/skills/multienv`
+  with Docker required. These tests use isolated fixtures.
 
-Keep `unit` runnable without private env files, global OpenCode/Paseo, credentials
-or model calls; use synthetic temporary fixtures for helper behavior. Tests that
-resolve actually installed tools belong in `*.integration.test.mjs` (the
-`integration` project, not run in CI).
+The workflow grants only `contents: read`. Both jobs discard checkout
+credentials and use actions pinned to full commit SHAs. Reverify the official
+release tag and action runtime when updating a pin.
 
-Integration and cost-bearing runs are local operator actions. Do not wire
-credentials or live integrations into pull request jobs.
+Keep `unit` runnable with synthetic temporary fixtures. Tests that exercise
+installed tools belong in `*.integration.test.mjs`. Integrations that require
+private configuration, credentials, or live services run locally under operator
+control, as do tests that incur external costs.
 
 Keep shell scripts for small glue: env loading, path wiring, Git/filesystem
 orchestration, traps and simple dispatch. Use `.mjs` for substantive parsing,

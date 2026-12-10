@@ -99,14 +99,20 @@ describe("multienv configuration v1", () => {
         expect(branchSlug("___")).toBe("issue");
     });
 
-    it("retains the issue boundary while rejecting the first overflowing full port map before effects", async () => {
+    it("rejects a declared issue limit that overflows the Collecta port formula", () => {
+        expect(validateConfiguration({...collecta(), maxIssue: 4553}).errors).toContainEqual({
+            path: "$.ports.offsets.filer", message: "Port for maxIssue 4553 is outside 1..65535.",
+        });
+    });
+
+    it("rejects the first overflowing full port map before effects when no issue limit is set", async () => {
         const data = collecta(); data.features = raw().features;
+        delete data.maxIssue;
         const config = normalizeConfiguration(data), root = repo();
         expect(config.ports(4552).filer).toBe(65526);
         expect(config.naming.envAlias(4553)).toBe("i4553");
         expect(config.branchName(4553, "Example")).toBe("issue/4553-example");
         expect(() => config.ports(4553)).toThrow("65536");
-        expect(() => config.assertIssue(4554)).toThrow("4553");
         const effect = vi.fn();
         const engine = createEngine(config, {managementRoot: root, callerRoot: root, execute: effect});
         await expect(engine.run("prepare", 4553)).rejects.toThrow("65536");
@@ -125,6 +131,9 @@ describe("multienv configuration v1", () => {
         expect(result.status).toBe(1); expect(readFileSync(file, "utf8")).toBe(bytes);
         result = cli(root, ["init-config", "--config", "config/custom.json"]);
         expect(result.status, result.stderr).toBe(0); expect(readFileSync(path.join(root, "config/custom.json"), "utf8")).toBe(bytes);
+        result = cli(root, ["init-config", "--namespace", "custom", "--config", "config/named.json"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(loadConfiguration(path.join(root, "config/named.json")).namespace).toBe("custom");
     });
 
     it("prepares a worktree from init-config without a stack or Docker tools", async () => {

@@ -3,6 +3,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {resolveAgentTool} from "./agent-runtime.mjs";
 import {applicationNetwork, databaseBinding} from "./postgresql.mjs";
+import {privateComposeVolumes} from "./teardown.mjs";
 
 const operationKind = {devDependencies: "dev", testDependencies: "test", migrateDatabase: "dev"};
 
@@ -28,12 +29,7 @@ function checkStack(configuration, model, issue, kind, description) {
     if (!model.networks?.default || model.networks.default.external) {
         throw new Error(`${description} Compose model requires a private default network.`);
     }
-    for (const key of configuration.volumeNames[kind]) {
-        const volume = model.volumes?.[key];
-        if (!volume || volume.external || volume.name !== `${configuration.projectName(issue, kind)}_${key}`) {
-            throw new Error(`${description} Compose volume "${key}" must be defined as a private project volume.`);
-        }
-    }
+    privateComposeVolumes(configuration, model, issue, kind, description);
 }
 
 export async function checkConfiguration({docker, commands, edge, callerRoot, exec: {exec}}, configuration, paths) {
@@ -77,9 +73,14 @@ export async function checkConfiguration({docker, commands, edge, callerRoot, ex
             }
             for (const kind of kinds) {
                 const environmentFiles = configuration.stack.environmentFiles[kind]
-                    .map(file => rendered.get(file) ?? path.join(callerRoot, file)).filter(existsSync);
+                    .map(file => {
+                        const filename = rendered.get(file) ?? path.join(callerRoot, file);
+                        if (!existsSync(filename)) { throw new Error(`Missing ${kind} Compose environment input: ${file}.`); }
+                        return filename;
+                    });
                 if (!environmentFiles.length && rendered.has(".env")) { environmentFiles.push(rendered.get(".env")); }
-                for (const mode of ["local", "ci"]) {
+                const modes = configuration.stack.composeFiles[kind].ci.length ? ["local", "ci"] : ["local"];
+                for (const mode of modes) {
                     const description = `${kind} ${mode}${edgeEnabled ? " with edge" : ""}`;
                     const model = await docker.composeModel(callerRoot, issue, kind, edgeEnabled,
                         {mode, profiles: configuration.stack.profiles[kind], includeEnvironment: false, includeDatabase: false, environmentFiles});

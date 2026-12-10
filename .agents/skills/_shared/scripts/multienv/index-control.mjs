@@ -330,7 +330,7 @@ export function createIndexControl({registry, paths}, configuration) {
                 // A ready session keeps watching edits during ordinary activation.
                 // Recovery of a failed intent and cancellation of any build still
                 // require the complete process barrier, as does every destroy.
-                const stopRuntime = ["destroy", "down"].includes(kind) || Boolean(state.intent) || state.status !== "ready" || Boolean(state.builder);
+                const stopRuntime = ["destroy", "down"].includes(kind) || Boolean(state.intent) || configuration.features.cmm && state.status !== "ready" || Boolean(state.builder);
                 const interruptedGeneration = stopRuntime && ["queued", "building", "ready", "deferred"].includes(state.status) ? state.generation?.id : null;
                 state.intent = {id, operation: kind, owner: processIdentity(process.pid)};
                 if (["queued", "building"].includes(state.status) || stopRuntime && state.status === "ready") { state.status = "deferred"; state.ticket = null; }

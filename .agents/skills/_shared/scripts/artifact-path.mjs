@@ -92,12 +92,20 @@ function configuredCachePath(repositoryRoot) {
     return projectCachePaths.get(repositoryRoot);
 }
 
+// Build the path for an explicitly selected checkout, including a partially removed worktree.
+export function persistentAgentDirectory(name, repositoryRoot) {
+    if (!Object.hasOwn(persistentDirectories, name)) {
+        throw storageError(`Unknown persistent storage: ${name}`);
+    }
+    return resolve(repositoryRoot, persistentDirectories[name]);
+}
+
 // Validate the entire layout before either deletion or a durable write.
 export function assertStorageLayout({cwd = process.cwd(), cachePath} = {}) {
     const repositoryRoot = resolveRepositoryRoot(cwd);
     const cacheRoot = resolve(repositoryRoot, cachePath ?? configuredCachePath(repositoryRoot));
-    const persistentRoots = Object.fromEntries(Object.entries(persistentDirectories)
-        .map(([name, directory]) => [name, resolve(repositoryRoot, directory)]));
+    const persistentRoots = Object.fromEntries(Object.keys(persistentDirectories)
+        .map(name => [name, persistentAgentDirectory(name, repositoryRoot)]));
     const plansRoot = resolve(repositoryRoot, "docs/plans");
     if (cacheRoot === repositoryRoot || !contains(repositoryRoot, cacheRoot)) {
         throw storageError("CACHE_PATH must be strictly inside the consumer repository");

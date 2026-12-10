@@ -78,12 +78,19 @@ async function fixture({commands = [step("deps", "output")], hooks} = {}) {
         const image = engine.modules.docker.imageTag(worktree, "dev");
         return engine.modules.commands.run("devDependencies", {paths: engine.paths, worktree, issue, kind: "dev", image});
     };
+    const startApp = async (issue = 7) => {
+        const {engine, configuration} = f;
+        const worktree = path.join(engine.paths.worktrees, configuration.naming.envAlias(issue));
+        const {docker} = engine.modules;
+        await docker.prepareEnvironmentIdentity(engine.paths, worktree, issue, "dev");
+        await docker.compose(worktree, issue, "dev", false, ["up", "-d", configuration.stack.services.dev.application]);
+    };
     const entries = (name = "deps") => {
         const directory = path.join(f.engine.paths.directory, "dependency-artifacts", name);
         return existsSync(directory) ? readdirSync(directory).filter(key => /^[a-f0-9]{64}$/.test(key))
             .map(key => path.join(directory, key)) : [];
     };
-    return {...f, state, prepare, up, rerun, entries};
+    return {...f, state, prepare, up, rerun, startApp, entries};
 }
 
 describe("installer evidence through normal DEV activation", {timeout: 45_000}, () => {
@@ -129,7 +136,8 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         for (const [issue, input, env] of [[7, "one", "one"], [8, "one", "two"], [9, "two", "two"], [10, "three", "two"], [11, "three", "two"]]) {
             const root = await f.prepare(issue, input);
             f.state.env = [`BUILD_MODE=${env}`, `IGNORED=${issue}`];
-            await f.up(issue);
+            await f.startApp(issue);
+            await f.rerun(issue);
             results.push(root);
         }
         expect(f.state.runs.map(run => run.root)).toEqual(results.slice(0, -1));
@@ -142,7 +150,9 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         write(first, "var/agent/run/dependency-artifact-aB3dE6/payload", "partial");
         write(first, "var/agent/run/keep/payload", "unrelated");
         f.state.install = async () => { await delay(200); return okay(); };
-        await Promise.all([f.up(), f.up(8)]);
+        await f.startApp();
+        await f.startApp(8);
+        await Promise.all([f.rerun(), f.rerun(8)]);
         expect(f.state.runs).toHaveLength(1);
         expect(f.entries()).toHaveLength(1);
         expect(read(first, "output/ready")).toBe(read(second, "output/ready"));
@@ -156,14 +166,17 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
             if (root === first) { symlinkSync("/outside/output", path.join(root, output, "escape")); }
             return okay();
         };
-        await f.up();
+        await f.startApp();
+        await f.rerun();
         expect(f.entries()).toHaveLength(0);
-        await f.up(8);
+        await f.startApp(8);
+        await f.rerun(8);
         const [entry] = f.entries();
         const record = JSON.parse(read(entry, "entry.json"));
         if (record.encoding === "tree") { rmSync(path.join(entry, "results/output/ready")); }
         else { writeFileSync(path.join(entry, `payload.${record.encoding}`), Buffer.alloc(record.bytes)); }
-        await f.up(9);
+        await f.startApp(9);
+        await f.rerun(9);
         expect(f.state.runs.map(run => run.root)).toEqual([first, second, third]);
     });
 
@@ -216,7 +229,10 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         `});
         const first = await f.prepare(), second = await f.prepare(8), third = await f.prepare(9);
         write(first, "other", "active"); write(second, "other", "active"); write(third, "other", "old");
-        await f.up(); await f.up(8); await f.up(9);
+        for (const issue of [7, 8, 9]) {
+            await f.startApp(issue);
+            await f.rerun(issue);
+        }
         expect(read(second, "hook.log")).toContain("dependency-artifact-");
         expect(f.state.runs.map(run => run.root)).toEqual([first, third]);
         expect(existsSync(path.join(third, metadata, "build.json"))).toBe(false);

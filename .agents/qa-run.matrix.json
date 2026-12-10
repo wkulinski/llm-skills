@@ -24,6 +24,14 @@
                 "test:unit",
                 "--"
             ]
+        },
+        "unit-retry": {
+            "tool": "npm",
+            "args": ["run", "test:unit", "--", "--maxWorkers=1", "--reporter=default", "--reporter=json", "--outputFile=var/agent/cache/qa-run/vitest-unit.json"]
+        },
+        "integration-retry": {
+            "tool": "npm",
+            "args": ["run", "test:integration", "--", "--maxWorkers=2", "--reporter=default", "--reporter=json", "--outputFile=var/agent/cache/qa-run/vitest-integration.json"]
         }
     },
     "sectionOrder": [
@@ -78,7 +86,22 @@
                     "cmd": "npm --silent run lint:js -- --format json",
                     "parser": "eslint-json"
                 },
-                "npm test -- --maxWorkers=1"
+                {
+                    "cmd": "npm run test:unit -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=var/agent/cache/qa-run/vitest-unit.json",
+                    "testRetry": {
+                        "runner": "unit-retry",
+                        "report": "var/agent/cache/qa-run/vitest-unit.json",
+                        "format": "vitest-json"
+                    }
+                },
+                {
+                    "cmd": "npm run test:integration -- --maxWorkers=2 --reporter=default --reporter=json --outputFile=var/agent/cache/qa-run/vitest-integration.json",
+                    "testRetry": {
+                        "runner": "integration-retry",
+                        "report": "var/agent/cache/qa-run/vitest-integration.json",
+                        "format": "vitest-json"
+                    }
+                }
             ],
             "runOn": [
                 "full",
