@@ -23,11 +23,17 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
 
     it("A1 resumes an interrupted copy without discarding the completed generation", async () => {
         let interrupt = true;
+        let imageMissing = true;
         const f = await fixture({templates: true, execute: async (command, args, options) => {
+            if (imageMissing && command === "docker" && args[0] === "image" && args[1] === "inspect" && args[2] === image) {
+                imageMissing = false;
+                return {code: 1, stdout: "", stderr: "No such image"};
+            }
             if (interrupt && args[0] === "run" && args.includes("copy-volume")) { throw new Error("interrupted copy"); }
             return exec(command, args, options);
         }});
         await expect(f.engine.run("up", 7)).rejects.toThrow("interrupted copy");
+        expect(f.calls).toContainEqual(expect.objectContaining({command: "docker", args: ["pull", image]}));
         const partial = state(f);
         expect(partial.stage).toBe("copying");
         expect((await f.modules.docker.inspectVolume(database(f))).volume).toEqual(partial.generation);
