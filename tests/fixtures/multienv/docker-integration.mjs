@@ -88,7 +88,7 @@ export async function fixture({templates = false, host = "database", port = 5432
         data.stack.environmentFiles[kind] = [];
     }
     data.workspace.environmentFiles = [];
-    data.commands = [];
+    data.commands = data.commands.filter(command => command.operation === "ensureImage");
     delete data.hooks;
     data.database.kinds.dev.application.host = host;
     data.database.kinds.dev.application.port = port;
@@ -100,17 +100,17 @@ export async function fixture({templates = false, host = "database", port = 5432
         vi.stubEnv("MULTIENV_WP5_FIXTURE_PASSWORD", "template-fixture-password");
         const definition = {composeFile: "compose.yaml", migrationPaths: [], seedPaths: [{path: "template-seed-id"}]};
         data.templates = {projectName: `wp5-${token}-{key}`, imageTag: "synthetic:{commit}-{kind}", kinds: {dev: definition, test: definition}};
-        data.commands = [{id: "seed", operation: "templateSeed", mode: "service", kind: "dev", service: "database",
+        data.commands.push({id: "seed", operation: "templateSeed", mode: "service", kind: "dev", service: "database",
             args: ["psql", "-U", "example", "-d", "example", "-v", "ON_ERROR_STOP=1",
                 "-c", "create table proof (value text); insert into proof values ('copied-row')",
                 "-c", "copy (select 'source-proof') to '/var/lib/postgresql/proof.txt'"],
-            completion: "Seed completed.", resume: "Rebuild the template."}];
+            completion: "Seed completed.", resume: "Rebuild the template."});
         data.database.kinds.dev.template.passwordEnvironment = "MULTIENV_WP5_FIXTURE_PASSWORD";
         data.database.kinds.test.template.passwordEnvironment = "MULTIENV_WP5_FIXTURE_PASSWORD";
     }
     const configuration = normalizeConfiguration(data);
     const project = configuration.projectName(7, "dev");
-    const f = {root, server, configuration, project, worktree: path.join(root, ".worktree/issue-7"),
+    const f = {root, server, configuration, configurationData: data, project, worktree: path.join(root, ".worktree/issue-7"),
         projects: [project], containers: new Set(), volumes: new Set(), calls: []};
     fixtures.push(f);
     f.newEngine = () => createEngine(configuration, {managementRoot: root, callerRoot: root,

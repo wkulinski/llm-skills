@@ -6,6 +6,7 @@ import {expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
+import {projectRuntime, git as projectGit} from "../../fixtures/multienv/project-runtime.mjs";
 
 it.each([false, true])("retains references by the configured worktree alias (unregistered=%s)", async unregistered => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-gc-"));
@@ -49,4 +50,31 @@ it.each([false, true])("retains references by the configured worktree alias (unr
             expect((await docker.inspectVolume(configuration.templateVolumeName("dev", key))).status).toBe(retain ? "present" : "absent");
         }
     } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it("chooses the newest compatible ancestor and excludes sibling, kind, seed and image mismatches", async () => {
+    const f = await projectRuntime();
+    await f.prepare();
+    const base = projectGit(f.root, "rev-parse", "HEAD");
+    writeFileSync(path.join(f.root, "next"), "next");
+    projectGit(f.root, "add", "next"); projectGit(f.root, "commit", "-qm", "next base");
+    const ancestor = projectGit(f.root, "rev-parse", "HEAD");
+    writeFileSync(path.join(f.root, "target"), "target");
+    projectGit(f.root, "add", "target"); projectGit(f.root, "commit", "-qm", "target");
+    const target = {key: "target", commit: projectGit(f.root, "rev-parse", "HEAD"), kind: "dev", image: "database:fixture", seedHash: "seed"};
+    writeFileSync(path.join(f.worktree, "sibling"), "sibling");
+    projectGit(f.worktree, "add", "sibling"); projectGit(f.worktree, "commit", "-qm", "sibling");
+    const matching = {...target, key: "compatible", commit: ancestor, createdAt: "2026-01-02T00:00:00Z"};
+    const newer = "2026-01-03T00:00:00Z";
+    const candidates = [
+        {...matching, key: "older", commit: base, createdAt: "2026-01-01T00:00:00Z"},
+        {...matching, key: "sibling", commit: projectGit(f.worktree, "rev-parse", "HEAD"), createdAt: newer},
+        {...matching, key: "other-kind", kind: "test", createdAt: newer},
+        {...matching, key: "other-image", image: "different:fixture", createdAt: newer},
+        {...matching, key: "other-seed", seedHash: "different", createdAt: newer},
+        matching,
+    ];
+    const ancestorOf = (left, right) => f.engine.modules.git.isAncestor(f.root, left, right);
+    expect(f.engine.modules.git.chooseBase(target, candidates, ancestorOf)).toEqual(matching);
+    expect(f.engine.modules.git.chooseBase(target, candidates.slice(1, -1), ancestorOf)).toBeNull();
 });
