@@ -78,6 +78,11 @@ function projectDefaults(input) {
         commands: [], migrationPaths: [],
     });
 }
+function commandDefaults(command, evidenceDefaults) {
+    return object(evidenceDefaults) && object(command?.evidence)
+        ? {...command, evidence: withDefaults(command.evidence, evidenceDefaults)}
+        : command;
+}
 const safePath = value => !path.posix.isAbsolute(value) && !value.includes("\\") && !/[\x00-\x1f]/.test(value)
     && value.split("/").every(part => part && part !== "." && part !== "..");
 const predicates = {
@@ -245,6 +250,7 @@ function validateDatabaseBindings(data, add, errors) {
 function validateCommands(data, add) {
     const ids = new Map();
     data.commands.forEach((command, index) => {
+        if (usesPreset(command)) { return; }
         const field = `$.commands[${index}]`;
         const operations = command.operations ?? [command.operation];
         if ((command.operation === undefined) === (command.operations === undefined) || !operations.length || new Set(operations).size !== operations.length) {
@@ -384,7 +390,12 @@ function expandPresets(input, commandPresets, errors) {
             if (["id", "operation", "operations", "use"].some(key => Object.hasOwn(definition, key))) {
                 throw new Error("Command preset cannot define id, operation, operations or another use.");
             }
-            return {id: command.id, operation: command.operation, ...definition};
+            const expanded = {id: command.id, operation: command.operation, ...definition};
+            const invalid = [];
+            inspect(commandDefaults(expanded, input.evidenceDefaults), schema.commands.array, `$.commands[${index}]`, invalid);
+            if (invalid.length) { errors.push(...invalid); return command; }
+            // Validate the JSON representation too: JavaScript values can change during serialization.
+            return JSON.parse(JSON.stringify(expanded));
         } catch (error) {
             errors.push({path: field, message: error instanceof Error ? error.message : String(error)});
             return command;
@@ -398,8 +409,7 @@ export function validateConfiguration(input, {commandPresets} = {}) {
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     const resolved = projectDefaults(expanded);
     if (object(resolved?.evidenceDefaults) && Array.isArray(resolved.commands)) {
-        resolved.commands = resolved.commands.map(command => object(command?.evidence)
-            ? {...command, evidence: withDefaults(command.evidence, resolved.evidenceDefaults)} : command);
+        resolved.commands = resolved.commands.map(command => commandDefaults(command, resolved.evidenceDefaults));
     }
     inspect(resolved, schema, "$", errors);
     if (!errors.length) { semanticErrors(resolved, errors, input?.maxIssue !== undefined); }
@@ -438,12 +448,26 @@ function readConfiguration(file) {
 export function loadConfiguration(file) {
     return normalizeConfiguration(readConfiguration(file));
 }
+function validatePresetManifest(input) {
+    const errors = presetErrors(input);
+    if (errors.length) { throw new ConfigurationError(errors); }
+    // Validate the project and any explicit commands before executing a project module.
+    const project = projectDefaults(input);
+    inspect({...project, commands: []}, schema, "$", errors);
+    project.commands = project.commands.map(command => commandDefaults(command, project.evidenceDefaults));
+    project.commands.forEach((command, index) => {
+        if (!usesPreset(command)) {
+            inspect(command, schema.commands.array, `$.commands[${index}]`, errors);
+        }
+    });
+    if (!errors.length) { semanticErrors(project, errors, input.maxIssue !== undefined); }
+    if (errors.length) { throw new ConfigurationError(errors); }
+}
 // File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
 export async function loadProjectConfiguration(file, {managementRoot}) {
     const input = readConfiguration(file);
     if (!Array.isArray(input?.commands) || !input.commands.some(usesPreset)) { return normalizeConfiguration(input); }
-    const errors = presetErrors(input);
-    if (errors.length) { throw new ConfigurationError(errors); }
+    validatePresetManifest(input);
     let exports;
     try { exports = await loadProjectHooks(managementRoot, input.hooks.module); }
     catch (error) { throw new ConfigurationError([{path: "$.hooks.module", message: error.message}]); }
