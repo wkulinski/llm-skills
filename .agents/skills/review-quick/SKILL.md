@@ -10,6 +10,7 @@ shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/rule-conformance-policy.md
+  - _shared/references/reuse-policy.md
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/references/cqrs-monolith-standard-overrides.md
@@ -97,6 +98,13 @@ Celem jest szybka weryfikacja bieżących zmian pod kątem zgodności z promptem
    Jeśli zmiana trafia na niespójne dane, brak wymaganej relacji, niepoprawny stan domenowy albo stary format danych, nie zakładaj automatycznie potrzeby kompatybilności wstecznej. Oceń, czy prompt lub istniejący kontrakt wymaga tolerowania takiego stanu. Jeśli nie, preferuj wykrycie błędu i jawne zgłoszenie ryzyka zamiast cichego fallbacku, naprawy w locie lub rozszerzania kontraktu.
 
    Raportuj tylko ustalenia, dla których da się wskazać konkretny koszt utrzymaniowy, ryzyko błędu, niejasność kontraktu albo istniejący wzorzec w repo, z którym zmiana powinna być spójna.
+
+   Dla dodanej lub rozszerzonej implementacji zastosuj
+   `<skills_root>/_shared/references/reuse-policy.md`. W istniejącym raporcie
+   odnotuj zakres poszukiwań w zastanym kodzie poza diffem, ich wynik i ocenę
+   decyzji, także przy braku trafień; wykorzystaj aktualne dowody i uzupełnij
+   luki. Uwzględnij wymaganą propozycję migracji wykrytych wcześniejszych
+   powtórzeń, bez rozszerzania zakresu edycji.
 4. Zweryfikuj zgodność zmian ze standardami aktywowanymi według `<skills_root>/_shared/references/project-profiles.md`.
 5. Nie traktuj nieaktywnych standardów ani samej deklaracji `shared_files` jako źródła naruszeń.
 6. Ustal istotne reguły dla przyrostu i jego bezpośrednich zależności oraz oceń zgodność według `<skills_root>/_shared/references/rule-conformance-policy.md`:

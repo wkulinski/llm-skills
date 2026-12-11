@@ -8,6 +8,7 @@ description: >-
 shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
+  - _shared/references/reuse-policy.md
   - _shared/scripts/env-load.sh
   - code-slop-trawl/references/risk-sweep.md
   - code-slop-trawl/references/github-publication.md
@@ -35,6 +36,7 @@ użytkownika. Kolejną rundę zacznij, gdy użytkownik o nią poprosi.
 
 | Kiedy | Co odczytać |
 |---|---|
+| Analiza odpowiedzialności w próbce lub zleconym przeszukaniu: odpowiedniki, analogie i propozycja konsolidacji | `<skills_root>/_shared/references/reuse-policy.md` |
 | Użytkownik wskazał kategorię ryzyka do przeszukania | `<skill_dir>/references/risk-sweep.md` |
 | Pamięć lub polecenie wskazuje powiązanie z GitHubem albo użytkownik chce publikacji | `<skill_dir>/references/github-publication.md` |
 | Użytkownik zatwierdził pierwszy zapis i plik pamięci jeszcze nie istnieje | `<skill_dir>/assets/memory-template.md` |
@@ -70,6 +72,11 @@ użytkownika. Kolejną rundę zacznij, gdy użytkownik o nią poprosi.
 1. Czytaj całe pliki albo duże, ciągłe fragmenty. Dla podejrzenia sprawdź
    wywołujących, konfigurację, dokumentację i reguły projektu. Sprawdź, czy
    zachowanie wynika ze świadomej decyzji. Zapisz też dobre przykłady z kodu.
+   Dla każdej analizowanej odpowiedzialności zastosuj
+   `<skills_root>/_shared/references/reuse-policy.md`: próbka wskazuje, co
+   badasz, a poszukiwania odpowiedników wychodzą poza nią. Wynik i porównanie
+   kontraktów odnotuj w raporcie także wtedy, gdy nie znaleziono odpowiednika
+   lub podobny kod ma inne znaczenie. Nie czekaj na przypadkowe odkrycie kopii.
 2. Określ typ, rodzaj i skutek. Uwzględnij problemy stylistyczne, semantyczne,
    ustawienia narzędzi i błędy działania. Wyjaśnij, kto odczuje skutek i kiedy.
    Preferencja bez konkretnego skutku nie jest ustaleniem.
@@ -95,6 +102,10 @@ użytkownika. Kolejną rundę zacznij, gdy użytkownik o nią poprosi.
    zaproponuj zalecenie w regułach projektu do wykorzystania podczas review.
    Gdy kilka objawów ma wspólną przyczynę systemową, zaproponuj jedno zadanie
    dotyczące tej przyczyny. Uwzględnij ustalone wyjątki i zakres reguł.
+   Dla potwierdzonych powtórzeń propozycja eliminacji musi obejmować konkretną
+   konsolidację i migrację według wspólnej reguły reuse; samo zalecenie do
+   przyszłego review nie usuwa istniejących kopii. Zachowaj tryb tylko do
+   odczytu, również w odniesieniu do atlasu i historii rund.
 
 ## Raport i dalsze decyzje
 

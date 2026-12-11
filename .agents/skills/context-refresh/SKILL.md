@@ -131,7 +131,7 @@ Przeczytaj w całości (to jest minimalny “rdzeń” reguł i konwencji):
 
 ### 3a) Jak interpretować `MODULE_INDEX_DOC`
 Jeśli atlas modułów istnieje, traktuj go jako warstwę decyzyjną:
-1. Z każdego wpisu wyciągnij tylko cztery rzeczy: rolę modułu, punkty wejścia, powiązania i sygnały `Czytać, gdy` / `Nie czytać, gdy`.
+1. Z każdego wpisu wyciągnij rolę modułu, punkty wejścia, powiązania, sygnały `Czytać, gdy` / `Nie czytać, gdy` oraz opcjonalne pole `Mechanizmy i wzorce`. To pole wskazuje kandydatów do ponownego użycia i analogie; zachowaj ich zastosowanie oraz odsyłacze do kodu, bez automatycznego odczytu wszystkich wskazanych implementacji.
 2. Na tej podstawie wybierz:
    - moduł główny, który jest bezpośrednio dotknięty zadaniem,
    - maksymalnie 0-2 moduły pomocnicze, jeśli atlas wskazuje zależność albo współużycie funkcjonalności.

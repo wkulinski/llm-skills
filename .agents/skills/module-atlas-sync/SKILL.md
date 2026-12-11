@@ -33,6 +33,7 @@ zamiennikiem pełnej dokumentacji modułów.
 ## Kiedy używać
 - Gdy moduł został dodany, usunięty, przemianowany albo zmienił zakres.
 - Gdy zmieniła się struktura modułów, dokumentacja modułów, relacje między modułami, publiczne API albo punkty wejścia modułów.
+- Gdy utworzono, zmieniono zastosowanie lub lokalizację albo usunięto mechanizm do ponownego użycia.
 - Gdy atlas modułów wymaga sprawdzenia spójności względem `MAIN_DOC` i dokumentacji modułów.
 
 ## Przepływ
@@ -46,12 +47,15 @@ zamiennikiem pełnej dokumentacji modułów.
 8. Preferuj skracanie albo usuwanie treści zamiast dopisywania kolejnych akapitów.
 9. Jeśli czegoś nie da się podeprzeć dokumentacją repo albo kodem, pomiń to i oznacz jako follow-up.
 
-## Sztywny szablon wpisu
-Każdy moduł w atlasie wskazanym przez `MODULE_INDEX_DOC` zapisuj dokładnie w tym układzie:
+## Szablon wpisu
+Każdy moduł w atlasie wskazanym przez `MODULE_INDEX_DOC` zapisuj w poniższym
+układzie. Pole „Mechanizmy i wzorce” jest opcjonalne: pomiń je, jeśli nie ma
+potwierdzonych pozycji. Pozostałe pola zachowują stały układ.
 
 ```md
 - [Nazwa](../src/Nazwa/Docs/README.md) — <jednozdaniowa rola modułu>.
   - Punkty wejścia: <krótka lista lub `brak potwierdzonych`>
+  - Mechanizmy i wzorce: <funkcja i zastosowanie; odsyłacz do punktu wejścia w kodzie; opcjonalny odsyłacz do opisu>
   - Powiązania: <krótka lista modułów lub `brak potwierdzonych`>
   - Czytać, gdy: <krótka lista sytuacji>
   - Nie czytać, gdy: <krótka lista sytuacji>
@@ -63,6 +67,19 @@ Zasady wpisów:
 - Opisy mają być krótkie i skanowalne.
 - Nie duplikuj w atlasie pełnej dokumentacji modułu.
 - Używaj atlasu do wyboru kolejnych dokumentów do czytania, nie jako zamiennika tych dokumentów.
+
+Pole „Mechanizmy i wzorce” umieszczaj przy module będącym właścicielem danego
+rozwiązania; nie zakładaj nazwy `Shared`. Jedna pozycja opisuje jeden spójny
+mechanizm, nie każdą jego klasę lub funkcję. Wybieraj pozycje, które pomagają
+znaleźć rozwiązanie do ponownego użycia albo analogiczny wzorzec, bez tworzenia
+pełnego katalogu helperów i kopiowania kontraktów z kodu. Na przykład pozycja
+„Filtrowanie identyfikatorów w gridach” może wskazywać istniejące filtry różnych
+typów i sytuację ich zastosowania. Odsyłacze muszą prowadzić do rzeczywiście
+istniejących plików; planowanego mechanizmu nie opisuj jako dostępnego.
+
+Przy zmianie zastosowania lub lokalizacji popraw właściwą pozycję, a po
+usunięciu mechanizmu usuń nieaktualny wpis lub wskaż istniejącego następcę.
+Brak pozycji w atlasie nie jest dowodem braku rozwiązania w kodzie.
 
 ## Szybkie kontrole
 - `rg -n "^-" <MODULE_INDEX_DOC>`

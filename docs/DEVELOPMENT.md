@@ -60,6 +60,12 @@ heading fragments locally; external URLs are not fetched. Missing targets and
 anchors report `file:line`. A link to a Git-ignored file fails. Consumer paths,
 placeholders and command examples belong in inline or fenced code, not links.
 
+The manual [reuse-scan evaluation](../tests/evals/reuse-scan/README.md) exercises
+implementation and review decisions in isolated repositories, including searches
+outside the diff, extraction, migration proposals and different semantics.
+It is separate from CI; passing structural contracts does not establish those
+model behaviors.
+
 ### Pull request CI and external tests
 
 [Catalog CI](../.github/workflows/ci.yml) runs on every pull request (including

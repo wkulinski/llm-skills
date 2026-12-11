@@ -164,6 +164,11 @@ Check:
 
 - consistency with established project boundaries
 - misplaced or duplicated business policy
+- existing counterparts and analogous patterns in code predating the task,
+  including outside the changed module, under
+  `<skills_root>/_shared/references/reuse-policy.md`; independently confirm the
+  search coverage, the reuse or extraction decision and the required migration
+  proposal, rather than relying on the implementer's declaration or the diff
 - inappropriate coupling across boundaries
 - abstractions that hide important behavior or multiply failure modes
 - dependency changes: additions that duplicate established capabilities, lockfile
