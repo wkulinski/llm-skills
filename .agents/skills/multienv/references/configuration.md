@@ -106,6 +106,35 @@ Każdy wpis `commands[]` ma `id`, `mode` oraz jedno z pól: `operation` albo
 `"operations": ["devDependencies", "testDependencies"]`. Podaj argumenty i
 `evidence` raz. Każda operacja wykonuje wybrane kroki w kolejności z listy.
 Opcjonalne opisy `completion` i `resume` mogą objaśniać wynik lub wznowienie.
+
+Projekt może też udostępnić nazwany krok. Wtedy wpis zawiera dokładnie trzy pola:
+
+```json
+{"id": "assets", "operation": "devDependencies", "use": "frontend-build"}
+```
+
+Moduł `hooks.module` eksportuje mapę `commandPresets`. Własny klucz mapy
+odpowiada `use`, a jego wartość jest synchroniczną funkcją przyjmującą
+niezmienną deklarację projektu, przed podziałem `operations` na osobne kroki:
+
+```js
+export const commandPresets = {
+    "frontend-build": project => ({mode: "service", service: "node", args: ["yarn", "build"]}),
+};
+```
+
+Wynik dostarcza pola pełnej komendy, bez `id`, `operation`, `operations` ani
+kolejnego `use`. Nie można nadpisywać go polami obok `use`. CLI odczytuje
+moduł wewnątrz checkoutu zarządzającego i zachowuje pozycję wpisu; następnie
+stosuje zwykłe defaults, walidację pełnej komendy oraz kontrolę eksportów hooków.
+Brak nazwy, modułu lub poprawnego wyniku zatrzymuje operację.
+
+API `loadConfiguration`, `normalizeConfiguration` i `validateConfiguration`
+pozostają synchroniczne dla jawnych deklaracji. Dla bibliotecznego rozwinięcia
+mapę można podać jako opcję `{commandPresets}` do dwóch ostatnich funkcji.
+Odczyt pliku z modułem zapewnia asynchroniczne
+`loadProjectConfiguration(file, {managementRoot})`, używane również przez CLI.
+
 `ensureImage` jest wymagane przy braku lokalnego obrazu, a `migrateDatabase`
 przy pełnym `reset-db`.
 `kind` może ograniczać wywołanie do `dev` lub `test`. W operacjach
