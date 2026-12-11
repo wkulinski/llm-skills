@@ -76,7 +76,8 @@ describe.skipIf(!available && !required)(`lifecycle crash recovery${reason}`, {t
                 expect(rawDocker("run", "--rm", "--network", "none", "--mount", `type=volume,source=${database(f)},target=/target,readonly`,
                     "--entrypoint", "sh", "postgres:18.6", "-ec", "cat /target/user-record")).toBe("preserved");
             } else {
-                expect(after.createdAt).not.toBe(before.createdAt);
+                expect(f.modules.resource_attempts.generationOf(after).attemptId)
+                    .not.toBe(f.modules.resource_attempts.generationOf(before).attemptId);
             }
         });
 
@@ -90,7 +91,8 @@ describe.skipIf(!available && !required)(`lifecycle crash recovery${reason}`, {t
             const before = (await f.modules.docker.inspectVolume(identity.volume)).volume;
             const published = await f.newEngine().run("templateBuild", "HEAD", "dev");
             expect(published.key).toBe(identity.key);
-            expect(published.generation.createdAt).not.toBe(before.createdAt);
+            // Docker creation times have second precision; attempts distinguish replacements within one second.
+            expect(published.generation.attemptId).not.toBe(f.modules.resource_attempts.generationOf(before).attemptId);
             expect(f.modules.templates.readTemplates(f.paths)).toEqual([published]);
         });
 
