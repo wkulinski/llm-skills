@@ -20,6 +20,7 @@ shared_files:
   - _shared/references/skill-routing-policy.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/rule-conformance-policy.md
+  - _shared/references/reuse-policy.md
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
@@ -86,6 +87,7 @@ Read only the files required by the active step. Declared references are availab
 | every review: start, fill, validate, and deliver the Markdown report | `<skills_root>/_shared/references/review-report-format.md` |
 | repository reconnaissance, broad versus targeted reads, and scout lifecycle | `<skills_root>/_shared/references/repository-context.md` |
 | applicable-rules register semantics (source, scope, force, evidence, result) | `<skills_root>/_shared/references/rule-conformance-policy.md` |
+| added or extended implementation: search existing counterparts, assess reuse and migration proposals | `<skills_root>/_shared/references/reuse-policy.md` |
 | every review: resolve the profile before review and read only the standards activated there; configuration errors stop the procedure | `<skills_root>/_shared/references/project-profiles.md` |
 | choosing, running and limiting verification commands | `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` (section "QA Command Policy") |
 | working-tree change inventory | `<skills_root>/_shared/scripts/change-inventory.mjs` |
@@ -313,6 +315,11 @@ checklist triage. For a `plan` target, `<skill_dir>/references/plan-review.md`
 remains the workflow owner; triage only behavior actually covered by the plan.
 
 Review depth means relevant lenses and verification. Do not add a pass that repeats an already covered question. The publication gate in Section 6 applies at every depth: more depth adds lenses and evidence, it does not remove the obligation to weigh the strongest counterargument and classify the candidate.
+
+For added or extended implementations, select `Architecture and maintainability`
+and apply `<skills_root>/_shared/references/reuse-policy.md`. Record the search
+and decision assessment in the existing coverage entries, including negative
+search results and any required proposal to migrate earlier occurrences.
 
 For a large change, order the review by risk, contracts and state before the
 rest. An area that cannot be reviewed reliably gets `NOT_COVERED` instead of a

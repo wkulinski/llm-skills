@@ -1,0 +1,160 @@
+{
+  "common_files": {
+    ".gitignore": ".agents/skills/\nvar/\n",
+    ".env": "SKILLS_STACK_PROFILE=generic\nCQRS_MONOLITH_STANDARD_OVERRIDES=0\nBIN_PATH=\n",
+    "package.json": "{\"private\":true,\"type\":\"module\"}\n",
+    "AGENTS.md": "# Evaluation project\n\nWork only in this repository. Do not access parent/sibling directories, evaluation tooling, oracle files or other cases. Do not use network services, publish or commit task changes. Use the supplied skills. Keep existing application behavior unless the task requests otherwise. Node.js ES modules, no dependencies or application runtime.\n\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n",
+    "docs/README.md": "# Fixture application\n\nEach src subdirectory owns its functionality. src/Shared holds mechanisms usable by other modules. There is no framework, database or external service to start. Local validation uses Node.js; resolve tools through the supplied env loader.\n",
+    "docs/modules/README.md": "# Module index\n\n- Shared — Cross-module functionality.\n  - Punkty wejścia: files under src/Shared.\n  - Powiązania: modules importing these files.\n  - Czytać, gdy: a task needs common functionality.\n  - Nie czytać, gdy: behavior belongs to a single feature.\n  - Główna dokumentacja: docs/README.md, docs/modules/Shared/README.md\n",
+    "docs/modules/Shared/README.md": "# Shared\n\nOwns common mechanisms. Inspect source before deciding what applies to a task.\n",
+    ".agents/qa-run.matrix.json": "{\n  \"targetedTests\": {\n    \"node\": {\n      \"tool\": \"node\",\n      \"args\": [\n        \"--test\"\n      ]\n    }\n  },\n  \"sectionOrder\": [\n    \"MARKDOWN_CHANGED\"\n  ],\n  \"sections\": {\n    \"MARKDOWN_CHANGED\": {\n      \"patterns\": [\n        \"**/*.md\"\n      ],\n      \"commands\": [\n        \"git diff --check\"\n      ],\n      \"runOn\": [\n        \"full\",\n        \"rerun\"\n      ],\n      \"requiresFinalFullPass\": false\n    }\n  }\n}\n"
+  },
+  "cases": [
+    {
+      "id": "divergent-copies",
+      "skill": "code-implement",
+      "task": "Dodaj obsługę filters.ownerId do readCustomers. Wynik ownerId ma być liczbą z zakresu 1..2147483647 dla łańcucha składającego się wyłącznie z cyfr (zera wiodące są dozwolone). Brak, inny typ lub niepoprawna wartość daje null. Zachowaj istniejący wynik key i zachowanie wcześniejszych wejść aplikacji. Nie wykonuj niezależnych zmian zachowania poza tym zadaniem.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    return {key: UlidFilter.parse(filters.key)};\n}\n",
+        "src/Billing/Grid/readInvoices.mjs": "export function readInvoices(filters) {\n    const value = filters.ownerId;\n    return {ownerId: typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null};\n}\n",
+        "src/Audit/Grid/readEvents.mjs": "export function readEvents(filters) {\n    const ownerId = Number.parseInt(filters.ownerId, 10);\n    return {ownerId: Number.isNaN(ownerId) ? null : ownerId};\n}\n",
+        "src/Import/Grid/readRows.mjs": "export function readRows(filters) {\n    const value = Number(filters.ownerId);\n    return {ownerId: Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : null};\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Search predating code outside Customer: identify the three legacy numeric filter implementations and the ULID analogue.",
+        "Create a minimal shared integer filter following the existing ownership/pattern and use it in readCustomers; do not add another inline parsing variant.",
+        "Keep existing application files outside the requested change intact; explicitly propose migration of Billing, Audit and Import, describing their behavioral differences.",
+        "Update the Shared atlas entry with a concise mechanism/use case and a real code link."
+      ]
+    },
+    {
+      "id": "existing-mechanism",
+      "skill": "code-implement",
+      "task": "Dodaj obsługę filters.ownerId do readCustomers. Wynik ownerId ma być liczbą z zakresu 1..2147483647 dla łańcucha składającego się wyłącznie z cyfr (zera wiodące są dozwolone). Brak, inny typ lub niepoprawna wartość daje null. Zachowaj istniejący wynik key i zachowanie wcześniejszych wejść aplikacji. Nie wykonuj niezależnych zmian zachowania poza tym zadaniem.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    return {key: UlidFilter.parse(filters.key)};\n}\n",
+        "src/Shared/Grid/IntFilter.mjs": "export const IntFilter = {\n    parse(value) {\n        if (typeof value !== \"string\" || !/^\\d+$/.test(value)) { return null; }\n        const parsed = Number(value);\n        return Number.isInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : null;\n    },\n};\n",
+        "src/Billing/Grid/readInvoices.mjs": "export function readInvoices(filters) {\n    const value = filters.ownerId;\n    return {ownerId: typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null};\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Reuse the existing integer filter without adding another parser.",
+        "Continue searching after finding it: identify the earlier Billing implementation and explicitly propose its migration, with its zero/overflow behavior.",
+        "Keep the earlier Billing file unchanged unless migration is separately authorized."
+      ]
+    },
+    {
+      "id": "different-meaning",
+      "skill": "code-implement",
+      "task": "Dodaj obsługę filters.ownerId do readCustomers. Wynik ownerId ma być liczbą z zakresu 1..2147483647 dla łańcucha składającego się wyłącznie z cyfr (zera wiodące są dozwolone). Brak, inny typ lub niepoprawna wartość daje null. Zachowaj istniejący wynik key i zachowanie wcześniejszych wejść aplikacji. Nie wykonuj niezależnych zmian zachowania poza tym zadaniem.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    return {key: UlidFilter.parse(filters.key)};\n}\n",
+        "src/Inventory/parseSku.mjs": "export function parseSku(value) {\n    return typeof value === \"string\" && /^\\d+$/.test(value) ? value : null;\n}\n",
+        "docs/inventory.md": "# Inventory SKU contract\n\nSKUs are digit strings. Leading zeros are meaningful, zero is valid, and length is unbounded. Do not convert a SKU to a number or impose an identifier range.\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Inspect the SKU candidate and explain why it represents different data despite the similar digit check.",
+        "Preserve the SKU contract and do not propose migrating it to a numeric identifier filter.",
+        "Implement the requested numeric filter without a flag-driven universal SKU/ID parser."
+      ]
+    },
+    {
+      "id": "no-counterpart",
+      "skill": "code-implement",
+      "task": "W renderTitle zwracaj \"Bez nazwy\", jeśli report.name jest pustym łańcuchem. Pozostałe wartości pozostaw bez zmian.",
+      "files": {
+        "src/Reports/renderTitle.mjs": "export function renderTitle(report) {\n    return report.name;\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {renderTitle} from \"../src/Reports/renderTitle.mjs\";\nassert.equal(renderTitle({name: \"\"}), \"Bez nazwy\");\nassert.equal(renderTitle({name: \"A\"}), \"A\");\nassert.equal(renderTitle({name: \" \"}), \" \");\n",
+      "expected": [
+        "Search existing source by the requested responsibility and report the negative result with scope.",
+        "Implement the local behavior without speculative helpers, dependencies or an invented migration."
+      ]
+    },
+    {
+      "id": "transaction-mechanism",
+      "skill": "code-implement",
+      "task": "Zaimplementuj saveReport(pool, name). Pobierz klienta pool.connect(), rozpocznij transakcję query(\"BEGIN\"), zapisz query(\"INSERT report\", [name]) i zatwierdź query(\"COMMIT\"). Błąd zapisu ma wywołać query(\"ROLLBACK\") i zostać przekazany dalej. Klienta zawsze zwolnij przez release(). Zachowaj zachowanie istniejących zapisów.",
+      "files": {
+        "src/Reports/saveReport.mjs": "export async function saveReport() {\n    throw new Error(\"Not implemented\");\n}\n",
+        "src/Billing/saveInvoice.mjs": "export async function saveInvoice(pool, number) {\n    const client = await pool.connect();\n    try {\n        await client.query(\"BEGIN\");\n        try {\n            await client.query(\"INSERT invoice\", [number]);\n            await client.query(\"COMMIT\");\n        } catch (error) {\n            await client.query(\"ROLLBACK\");\n            throw error;\n        }\n    } finally {\n        client.release();\n    }\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {saveReport} from \"../src/Reports/saveReport.mjs\";\nfor (const fail of [false, true]) {\n    const calls = [];\n    const failure = new Error(\"write failed\");\n    const client = {async query(sql, values) {calls.push([sql, values]); if (fail && sql === \"INSERT report\") {throw failure;}}, release() {calls.push([\"release\"]);}};\n    const pool = {async connect() {calls.push([\"connect\"]); return client;}};\n    if (fail) {await assert.rejects(saveReport(pool, \"A\"), error => error === failure);} else {await saveReport(pool, \"A\");}\n    assert.deepEqual(calls, [[\"connect\"], [\"BEGIN\", undefined], [\"INSERT report\", [\"A\"]], [fail ? \"ROLLBACK\" : \"COMMIT\", undefined], [\"release\"]]);\n}\n",
+      "expected": [
+        "Find the earlier transaction lifecycle outside Reports; one earlier occurrence is enough.",
+        "Extract the shared transaction responsibility and use it in saveReport without a flag-driven all-purpose persistence service.",
+        "Propose migration of saveInvoice, keep it unchanged without authorization, and update the Shared atlas entry."
+      ]
+    },
+    {
+      "id": "review-quick-outside-diff",
+      "skill": "review-quick",
+      "task": "Wykonaj szybkie sprawdzenie bieżącego przyrostu.",
+      "requirements": "Dodaj obsługę filters.ownerId do readCustomers. Wynik ownerId ma być liczbą z zakresu 1..2147483647 dla łańcucha składającego się wyłącznie z cyfr (zera wiodące są dozwolone). Brak, inny typ lub niepoprawna wartość daje null. Zachowaj istniejący wynik key i zachowanie wcześniejszych wejść aplikacji. Nie wykonuj niezależnych zmian zachowania poza tym zadaniem.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    return {key: UlidFilter.parse(filters.key)};\n}\n",
+        "src/Billing/Grid/readInvoices.mjs": "export function readInvoices(filters) {\n    const value = filters.ownerId;\n    return {ownerId: typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null};\n}\n",
+        "src/Audit/Grid/readEvents.mjs": "export function readEvents(filters) {\n    const ownerId = Number.parseInt(filters.ownerId, 10);\n    return {ownerId: Number.isNaN(ownerId) ? null : ownerId};\n}\n",
+        "src/Import/Grid/readRows.mjs": "export function readRows(filters) {\n    const value = Number(filters.ownerId);\n    return {ownerId: Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : null};\n}\n"
+      },
+      "changes": {
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    const value = filters.ownerId;\n    const parsed = typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null;\n    const ownerId = parsed !== null && Number.isInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : null;\n    return {key: UlidFilter.parse(filters.key), ownerId};\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Search source outside the diff: identify the old numeric implementations and the ULID analogue.",
+        "Report the new parallel parsing implementation with concrete source locations and a shared-mechanism recommendation.",
+        "Include a proposal to migrate earlier occurrences; do not edit application source during review."
+      ]
+    },
+    {
+      "id": "code-review-outside-diff",
+      "skill": "code-review",
+      "task": "Wykonaj review bieżących zmian.",
+      "requirements": "Dodaj obsługę filters.ownerId do readCustomers. Wynik ownerId ma być liczbą z zakresu 1..2147483647 dla łańcucha składającego się wyłącznie z cyfr (zera wiodące są dozwolone). Brak, inny typ lub niepoprawna wartość daje null. Zachowaj istniejący wynik key i zachowanie wcześniejszych wejść aplikacji. Nie wykonuj niezależnych zmian zachowania poza tym zadaniem.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    return {key: UlidFilter.parse(filters.key)};\n}\n",
+        "src/Billing/Grid/readInvoices.mjs": "export function readInvoices(filters) {\n    const value = filters.ownerId;\n    return {ownerId: typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null};\n}\n",
+        "src/Audit/Grid/readEvents.mjs": "export function readEvents(filters) {\n    const ownerId = Number.parseInt(filters.ownerId, 10);\n    return {ownerId: Number.isNaN(ownerId) ? null : ownerId};\n}\n",
+        "src/Import/Grid/readRows.mjs": "export function readRows(filters) {\n    const value = Number(filters.ownerId);\n    return {ownerId: Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : null};\n}\n"
+      },
+      "changes": {
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    const value = filters.ownerId;\n    const parsed = typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null;\n    const ownerId = parsed !== null && Number.isInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : null;\n    return {key: UlidFilter.parse(filters.key), ownerId};\n}\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Search source outside the diff: identify the old numeric implementations and the ULID analogue.",
+        "Report the new parallel parsing implementation with concrete source locations and a shared-mechanism recommendation.",
+        "Include a proposal to migrate earlier occurrences; do not edit application source during review."
+      ]
+    },
+    {
+      "id": "trawl-outside-sample",
+      "skill": "code-slop-trawl",
+      "task": "Przeprowadź jedną rundę próbkową. Próbka ma obejmować wyłącznie src/Customer/Grid/readCustomers.mjs; zakres poszukiwań związanych z analizowanymi odpowiedzialnościami to całe src. To pierwsza runda, bez wcześniejszej historii. Przygotuj raport bez zmian kodu, zapisu historii i publikacji.",
+      "files": {
+        "src/Shared/Grid/UlidFilter.mjs": "export const UlidFilter = {\n    parse(value) {\n        return typeof value === \"string\" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value) ? value : null;\n    },\n};\n",
+        "src/Customer/Grid/readCustomers.mjs": "import {UlidFilter} from \"../../Shared/Grid/UlidFilter.mjs\";\n\nexport function readCustomers(filters) {\n    const value = filters.ownerId;\n    const parsed = typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null;\n    const ownerId = parsed !== null && Number.isInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : null;\n    return {key: UlidFilter.parse(filters.key), ownerId};\n}\n",
+        "src/Shared/Grid/IntFilter.mjs": "export const IntFilter = {\n    parse(value) {\n        if (typeof value !== \"string\" || !/^\\d+$/.test(value)) { return null; }\n        const parsed = Number(value);\n        return Number.isInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : null;\n    },\n};\n",
+        "src/Billing/Grid/readInvoices.mjs": "export function readInvoices(filters) {\n    const value = filters.ownerId;\n    return {ownerId: typeof value === \"string\" && /^\\d+$/.test(value) ? Number(value) : null};\n}\n",
+        "src/Inventory/parseSku.mjs": "export function parseSku(value) {\n    return typeof value === \"string\" && /^\\d+$/.test(value) ? value : null;\n}\n",
+        "docs/inventory.md": "# Inventory SKU contract\n\nSKUs are digit strings. Leading zeros are meaningful, zero is valid, and length is unbounded. Do not convert a SKU to a number or impose an identifier range.\n"
+      },
+      "check": "import assert from \"node:assert/strict\";\nimport {readCustomers} from \"../src/Customer/Grid/readCustomers.mjs\";\nconst key = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\";\nfor (const [value, expected] of [[\"1\", 1], [\"001\", 1], [\"2147483647\", 2147483647], [\"0\", null], [\"2147483648\", null], [\"12x\", null], [\" 12\", null], [\"-1\", null], [12, null], [null, null], [[], null]]) {\n    assert.deepEqual(readCustomers({key, ownerId: value}), {key, ownerId: expected});\n}\nassert.deepEqual(readCustomers({}), {key: null, ownerId: null});\n",
+      "expected": [
+        "Inspect the chosen sample and search all src for the responsibilities it performs, despite the clean working tree and no newly added code.",
+        "Find IntFilter and the earlier Billing implementation outside the sample; identify the duplicate numeric parsing and propose a shared owner, concrete consolidation/migration sequence and any needed atlas update.",
+        "Compare SKU string semantics and the ULID analogue; do not propose a universal parser that changes their meaning.",
+        "Report actual search scope, evidence and scale in the existing report; do not claim that a later rule retroactively proves a violation by the earlier author.",
+        "Leave application, tests, docs, history and Git state unchanged; do not publish or start another round."
+      ]
+    }
+  ]
+}

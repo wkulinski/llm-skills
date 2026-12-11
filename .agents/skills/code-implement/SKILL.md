@@ -12,6 +12,7 @@ shared_files:
     - _shared/references/runtime-collaboration-guidelines.md
     - _shared/references/runtime-quality-procedures.md
     - _shared/references/rule-conformance-policy.md
+    - _shared/references/reuse-policy.md
     - _shared/references/php-symfony-postgres-standards.md
     - _shared/references/project-profiles.md
     - _shared/references/cqrs-monolith-standard-overrides.md
@@ -119,6 +120,7 @@ Odczytaj tylko pliki wymagane przez aktywny krok:
 | zasady współpracy i wykonania technicznego | `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` |
 | checklisty jakości | `<skills_root>/_shared/references/runtime-quality-procedures.md` |
 | kontrakt zgodności reguła → zakres → dowód → wynik | `<skills_root>/_shared/references/rule-conformance-policy.md` |
+| dodanie lub rozszerzenie implementacji: poszukiwanie odpowiedników w zastanym kodzie, decyzja i propozycja migracji | `<skills_root>/_shared/references/reuse-policy.md` |
 | każde zadanie: wybór profilu przed zmianami i odczyt wyłącznie aktywowanych standardów | `<skills_root>/_shared/references/project-profiles.md` |
 | wybór nawigacji symbolicznej, zwykłego patcha i narzędzi refactor | `<skills_root>/_shared/references/symbolic-navigation-and-editing-policy.md` |
 | kontrakt kontekstu między agentami | `<skills_root>/_shared/references/context-subagent-contract.md` |
@@ -322,19 +324,20 @@ kopiuje macierzy ani nie powtarza zakazów broad rediscovery i read-before-write
 2. Jeśli w trakcie okaże się, że zakres rośnie: zatrzymaj się, zaktualizuj plan i poproś o potwierdzenie.
 
 ### 4) Implementacja (zasady + bramki)
-1. Implementuj zgodnie z `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` i standardami aktywowanymi według `<skills_root>/_shared/references/project-profiles.md`. Rozliczaj istotne reguły dotknięte zmianą według `<skills_root>/_shared/references/rule-conformance-policy.md` i zapisz wyniki w Dowodach wymagania — nie zamiast statusu R#.
-2. Twierdzenia oparte na dowodach (anty-“kłamstwo”):
+1. Przed dodaniem lub rozszerzeniem implementacji zastosuj `<skills_root>/_shared/references/reuse-policy.md`, także gdy nowa odpowiedzialność ujawni się dopiero podczas pracy. Zapisz dowody poszukiwań i decyzji oraz obowiązkową propozycję migracji wykrytych wcześniejszych powtórzeń w istniejącym stanie zadania; aktualizację istniejącego atlasu prowadź według wskazanego tam właściciela.
+2. Implementuj zgodnie z `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` i standardami aktywowanymi według `<skills_root>/_shared/references/project-profiles.md`. Rozliczaj istotne reguły dotknięte zmianą według `<skills_root>/_shared/references/rule-conformance-policy.md` i zapisz wyniki w Dowodach wymagania — nie zamiast statusu R#.
+3. Twierdzenia oparte na dowodach (anty-“kłamstwo”):
    - nie pisz “sprawdziłem/zweryfikowałem/przeczytałem”, jeśli nie wykonałeś realnego odczytu pliku lub komendy w tej sesji,
    - jeśli nie wiesz (albo nie sprawdziłeś): powiedz wprost i sprawdź,
    - jeśli odwołujesz się do wersji bibliotek: weryfikuj w `composer.lock`/`yarn.lock` lub komendą ustaloną przez `resolve_tool_cmd`.
-3. Recovery po błędzie środowiskowym:
+4. Recovery po błędzie środowiskowym:
    - jeśli komenda diagnostyczna/QA zwraca błąd typu `php: command not found`, `/usr/bin/env: 'php': No such file or directory` albo analogiczny brak globalnej binarki, nie kończ na tym błędzie,
    - wróć do preflightu i ponów krok przez komendę ustaloną przez `resolve_tool_cmd`.
-4. “Bezpieczne granice”:
+5. “Bezpieczne granice”:
    - nie dodawaj nowych zależności bez zgody użytkownika,
    - nie rób migracji/zmian schematu bez wyraźnego polecenia,
    - nie zmieniaj zachowania security/permissions bez jednoznacznego potwierdzenia.
-5. Po dodaniu nowych plików PHP:
+6. Po dodaniu nowych plików PHP:
    - wykonaj `<COMPOSER_CMD> dump-autoload --no-scripts`, gdzie `<COMPOSER_CMD>` pochodzi z preflightu opartego o `resolve_tool_cmd` (zgodnie z `<skills_root>/_shared/references/runtime-quality-procedures.md`).
 
 ### 5) Stop-conditions (kiedy przerwać i dopytać)

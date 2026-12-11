@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {isMainModule} from "../../../.agents/skills/_shared/scripts/is-main-module.mjs";
-import {execFileSync} from "../../../.agents/skills/_shared/scripts/file-process.mjs";
+import {createEvaluationFixture} from "../../helpers/evaluation-fixture.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 export const cases = JSON.parse(fs.readFileSync(path.join(directory, "cases.json"), "utf8"));
@@ -21,13 +21,7 @@ export function prepareEvaluation({output, skillsRoot, label, profile}) {
     const manifest = {label, profile, cases: []};
     for (const fixture of cases) {
         const root = path.join(destination, fixture.id);
-        fs.mkdirSync(root);
-        execFileSync("git", ["init", "--quiet", root]);
-        fs.cpSync(skillsRoot, path.join(root, ".agents/skills"), {recursive: true});
-        for (const [name, text] of Object.entries(fixture.files)) {
-            fs.mkdirSync(path.dirname(path.join(root, name)), {recursive: true});
-            fs.writeFileSync(path.join(root, name), text);
-        }
+        createEvaluationFixture({root, skillsRoot, files: fixture.files});
         fs.writeFileSync(path.join(root, "AGENTS.md"), "# Evaluation repository\n\nRead-only review. Node.js ES modules. No application runtime or external service is required.\n");
         fs.writeFileSync(path.join(root, "source.md"), fixture.source + "\n");
         // Legacy presentation is intentional and identical in both arms; it does
