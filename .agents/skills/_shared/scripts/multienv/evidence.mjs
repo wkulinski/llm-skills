@@ -199,7 +199,8 @@ async function unpackDependencyArchive(filename, root, record) {
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(filename, {highWaterMark: 1024 * 1024})) { assertNotAborted(); hash.update(chunk); }
     if (hash.digest("hex") !== record.sha256) { throw new Error("Dependency archive checksum changed."); }
-    await tar(["-x", "-f", "-", "-C", root, "--no-same-owner", "--same-permissions", "--touch", "--delay-directory-restore"], child => {
+    // Consume padding through producer EOF so an early tar exit cannot break the input pipeline.
+    await tar(["-x", "-f", "-", "-C", root, "--ignore-zeros", "--no-same-owner", "--same-permissions", "--touch", "--delay-directory-restore"], child => {
         child.stdout.resume();
         return pipeline(createReadStream(filename, {highWaterMark: 1024 * 1024}), ...(record.encoding === "tar.zst" ? [zlib.createZstdDecompress({chunkSize: 1024 * 1024})] : []), child.stdin);
     });
