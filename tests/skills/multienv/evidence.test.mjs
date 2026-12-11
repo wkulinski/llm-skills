@@ -1,5 +1,6 @@
 import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync} from "node:fs";
-import {subscribe, unsubscribe} from "node:diagnostics_channel";
+import {createHash} from "node:crypto";
+import * as zlib from "node:zlib";
 import path from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {describe, expect, it} from "vitest";
@@ -131,6 +132,27 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         expect(read(dirty, "output/local")).toBe("keep");
     });
 
+    it.for(["tar", "tar.zst"])("restores a padded %s stream without rerunning the installer", async (encoding, context) => {
+        const f = await fixture(), producer = await f.prepare(), receiver = await f.prepare(8);
+        await f.up();
+        const [entry] = f.entries();
+        expect(entry).toBeDefined();
+        const record = JSON.parse(read(entry, "entry.json"));
+        if (record.encoding === "tree") { context.skip("Native archive tools are optional."); }
+        if (encoding === "tar.zst" && typeof zlib.zstdCompressSync !== "function") { context.skip("Zstandard is not available in this Node runtime."); }
+        const original = readFileSync(path.join(entry, `payload.${record.encoding}`));
+        const archive = record.encoding === "tar.zst" ? zlib.zstdDecompressSync(original) : original;
+        // Valid tar padding exceeds the pipe buffer, exposing readers that exit before producer EOF.
+        const padded = Buffer.concat([archive, Buffer.alloc(2 * 1024 * 1024)]);
+        const payload = encoding === "tar.zst" ? zlib.zstdCompressSync(padded) : padded;
+        writeFileSync(path.join(entry, `payload.${encoding}`), payload);
+        write(entry, "entry.json", JSON.stringify({...record, encoding, bytes: payload.length,
+            sha256: createHash("sha256").update(payload).digest("hex")}));
+        await f.up(8);
+        expect(f.state.runs.map(run => run.root)).toEqual([producer]);
+        expect(read(receiver, "output/ready")).toBe("complete");
+    });
+
     it("keys sharing on inputs and effective service settings and retains three results per step", async () => {
         const f = await fixture();
         const results = [];
@@ -230,34 +252,14 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         `});
         const first = await f.prepare(), second = await f.prepare(8), third = await f.prepare(9);
         write(first, "other", "active"); write(second, "other", "active"); write(third, "other", "old");
-        const artifacts = [], archives = [];
-        const observe = ({process: child}) => child.once("spawn", () => {
-            if (child.spawnfile !== "setpriv" || !child.spawnargs.includes("dependency-archive")) { return; }
-            const record = {args: child.spawnargs.slice(child.spawnargs.indexOf("tar")), stderr: ""};
-            archives.push(record);
-            child.stderr.on("data", data => { record.stderr += data; });
-            child.once("close", (code, signal) => Object.assign(record, {code, signal}));
-        });
-        const diagnostic = () => JSON.stringify({artifacts, archives});
-        subscribe("child_process", observe);
-        try {
-            for (const [issue, root] of [[7, first], [8, second], [9, third]]) {
-                await f.startApp(issue);
-                await f.rerun(issue);
-                artifacts.push({
-                    issue,
-                    marker: existsSync(path.join(root, metadata, "build.json"))
-                        ? JSON.parse(read(root, `${metadata}/build.json`)) : null,
-                    entries: f.entries("build").map(entry => ({...JSON.parse(read(entry, "entry.json")), inode: statSync(entry).ino})),
-                });
-                if (issue === 7) { expect(artifacts[0].entries, diagnostic()).toHaveLength(1); }
-            }
-            expect(read(second, "hook.log"), diagnostic()).toContain("dependency-artifact-");
-            expect(f.state.runs.map(run => run.root)).toEqual([first, third]);
-            expect(existsSync(path.join(third, metadata, "build.json"))).toBe(false);
-        } finally {
-            unsubscribe("child_process", observe);
+        for (const issue of [7, 8, 9]) {
+            await f.startApp(issue);
+            await f.rerun(issue);
+            if (issue === 7) { expect(f.entries("build"), "The producer must publish the build artifact before restore is tested.").toHaveLength(1); }
         }
+        expect(read(second, "hook.log")).toContain("dependency-artifact-");
+        expect(f.state.runs.map(run => run.root)).toEqual([first, third]);
+        expect(existsSync(path.join(third, metadata, "build.json"))).toBe(false);
     });
 
     it("disables evidence for ambiguous containers, invalid mounts and uses the effective image, user and directory", async () => {
