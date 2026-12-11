@@ -108,6 +108,49 @@ describe("named project commands", () => {
         expect(run.status).toBe(1); expect(run.stderr).toContain("$.commands[1]");
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
     });
+
+    it("rejects sparse preset arguments before preparing a worktree", () => {
+        const remote = repo(), root = repo(remote);
+        save(root, {...declaration(), commands: [{...named, operation: "prepareWorkspace"}]});
+        writeFileSync(path.join(root, "project-hooks.mjs"), `
+            export const commandPresets = {frontend: () => ({mode: "host", args: ["true", , "--fixture"]})};
+        `);
+        const run = cli(root, ["prepare", "7", "--branch", "issue/7-review"]);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("$.commands[0].args[1]: Expected text.");
+        expect(existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
+
+    it("keeps module and preset diagnostics off the status output", () => {
+        const root = repo();
+        save(root, declaration());
+        writeFileSync(path.join(root, "project-hooks.mjs"), `
+            console.log("Loading project module");
+            export const commandPresets = {frontend: () => {
+                process.stdout.write("Preparing assets definition\\n");
+                return ${JSON.stringify(definition)};
+            }};
+        `);
+        const run = cli(root, ["initialization-state", "7", "dev"]);
+        expect(run.status, run.stderr).toBe(0);
+        expect(run.stdout).toBe("unknown\n");
+        expect(run.stderr).toBe("Loading project module\nPreparing assets definition\n");
+    });
+
+    it.each([
+        [data => { data.version = 2; }, "$.version: Expected 1."],
+        [data => { delete data.git.baseRef; }, "$.git.baseRef: Expected string."],
+        [data => { data.commands[2].args = []; }, "$.commands[2].args: Command requires a nonempty executable and arguments."],
+    ])("validates the manifest before importing presets (%#)", (change, error) => {
+        const root = repo(), data = declaration();
+        change(data);
+        save(root, data);
+        writeFileSync(path.join(root, "project-hooks.mjs"), 'throw new Error("Fixture module evaluated");');
+        const run = cli(root, ["check-config"]);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toBe(`${error}\n`);
+        expect(existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
 });
 
 describe("multienv configuration v1", () => {

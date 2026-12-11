@@ -123,6 +123,17 @@ function parse(args) {
 
 const output = (value, indentation = 2) => process.stdout.write(`${JSON.stringify(value, null, indentation)}\n`);
 
+async function loadCliConfiguration(file, managementRoot) {
+    // The CLI reserves stdout for its result, including when a project module logs during loading.
+    const writeStdout = process.stdout.write;
+    process.stdout.write = process.stderr.write.bind(process.stderr);
+    try {
+        return await loadProjectConfiguration(file, {managementRoot});
+    } finally {
+        process.stdout.write = writeStdout;
+    }
+}
+
 export async function main(args = process.argv.slice(2)) {
     if (!args.length || args[0] === "--help" || args[0] === "-h") { process.stdout.write(HELP); return 0; }
     let failureCode = 1;
@@ -139,7 +150,7 @@ export async function main(args = process.argv.slice(2)) {
             output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
-        const configuration = await loadProjectConfiguration(configFile, {managementRoot});
+        const configuration = await loadCliConfiguration(configFile, managementRoot);
         const engine = createEngine(configuration, {managementRoot, callerRoot, configFile});
         installSignalHandlers();
         if (command === "agent-tool") {

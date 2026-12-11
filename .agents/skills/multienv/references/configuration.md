@@ -124,9 +124,11 @@ export const commandPresets = {
 ```
 
 Wynik dostarcza pola pełnej komendy, bez `id`, `operation`, `operations` ani
-kolejnego `use`. Nie można nadpisywać go polami obok `use`. CLI odczytuje
-moduł wewnątrz checkoutu zarządzającego i zachowuje pozycję wpisu; następnie
-stosuje zwykłe defaults, walidację pełnej komendy oraz kontrolę eksportów hooków.
+kolejnego `use`. Wpis `use` przyjmuje wyłącznie wymagane trzy pola. CLI sprawdza
+wersję i strukturę manifestu przed odczytem modułu w checkoucie zarządzającym.
+Rozwija wpis na tej samej pozycji i stosuje zwykłe wartości domyślne, walidację
+komendy w postaci JSON oraz kontrolę eksportów hooków. Komunikaty wypisane
+podczas ładowania modułu i rozwijania presetów trafiają na stderr.
 Brak nazwy, modułu lub poprawnego wyniku zatrzymuje operację.
 
 API `loadConfiguration`, `normalizeConfiguration` i `validateConfiguration`
