@@ -1,11 +1,58 @@
-import {existsSync, readFileSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import path from "node:path";
 import process from "node:process";
 import {describe, expect, it, vi} from "vitest";
-import {projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {git, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {loadProjectConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 
 const hook = {id: "project-hook", operation: "devDependencies", mode: "hook", hook: "install", completion: "Hook finishes.", resume: "Repeat hook."};
+
+describe("named commands use the managing checkout hooks", () => {
+    const declaration = module => ({version: 1, namespace: "example", git: {baseRef: "origin/main"}, hooks: {module},
+        commands: [{id: "assets", operation: "devDependencies", use: "frontend"}]});
+    function save(root, data) {
+        const file = path.join(root, "preset.json"); writeFileSync(file, JSON.stringify(data)); return file;
+    }
+
+    it("uses the generated worktree module path and validates expanded hook exports", async () => {
+        const f = await projectRuntime(), worktree = path.join(f.root, ".worktree/i8");
+        mkdirSync(path.dirname(worktree), {recursive: true});
+        git(f.root, "worktree", "add", "-qb", "issue/8-hooks", worktree);
+        writeFileSync(path.join(f.root, "project-hooks.mjs"), "throw new Error('wrong managing-root module');");
+        writeFileSync(path.join(worktree, "project-hooks.mjs"), `export const commandPresets = {frontend: () => ({mode: 'hook', hook: 'build'})}; export function build() {}`);
+        const file = save(worktree, declaration(".worktree/i8/project-hooks.mjs"));
+        const config = await loadProjectConfiguration(file, {managementRoot: f.root});
+        expect(config.commands).toEqual([{id: "assets", operation: "devDependencies", mode: "hook", hook: "build"}]);
+        const missing = save(worktree, declaration(".worktree/i8/missing-export.mjs"));
+        writeFileSync(path.join(worktree, "missing-export.mjs"), `export const commandPresets = {frontend: () => ({mode: 'hook', hook: 'build'})};`);
+        await expect(loadProjectConfiguration(missing, {managementRoot: f.root})).rejects.toThrow("Missing project hook export: build");
+    });
+
+    it("rejects an external symlink before module side effects", async () => {
+        const f = await projectRuntime(), marker = path.join(f.root, "imported");
+        const external = path.join(f.remote, "external.mjs");
+        writeFileSync(external, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'wrong'); export const commandPresets = {};`);
+        symlinkSync(external, path.join(f.root, "escape.mjs"));
+        const file = save(f.root, declaration("escape.mjs"));
+        await expect(loadProjectConfiguration(file, {managementRoot: f.root})).rejects.toThrow("inside the managing checkout");
+        expect(existsSync(marker)).toBe(false);
+        expect(existsSync(path.join(f.root, ".worktree"))).toBe(false);
+    });
+
+    it.each([void 0, "missing.mjs", "../outside.mjs"])("rejects absent or unsafe module %s", async module => {
+        const f = await projectRuntime(), data = declaration(module);
+        if (module === void 0) { delete data.hooks; }
+        await expect(loadProjectConfiguration(save(f.root, data), {managementRoot: f.root})).rejects.toThrow("$.hooks");
+    });
+
+    it.each(["export const other = {};", "export const commandPresets = {};",
+        "export const commandPresets = {frontend: () => ({mode: 'service', args: ['build']})};"])("rejects incomplete module %s", async source => {
+        const f = await projectRuntime(); writeFileSync(path.join(f.root, "project-hooks.mjs"), source);
+        await expect(loadProjectConfiguration(save(f.root, declaration("project-hooks.mjs")), {managementRoot: f.root})).rejects.toThrow("$.commands[0]");
+        expect(existsSync(path.join(f.root, ".worktree"))).toBe(false);
+    });
+});
 
 describe("project hook process and initialization contract", {timeout: 30_000}, () => {
     it.each([false, true])("holds the actual issue lease until context.run exits, including hook failure=%s", async fail => {

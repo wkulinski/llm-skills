@@ -2,7 +2,7 @@ import path from "node:path";
 import {realpathSync} from "node:fs";
 import {resolveRepositoryRoot} from "../repo-root.mjs";
 import {createEngine} from "./engine.mjs";
-import {loadConfiguration, initConfiguration} from "./config.mjs";
+import {loadProjectConfiguration, initConfiguration} from "./config.mjs";
 import {managingCheckout} from "./git.mjs";
 import {abortExitCode, installSignalHandlers, isAborted} from "./signals.mjs";
 
@@ -139,7 +139,7 @@ export async function main(args = process.argv.slice(2)) {
             output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
-        const configuration = loadConfiguration(configFile);
+        const configuration = await loadProjectConfiguration(configFile, {managementRoot});
         const engine = createEngine(configuration, {managementRoot, callerRoot, configFile});
         installSignalHandlers();
         if (command === "agent-tool") {

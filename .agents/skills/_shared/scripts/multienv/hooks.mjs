@@ -2,6 +2,16 @@ import {realpathSync} from "node:fs";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
 
+export async function loadProjectHooks(managementRoot, module) {
+    const root = realpathSync(managementRoot);
+    const filename = realpathSync(path.join(root, module));
+    const relative = path.relative(root, filename);
+    if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error("Project hooks module must resolve inside the managing checkout.");
+    }
+    return import(pathToFileURL(filename).href);
+}
+
 // Import promises belong to this configuration/engine, never to a global active project.
 export function createHooks(configuration) {
     const modules = new Map();
@@ -10,12 +20,7 @@ export function createHooks(configuration) {
         const root = realpathSync(managementRoot);
         if (!modules.has(root)) {
             modules.set(root, (async () => {
-                const filename = realpathSync(path.join(root, configuration.hooks.module));
-                const relative = path.relative(root, filename);
-                if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-                    throw new Error("Project hooks module must resolve inside the managing checkout.");
-                }
-                const exports = await import(pathToFileURL(filename).href);
+                const exports = await loadProjectHooks(root, configuration.hooks.module);
                 for (const command of configuration.commands) {
                     for (const name of [command.hook, command.evidence?.qualificationHook, command.evidence?.readinessHook].filter(Boolean)) {
                         if (typeof exports[name] !== "function") { throw new Error(`Missing project hook export: ${name}.`); }

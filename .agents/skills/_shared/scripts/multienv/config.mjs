@@ -1,5 +1,6 @@
 import {readFileSync, mkdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
+import {createHooks, loadProjectHooks} from "./hooks.mjs";
 
 // Only objects produced here may enter the engine. JSON data is immutable after validation.
 const normalized = new WeakSet();
@@ -349,9 +350,53 @@ function namingPolicy(data) {
 export class ConfigurationError extends Error {
     constructor(errors) { super(errors.map(error => `${error.path}: ${error.message}`).join("\n")); this.name = "ConfigurationError"; this.errors = errors; }
 }
-export function validateConfiguration(input) {
+const usesPreset = command => object(command) && Object.hasOwn(command, "use");
+function presetErrors(input) {
     const errors = [];
-    const resolved = projectDefaults(input);
+    for (const [index, command] of (Array.isArray(input?.commands) ? input.commands : []).entries()) {
+        if (!usesPreset(command)) { continue; }
+        const field = `$.commands[${index}]`;
+        inspect(command, {id: "identifier", operation, use: "identifier"}, field, errors);
+        // Unlike ordinary declarations, the shorthand has exactly three fields.
+        if (Object.hasOwn(command, "_comment")) { errors.push({path: `${field}._comment`, message: "Named command accepts only id, operation and use."}); }
+    }
+    inspect(input.hooks, {module: "path"}, "$.hooks", errors);
+    return errors;
+}
+function expandPresets(input, commandPresets, errors) {
+    if (!Array.isArray(input?.commands) || !input.commands.some(usesPreset)) { return input; }
+    errors.push(...presetErrors(input));
+    if (errors.length) { return input; }
+    const declaration = freeze(JSON.parse(JSON.stringify(input)));
+    const commands = input.commands.map((command, index) => {
+        if (!usesPreset(command)) { return command; }
+        const field = `$.commands[${index}].use`;
+        try {
+            if (!object(commandPresets) || !Object.hasOwn(commandPresets, command.use) || typeof commandPresets[command.use] !== "function") {
+                throw new Error(`Missing project commandPresets export for "${command.use}".`);
+            }
+            const definition = commandPresets[command.use](declaration);
+            if (typeof definition?.then === "function") {
+                Promise.resolve(definition).catch(() => { return; });
+                throw new Error("Command preset must return a synchronous command object.");
+            }
+            if (!object(definition)) { throw new Error("Command preset must return a synchronous command object."); }
+            if (["id", "operation", "operations", "use"].some(key => Object.hasOwn(definition, key))) {
+                throw new Error("Command preset cannot define id, operation, operations or another use.");
+            }
+            return {id: command.id, operation: command.operation, ...definition};
+        } catch (error) {
+            errors.push({path: field, message: error instanceof Error ? error.message : String(error)});
+            return command;
+        }
+    });
+    return {...input, commands};
+}
+export function validateConfiguration(input, {commandPresets} = {}) {
+    const errors = [];
+    const expanded = expandPresets(input, commandPresets, errors);
+    if (errors.length) { return {valid: false, configuration: null, errors}; }
+    const resolved = projectDefaults(expanded);
     if (object(resolved?.evidenceDefaults) && Array.isArray(resolved.commands)) {
         resolved.commands = resolved.commands.map(command => object(command?.evidence)
             ? {...command, evidence: withDefaults(command.evidence, resolved.evidenceDefaults)} : command);
@@ -376,19 +421,35 @@ export function validateConfiguration(input) {
     normalized.add(configuration);
     return {valid: true, configuration, errors: []};
 }
-export function normalizeConfiguration(input) {
-    const result = validateConfiguration(input);
+export function normalizeConfiguration(input, options) {
+    const result = validateConfiguration(input, options);
     if (!result.valid) { throw new ConfigurationError(result.errors); } return result.configuration;
 }
 export function assertConfiguration(configuration) {
     if (!normalized.has(configuration)) { throw new ConfigurationError([{path: "$", message: "Engine requires normalized configuration from config.mjs."}]); }
     return configuration;
 }
-export function loadConfiguration(file) {
+function readConfiguration(file) {
     let input;
     try { input = JSON.parse(readFileSync(file, "utf8")); }
     catch (error) { throw new ConfigurationError([{path: "$", message: `Cannot read JSON configuration ${file}: ${error.message}`}]); }
-    return normalizeConfiguration(input);
+    return input;
+}
+export function loadConfiguration(file) {
+    return normalizeConfiguration(readConfiguration(file));
+}
+// File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
+export async function loadProjectConfiguration(file, {managementRoot}) {
+    const input = readConfiguration(file);
+    if (!Array.isArray(input?.commands) || !input.commands.some(usesPreset)) { return normalizeConfiguration(input); }
+    const errors = presetErrors(input);
+    if (errors.length) { throw new ConfigurationError(errors); }
+    let exports;
+    try { exports = await loadProjectHooks(managementRoot, input.hooks.module); }
+    catch (error) { throw new ConfigurationError([{path: "$.hooks.module", message: error.message}]); }
+    const configuration = normalizeConfiguration(input, {commandPresets: exports.commandPresets});
+    await createHooks(configuration).load(managementRoot);
+    return configuration;
 }
 export function initConfiguration(file, templateFile, {namespace} = {}) {
     const contents = readFileSync(templateFile, "utf8");

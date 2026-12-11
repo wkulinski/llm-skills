@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import {loadConfiguration, normalizeConfiguration, validateConfiguration, branchSlug, INDEX_STORAGE_VERSION} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
+import {loadConfiguration, loadProjectConfiguration, normalizeConfiguration, validateConfiguration, branchSlug, INDEX_STORAGE_VERSION} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {collecta} from "../../fixtures/multienv/collecta-config.mjs";
 
@@ -30,6 +30,85 @@ function save(root, config) {
     mkdirSync(path.join(root, ".agents/config"), {recursive: true});
     writeFileSync(path.join(root, ".agents/config/multienv.json"), JSON.stringify(config));
 }
+
+describe("named project commands", () => {
+    const named = {id: "assets", operation: "devDependencies", use: "frontend"};
+    const definition = {mode: "host", args: ["yarn", "build"], completion: "Build succeeds.", resume: "Build again."};
+    const declaration = () => ({version: 1, namespace: "example", git: {baseRef: "origin/main"}, hooks: {module: "project-hooks.mjs"},
+        commands: [{id: "yarn", operations: ["devDependencies", "testDependencies"], mode: "host", args: ["yarn", "install"]}, named,
+            {id: "after", operation: "devDependencies", mode: "host", args: ["true"]}]});
+
+    it("expands once before operation splitting and preserves explicit commands and evidence bytes", () => {
+        const data = declaration();
+        data.evidenceDefaults = {inputs: [], readyFiles: [], sharedDirectories: [], allowedSymlinkTargets: [], environmentPrefixes: [], ownershipDirectories: [], wrappers: []};
+        const preset = vi.fn(project => {
+            expect(project.commands[0].operations).toEqual(["devDependencies", "testDependencies"]);
+            expect(Object.isFrozen(project.commands[0])).toBe(true);
+            return {...definition, evidence: {inputs: [{path: "package.json"}, {path: "assets"}]}};
+        });
+        const explicit = {...data, commands: data.commands.map(command => command === named
+            ? {id: named.id, operation: named.operation, ...definition, evidence: {inputs: [{path: "package.json"}, {path: "assets"}]}} : command)};
+        const result = normalizeConfiguration(data, {commandPresets: {frontend: preset}});
+        const previous = normalizeConfiguration(explicit);
+        expect(result.commands).toEqual(previous.commands);
+        expect(JSON.stringify(result.commands)).toBe(JSON.stringify(previous.commands));
+        expect(result.commands.map(command => command.id)).toEqual(["yarn", "yarn", "assets", "after"]);
+        expect(preset).toHaveBeenCalledTimes(1);
+        expect(data.commands[1]).toEqual(named);
+    });
+
+    it.each(["args", "evidence", "mode", "operations", "_comment"])("rejects shorthand override %s before calling the factory", field => {
+        const data = declaration(), preset = vi.fn(() => definition);
+        data.commands[1] = {...named, [field]: field === "_comment" ? "comment" : []};
+        const result = validateConfiguration(data, {commandPresets: {frontend: preset}});
+        expect(result.valid).toBe(false);
+        expect(result.errors.some(error => error.path === `$.commands[1].${field}`)).toBe(true);
+        expect(preset).not.toHaveBeenCalled();
+    });
+
+    it.each([null, "", 1, "absent", "toString", "constructor", "__proto__"])("rejects invalid or inherited preset %s", use => {
+        const data = declaration(); data.commands[1] = {...named, use};
+        const result = validateConfiguration(data, {commandPresets: {frontend: () => definition}});
+        expect(result.valid).toBe(false); expect(result.errors[0].path).toBe("$.commands[1].use");
+    });
+
+    it.each([void 0, null, [], "command", {mode: "invalid"}, {mode: "host", args: []}, {...definition, id: "other"},
+        {...definition, operation: "testDependencies"}, {...definition, operations: ["devDependencies"]}, {...definition, use: "frontend"},
+        {...definition, evidence: {inputs: [{path: "../outside"}]}}])("rejects invalid expanded command %#", result => {
+        expect(validateConfiguration(declaration(), {commandPresets: {frontend: () => result}}).valid).toBe(false);
+    });
+
+    it("rejects missing exports, async definitions and thrown errors with the original entry path", async () => {
+        for (const commandPresets of [void 0, [], {}, {frontend: "value"}, {frontend: async () => definition},
+            {frontend: async () => { throw new Error("async failed"); }}, {frontend: () => { throw new Error("invalid dependency step"); }},
+            {frontend: () => { const failure = null; throw failure; }}]) {
+            const result = validateConfiguration(declaration(), {commandPresets});
+            expect(result.valid).toBe(false); expect(result.errors[0].path).toBe("$.commands[1].use");
+        }
+        await Promise.resolve();
+    });
+
+    it("loads presets for CLI while retaining synchronous explicit file loading", async () => {
+        const root = repo(), data = declaration(); save(root, data);
+        writeFileSync(path.join(root, "project-hooks.mjs"), `export const commandPresets = {frontend: () => (${JSON.stringify(definition)})};`);
+        const file = path.join(root, ".agents/config/multienv.json");
+        const loaded = await loadProjectConfiguration(file, {managementRoot: root});
+        expect(loaded.commands[2]).toMatchObject({id: "assets", ...definition});
+        save(root, {...data, commands: [{id: "assets", operation: "devDependencies", ...definition}]});
+        expect(loadConfiguration(file).commands[0].id).toBe("assets");
+        expect(loadConfiguration(file)).not.toBeInstanceOf(Promise);
+    });
+
+    it.each(["absent", "args"])("CLI refuses %s before creating state and identifies the entry", invalid => {
+        const root = repo(), data = declaration();
+        data.commands[1] = invalid === "absent" ? {...named, use: "absent"} : {...named, args: ["wrong"]};
+        save(root, data);
+        writeFileSync(path.join(root, "project-hooks.mjs"), `export const commandPresets = {frontend: () => (${JSON.stringify(definition)})};`);
+        const run = cli(root, ["prepare", "7"]);
+        expect(run.status).toBe(1); expect(run.stderr).toContain("$.commands[1]");
+        expect(existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
+});
 
 describe("multienv configuration v1", () => {
     it.each([
