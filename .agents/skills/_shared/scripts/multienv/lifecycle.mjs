@@ -1,5 +1,9 @@
-import {privateComposeVolumes} from "./teardown.mjs";
+import {validateInitializationSteps} from "./database.mjs";
+import {composeOperation} from "./compose-invocation.mjs";
+import {privateComposeVolumes, recordedResourceModel} from "./teardown.mjs";
+import {databaseBinding} from "./postgresql.mjs";
 import {prepareAgentDirectories, removeExternalCmmRuntime} from "./agent-runtime.mjs";
+import {createHooks} from "./hooks.mjs";
 import {samePath} from "./git.mjs";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 
@@ -16,6 +20,7 @@ export function createLifecycle(dependencies, configuration) {
     const { exec } = dependencies.exec;
     const docker = dependencies.docker;
     const commands = dependencies.commands;
+    const configurationHooks = createHooks(configuration);
     const git = dependencies.git;
     const naming = dependencies.naming;
     const plans = dependencies.plans;
@@ -145,14 +150,14 @@ export function createLifecycle(dependencies, configuration) {
         const worktree = worktreePath(paths, issue);
         const lease = heldLock(registry.issueLock(paths, issue));
         const edgeEnabled = runtimeConfig(paths).tailscaleEnabled;
-        await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled);
+        const binding = await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled);
         const model = await docker.composeModel(worktree, issue, kind, edgeEnabled);
         for (const [name, {name: volume, labels = {}}] of privateComposeVolumes(configuration, model, issue, kind)) {
-            if (await reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state)) { continue; }
+            if (await reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state, binding)) { continue; }
             const attemptId = randomUUID();
             const identity = {
                 installationId: await registry.installationId(paths), attemptId, issue, kind,
-                role: name === configuration.database.kinds[kind].volumeKey ? (cold ? "database-empty" : "database-copy") : "environment",
+                role: name === binding.volumeKey ? (cold ? "database-empty" : "database-copy") : "environment",
             };
             const ownedLabels = {...labels, ...resourceLabels(identity),
                 "com.docker.compose.project": naming.projectName(issue, kind), "com.docker.compose.volume": name};
@@ -160,7 +165,7 @@ export function createLifecycle(dependencies, configuration) {
                 id: attemptId, installationId: identity.installationId, operation: "create-volume",
                 volume, identity, applicationExposed: false, templateKey: template.key, databaseImage: template.image,
             });
-            if (name === configuration.database.kinds[kind].volumeKey) {
+            if (name === binding.volumeKey) {
                 const database = {stage: cold ? "credentials-pending" : "copying", origin: cold ? "empty" : "template", templateKey: template.key, databaseImage: template.image, identity, applicationExposed: false, ...(cold ? {initializationSteps: {}} : {})};
                 Object.assign(state, {db: database});
                 // Persist intent before volume creation/copy, not after preparing TEST.
@@ -171,7 +176,7 @@ export function createLifecycle(dependencies, configuration) {
             if (created?.status !== "present" || !labelsMatch(created.volume.labels, ownedLabels)) {
                 throw new Error(`Cannot confirm created volume generation: ${volume}`);
             }
-            const isDatabase = name === configuration.database.kinds[kind].volumeKey;
+            const isDatabase = name === binding.volumeKey;
             await registry.checkpointAttempt(paths, issue, {
                 ...registry.findEnvironment(registry.readRegistry(paths), issue).attempts[attemptId],
                 generation: isDatabase ? completionMarker(created.volume).generation : {name: volume, createdAt: created.volume.createdAt},
@@ -182,7 +187,7 @@ export function createLifecycle(dependencies, configuration) {
                 await registry.checkpointDatabase(paths, issue, kind, state.db, template.key);
                 docker.setDatabaseGeneration(worktree, issue, kind, created.volume);
             }
-            if (name === configuration.database.kinds[kind].volumeKey && !cold) {
+            if (name === binding.volumeKey && !cold) {
                 await checkpointedEffect("database-copy", async () => {
                     await withTemplateCopy(paths, template.key, async () => {
                         await docker.assertTemplateCopySource(template, identity.installationId);
@@ -230,14 +235,39 @@ export function createLifecycle(dependencies, configuration) {
     function databaseInitialization(context) {
         const {paths, issue, kind} = context;
         const state = databaseState(paths, issue, kind);
-        if (!state?.generation || !state.initializationSteps) { return context; }
-        return {...context, cold: true, initializationSteps: state.initializationSteps,
-            async completeInitializationStep(key) {
-                const current = databaseState(paths, issue, kind);
-                if (current?.generation?.createdAt !== state.generation.createdAt
-                    || current?.identity?.attemptId !== state.identity.attemptId) {
+        const steps = state?.initializationSteps;
+        validateInitializationSteps(steps);
+        if (state?.identity?.role === "database-copy" || state?.origin === "template" || state?.copied === true) {
+            return {...context, cold: false};
+        }
+        async function checkedState() {
+            const current = databaseState(paths, issue, kind);
+            if (state?.generation && state.identity) {
+                if (current?.generation?.createdAt !== state.generation.createdAt || current?.identity?.attemptId !== state.identity.attemptId) {
                     throw new Error("Database generation changed during initialization.");
                 }
+                return current;
+            }
+            const legacy = state?.legacyVolume;
+            const volume = legacy?.name && await docker.inspectResource("volume", legacy.name);
+            if (!volume || !legacy.createdAt || volume.created !== legacy.createdAt || current?.legacyVolume?.createdAt !== legacy.createdAt
+                || current.legacyVolume.name !== legacy.name || current.identity) {
+                throw new Error("Legacy database generation is unconfirmed; data preserved.");
+            }
+            const records = registry.readRegistry(paths);
+            await assertCurrentResource(volume, issue, records.installationId, registry.findEnvironment(records, issue));
+            return current;
+        }
+        // An absent journal keeps the caller's cold policy. Record only steps
+        // actually selected and executed, without reconstructing past commands.
+        return {...context, cold: steps === undefined ? context.cold : true, initializationSteps: steps,
+            async beginInitializationStep(key) {
+                const current = await checkedState();
+                if (current.initializationSteps?.[key] === "in-progress") { throw new Error("Database initialization step or generation is unconfirmed; data preserved."); }
+                await registry.checkpointDatabase(paths, issue, kind, {...current, initializationSteps: {...current.initializationSteps, [key]: "in-progress"}});
+            },
+            async completeInitializationStep(key) {
+                const current = await checkedState();
                 await registry.checkpointDatabase(paths, issue, kind, {
                     ...current, initializationSteps: {...current.initializationSteps, [key]: true},
                 });
@@ -249,7 +279,7 @@ export function createLifecycle(dependencies, configuration) {
         const changes = coldDatabaseReason(worktree, git.mergeBase(worktree, "HEAD", configuration.baseRef));
         const template = {key: null, image: await docker.databaseImage(worktree, kind, issue, edgeEnabled)};
         await step(`database-${kind}-volumes`, () => prepareVolumes(paths, issue, kind, template, true, log));
-        await commands.run("prepareDatabase", databaseInitialization(stackContext(paths, worktree, issue, kind, edgeEnabled, {image, log})), step);
+        await commands.run("prepareDatabase", databaseInitialization(stackContext(paths, worktree, issue, kind, edgeEnabled, {image, log, cold: changes.changed})), step);
         return changes;
     }
 
@@ -311,13 +341,13 @@ export function createLifecycle(dependencies, configuration) {
         await edge.startEdge(paths, log);
     }
 
-    async function startDev(paths, issue, worktree, edgeEnabled, image, log, step) {
+    async function startDev(paths, issue, worktree, edgeEnabled, image, log, step, cold) {
         const environment = {env: docker.imageEnvironment("dev", image), log};
         await step("database-dev-start", () => startDatabase(paths, worktree, issue, "dev", edgeEnabled, image, log));
         await step("database-dev-credentials", () => ensureDatabaseCredentials(paths, worktree, issue, "dev", edgeEnabled, image));
         await docker.validateEnvironmentIdentity(worktree, issue, "dev", edgeEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.dev);
         await step("services-dev", () => docker.compose(worktree, issue, "dev", edgeEnabled, ["up", "-d", "--remove-orphans"], environment));
-        await commands.run("devDependencies", databaseInitialization(stackContext(paths, worktree, issue, "dev", edgeEnabled, {image, log})), step);
+        await commands.run("devDependencies", databaseInitialization(stackContext(paths, worktree, issue, "dev", edgeEnabled, {image, log, cold})), step);
     }
 
 
@@ -814,7 +844,7 @@ export function createLifecycle(dependencies, configuration) {
                     projectBase: naming.projectBase(issue),
                     templates,
                 });
-                await startDev(paths, issue, worktree, config.tailscaleEnabled, images.dev, log, step);
+                await startDev(paths, issue, worktree, config.tailscaleEnabled, images.dev, log, step, databases.cold);
                 await step("http-dev", async () => {
                     if (!(await docker.readiness({issue, kind: "dev"}))) {
                         throw new Error(`Application did not respond at ${docker.readinessAddress(issue, "dev")}.`);
@@ -866,12 +896,23 @@ export function createLifecycle(dependencies, configuration) {
 
     async function stopIssueTasks(paths, issue, installationId, environment, {kinds = ["dev", "test"]} = {}) {
         const attempts = new Map();
-        function taskIdentity(kind) {
-            const project = naming.projectName(issue, kind), binding = configuration.database?.kinds[kind];
-            return {issue, kind, project, ...(binding ? {volume: `${project}_${binding.volumeKey}`} : {})};
+        async function taskIdentity(kind) {
+            const project = naming.projectName(issue, kind);
+            let binding = configuration.database?.kinds[kind];
+            if (configuration.version === 2) {
+                binding = null;
+                if (!existsSync(environment?.worktree ?? "")) {
+                    if (environment?.databases?.[kind] || environment?.runtimeResources?.[kind]) {
+                        binding = databaseBinding(configuration, recordedResourceModel(configuration, environment, issue, kind), issue, kind);
+                    }
+                } else if (configuration.database && (capabilities[kind] || environment.databases?.[kind] || environment.runtimeResources?.[kind])) {
+                    binding = await docker.assertDatabaseMount(environment.worktree, issue, kind, runtimeConfig(paths).tailscaleEnabled);
+                }
+            }
+            return {issue, kind, project, ...(binding?.volumeKey ? {volume: binding.name ?? `${project}_${binding.volumeKey}`} : {})};
         }
         for (const kind of kinds) {
-            const identity = taskIdentity(kind);
+            const identity = await taskIdentity(kind);
             const records = Object.values(environment?.attempts ?? {}).filter(record =>
                 record.installationId === installationId && record.identity?.kind === kind);
             const completed = new Set();
@@ -904,7 +945,7 @@ export function createLifecycle(dependencies, configuration) {
             }
         }
         if (kinds.includes("dev") && environment?.removal?.cleanup) {
-            attempts.set(environment.removal.id, {id: environment.removal.id, installationId, nativeOnly: true, identity: taskIdentity("dev")});
+            attempts.set(environment.removal.id, {id: environment.removal.id, installationId, nativeOnly: true, identity: await taskIdentity("dev")});
         }
         for (const attempt of attempts.values()) {
             await stopAttemptProcesses(attempt);
@@ -1011,17 +1052,17 @@ export function createLifecycle(dependencies, configuration) {
         const tasksStopped = offline || await attempt(() => phase("tasks-stop", () => stopIssueTasks(paths, issue, installationId, environment)));
         const toolsStopped = await attempt(() => phase("tools-stop", () => stopPrivateTools(paths, issue, worktree), {resource: worktree}));
         await removeApprovedResources(permitted, tasksStopped, {issue, installationId, environment, log}, attempt);
-        if (removeDirectory && toolsStopped && tasksStopped) {
-            await removeApprovedDirectory(paths, issue, worktree, {recoveredPlans, assessment, approval, offline, state, options, log}, attempt);
-        }
-        if (!existsSync(worktree) && git.worktreeList(paths.main).some(entry => samePath(entry.path, worktree))) { await attempt(() => removeWorktree(paths, worktree)); }
-        if (existsSync(worktree)) { errors.push(`Worktree remains: ${worktree}`); }
         if (!offline) {
             await attempt(() => phase("resources-verify", async () => {
                 const remaining = await issueResources(issue);
                 if (remaining.length) { throw new Error(`Remaining Docker resources: ${remaining.map(value => `${value.type}:${value.id}`).join(", ")}`); }
             }));
         }
+        if (removeDirectory && toolsStopped && tasksStopped && !errors.length) {
+            await removeApprovedDirectory(paths, issue, worktree, {recoveredPlans, assessment, approval, offline, state, options, log}, attempt);
+        }
+        if (!existsSync(worktree) && git.worktreeList(paths.main).some(entry => samePath(entry.path, worktree))) { await attempt(() => removeWorktree(paths, worktree)); }
+        if (existsSync(worktree)) { errors.push(`Worktree remains: ${worktree}`); }
         await attempt(() => phase("serve-refresh", () => refreshServe(paths, config.tailscaleEnabled)));
         if (errors.length) {
             await registry.checkpointIntent(paths, issue, "removal", {errors, stage: "incomplete"});
@@ -1101,7 +1142,7 @@ export function createLifecycle(dependencies, configuration) {
             await ensureProjectImage(stackContext(paths, worktree, issue, "dev", config.tailscaleEnabled, {image: images.dev, log}));
             const baseCommit = git.mergeBase(worktree, "HEAD", baseRef);
             const changes = coldDatabaseReason(worktree, baseCommit);
-            for (const item of await issueResources(issue)) { assertOwnedResource(item, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)); }
+            for (const item of await issueResources(issue)) { await assertOwnedResource(item, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)); }
             const currentEnvironment = registry.findEnvironment(registry.readRegistry(paths), issue);
             const templates = {dev: currentEnvironment?.templates?.dev ?? null, test: currentEnvironment?.templates?.test ?? null};
             for (const kind of ["dev", "test"]) {
@@ -1117,12 +1158,12 @@ export function createLifecycle(dependencies, configuration) {
                         return selected;
                     });
                     await step(`database-${kind}-reset`, async () => {
-                        const name = `${naming.projectName(issue, kind)}_${configuration.database.kinds[kind].volumeKey}`;
+                        const {name} = await docker.assertDatabaseMount(worktree, issue, kind, config.tailscaleEnabled);
                         const inspected = await docker.inspectVolume(name);
                         if (inspected.status === "error") { throw new Error(`Cannot inspect reset volume ${name}.`); }
                         const generation = inspected.status === "present" ? inspected.volume : null;
                         if (generation) {
-                            assertOwnedResource({type: "volume", id: name, created: generation.createdAt, labels: generation.labels, value: {Name: name}}, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
+                            await assertOwnedResource({type: "volume", id: name, created: generation.createdAt, labels: generation.labels, value: {Name: name}}, issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
                         }
                         await docker.compose(worktree, issue, kind, config.tailscaleEnabled, ["rm", "-f", "-s", configuration.stack.services[kind].database], {cleanup: true, log});
                         if (generation) { await docker.removeVolume(name, {generation}); }
@@ -1193,7 +1234,7 @@ export function createLifecycle(dependencies, configuration) {
         return {status: "ready", stage: "complete", composeFingerprint: current};
     }
 
-    async function initializeTest(paths, worktree, issue, config, image, log, step) {
+    async function initializeTest(paths, worktree, issue, config, image, log, step, {previousReady = false} = {}) {
         await step("ports-test", () => checkPorts(paths, issue, "test"));
         await step("test-ownership", () => assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)));
         await step("identity-test", () => docker.prepareEnvironmentIdentity(paths, worktree, issue, "test", config.tailscaleEnabled));
@@ -1223,7 +1264,8 @@ export function createLifecycle(dependencies, configuration) {
         await docker.validateEnvironmentIdentity(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
         await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
         const fingerprint = await docker.environmentFingerprint(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
-        await commands.run("testDependencies", databaseInitialization(stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log})), step);
+        const cold = changes.changed && (!capabilities.templates || !fast || !previousReady);
+        await commands.run("testDependencies", databaseInitialization(stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log, cold})), step);
         return {...changes, fingerprint};
     }
 
@@ -1274,24 +1316,81 @@ export function createLifecycle(dependencies, configuration) {
         }
     }
 
-    async function testStart(paths, issueValue, {ifNeeded = false, onDemand = false} = {}) {
+    async function compose(paths, kind, args, options = {}) {
+        if (Object.keys(options).some(name => !["mode", "variant", "envFile"].includes(name))) { throw new Error("Unknown public Compose selection option."); }
+        if (!["dev", "test"].includes(kind) || !capabilities[kind]) { throw new Error(`Disabled or invalid Compose kind: ${kind}.`); }
+        // Only presentation flags may precede the command. Model-changing flags
+        // must use the launcher options so inspection and execution agree.
+        const {mutating, observing, onDemand, help} = composeOperation(args);
+        const main = dependencies.callerRoot === paths.main;
+        if (main) {
+            const hooks = await configurationHooks.load(paths.main);
+            const projectName = hooks?.mainProjects?.[kind];
+            // Construct before launching; the main checkout has no issue state.
+            return docker.compose(paths.main, null, kind, false, args, {...options, projectName, stdio: "inherit", allowFailure: true});
+        }
+        const issue = callerIssue(paths), worktree = dependencies.callerRoot;
+        const edgeEnabled = runtimeConfig(paths).tailscaleEnabled;
+        // Validate selection/overlay paths before any on-demand activation.
+        docker.composeInvocation(worktree, issue, kind, edgeEnabled, options);
+        if (help) {
+            return withLock(registry.issueLock(paths, issue), "shared", () => {
+                runtimeRecord(paths, issue);
+                return docker.compose(worktree, issue, kind, edgeEnabled, args, {...options, stdio: "inherit", allowFailure: true});
+            });
+        }
+        if (observing) { throw new Error("Long-running Compose observers cannot hold an issue lock. Use ps or logs without --follow."); }
+        const selected = run => docker.withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run);
+        async function inspect(selection, resumePendingTest = false) {
+            if (resumePendingTest) { admitOnDemandTest(paths, issue); }
+            else { guardRuntime(paths, kind); }
+            const environment = runtimeRecord(paths, issue);
+            // A pending first activation can still lack its overlay. Check
+            // existing resources before starting any services.
+            if (!resumePendingTest || docker.readEnvironmentIdentity(worktree, issue, kind)) {
+                await docker.validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind], null, selection);
+            }
+            await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, selection);
+        }
+        if (kind === "test" && onDemand) {
+            const inspectTest = () => selected(selection => inspect(selection, true));
+            await testStart(paths, issue, {ifNeeded: true, onDemand: true, inspectTest});
+        }
+        return withLock(registry.issueLock(paths, issue), mutating ? "exclusive" : "shared", () => selected(async selection => {
+            await inspect(selection);
+            return docker.compose(worktree, issue, kind, edgeEnabled, args, {...selection, stdio: "inherit", allowFailure: true});
+        }));
+    }
+
+    async function testStart(paths, issueValue, {ifNeeded = false, onDemand = false, inspectTest} = {}) {
         const issue = naming.assertIssue(issueValue);
         if (onDemand && (!ifNeeded || callerIssue(paths) !== issue)) {
             throw new Error("TEST on demand requires --if-needed and the matching issue worktree.");
         }
         await commands.validate(paths.main);
         runtimeConfig(paths, {activation: true});
-        return withLifecycleProgress(paths, issue, "test-start", () => testStartWithPriority(paths, issue, {ifNeeded, onDemand}));
+        return withLifecycleProgress(paths, issue, "test-start", () => testStartWithPriority(paths, issue, {ifNeeded, onDemand, inspectTest}));
     }
 
     function admitOnDemandTest(paths, issue) {
         const environment = runtimeRecord(paths, issue);
+        // File-only checks can run before a first TEST activation has generated
+        // the env_file inputs required to render the selected Compose model.
+        const identity = docker.readEnvironmentIdentity(environment.worktree, issue, "test");
+        const recorded = environment.runtimeResources?.test;
+        if (identity && (!recorded || !labelsMatch(resourceLabels(identity), resourceLabels(recorded)))) {
+            throw new Error("TEST Compose ownership labels mismatch.");
+        }
+        const database = docker.readDatabaseGeneration(environment.worktree, issue, "test");
+        if (database && database.installationId !== registry.readRegistry(paths).installationId) {
+            throw new Error("Compose database installation mismatch.");
+        }
         if (environment.runtimeMode === "prepared" && !pendingTest(environment)) {
             throw new Error(`Environment ${issue}: run ${launch(`up ${issue}`)} or ${launch(`test-start ${issue}`)} explicitly before using TEST on demand.`);
         }
     }
 
-    async function testStartWithPriority(paths, issue, {ifNeeded, onDemand}) {
+    async function testStartWithPriority(paths, issue, {ifNeeded, onDemand, inspectTest}) {
         if (ifNeeded) {
             const current = await withLock(registry.issueLock(paths, issue), "shared", () => {
                 if (onDemand) {
@@ -1327,6 +1426,7 @@ export function createLifecycle(dependencies, configuration) {
             let confirmed;
             return withActivationAttempt(paths, issue, () => withInitialization(paths, issue, "test", log, async step => {
                 await step("configuration", () => commands.prepareFiles({paths, worktree, issue, kind: "test", log}, step));
+                if (inspectTest) { await step("test-ownership", inspectTest); }
                 await registry.checkpointIntent(paths, issue, "activation", {mode: "test", stage: "intent"});
                 await registry.upsertEnvironment(paths, {issue, infrastructureAttempted: true});
                 const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
@@ -1342,7 +1442,9 @@ export function createLifecycle(dependencies, configuration) {
                     const details = readEnvJson(worktree);
                     writeEnvironmentJson(worktree, issue, {...details, runtimeMode: mode});
                 };
-                const changes = await initializeTest(paths, worktree, issue, config, images.test, log, step);
+                const changes = await initializeTest(paths, worktree, issue, config, images.test, log, step, {
+                    previousReady: environment.initialization?.test?.status === "ready",
+                });
                 confirmed = changes.fingerprint;
                 await step("finalize", activate);
                 await registry.checkpointIntent(paths, issue, "activation", {stage: "complete"});
@@ -1583,8 +1685,8 @@ export function createLifecycle(dependencies, configuration) {
         assertLocksHeld(); await rm(worktree, {recursive: true, force: true});
     }
 
-    async function reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state) {
-        if (name === configuration.database.kinds[kind].volumeKey) {
+    async function reuseIssueVolume(paths, worktree, issue, kind, name, volume, template, lease, state, binding) {
+        if (name === binding.volumeKey) {
             const current = await reconcileDatabaseLocked(paths, worktree, issue, kind, {lease, image: template.image, templateKey: template.key});
             if (current.exists) { Object.assign(state, {db: current.state}); return true; }
         } else {
@@ -1716,5 +1818,5 @@ export function createLifecycle(dependencies, configuration) {
             && environment.runtimeMode === "prepared" && !environment.infrastructureAttempted && !environment.activation;
     }
 
-    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, guardRuntime, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
+    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, compose, guardRuntime, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
 }

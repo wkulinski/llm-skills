@@ -1,8 +1,8 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
 
-async function generation({kind = "dev", role = "database-copy", stage, exposed = false} = {}) {
-    const f = await projectRuntime(); await f.prepare();
+async function generation({kind = "dev", role = "database-copy", stage, exposed = false, commands} = {}) {
+    const f = await projectRuntime(commands ? {commands} : {}); await f.prepare();
     const {paths, modules: {database, registry, docker, resources, lock}} = f.engine;
     const project = f.configuration.projectName(7, kind);
     const volumeKey = f.configuration.database.kinds[kind].volumeKey, name = `${project}_${volumeKey}`;
@@ -25,6 +25,148 @@ async function generation({kind = "dev", role = "database-copy", stage, exposed 
 }
 
 describe("engine database recovery", {timeout: 30_000}, () => {
+    const coldCommands = [{id: "fixtures-test", operation: "testDependencies", when: "cold", mode: "host", args: ["true"]}];
+    async function optionalSteps({kind = "test", steps, commands = coldCommands} = {}) {
+        const f = await generation({kind, role: "database-empty", stage: "ready", exposed: true, commands});
+        await f.journal();
+        const {registry} = f.engine.modules;
+        await registry.checkpointDatabase(f.engine.paths, 7, kind, {...f.record().databases[kind], origin: "empty",
+            ...(typeof steps === "undefined" ? {} : {initializationSteps: steps})});
+        await registry.checkpointInitialization(f.engine.paths, 7, kind, {status: "ready", stage: "complete", log: "previous.log"});
+        return f;
+    }
+
+    it.each(["dev", "test"])("starts an existing %s generation without a steps map or invented completions", async kind => {
+        const operation = `${kind}Dependencies`;
+        const f = await optionalSteps({kind, commands: [
+            {...coldCommands[0], operation}, {...coldCommands[0], id: "added-later", operation},
+        ]});
+        await f.engine.run(kind === "dev" ? "up" : "testStart", 7);
+        expect(f.record().databases[kind].initializationSteps).toBeUndefined();
+        expect(f.record().initialization[kind].status).toBe("ready");
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+    });
+
+    it("does not create a steps map when merely describing an existing unexposed DEV database", async () => {
+        const f = await generation({kind: "dev", role: "database-empty", stage: "credentials-pending", exposed: false,
+            commands: [{...coldCommands[0], operation: "devDependencies"}]});
+        await f.journal();
+        await f.engine.run("up", 7);
+        expect(f.record().databases.dev.initializationSteps).toBeUndefined();
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+    });
+
+    it.each(["dev", "test"])("records a %s cold step only when actually executed and skips it on retry", async kind => {
+        const operation = `${kind}Dependencies`, command = kind === "dev" ? "up" : "testStart";
+        const f = await optionalSteps({kind, commands: [{...coldCommands[0], operation}]});
+        vi.spyOn(f.engine.modules.git, "diffNameStatus").mockReturnValue("M\tmigrations/schema.sql");
+        const execute = f.execute.getMockImplementation(), observed = [];
+        f.execute.mockImplementation((binary, args, options) => {
+            if (binary === "true") { observed.push(f.record().databases[kind].initializationSteps); }
+            return execute(binary, args, options);
+        });
+        await f.engine.run(command, 7);
+        expect(observed).toEqual([{[`${operation}:fixtures-test`]: "in-progress"}]);
+        expect(f.record().databases[kind].initializationSteps).toEqual({[`${operation}:fixtures-test`]: true});
+        await f.engine.run(command, 7);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(1);
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+    });
+
+    it.each(["dev", "test"])("never initializes a template copy as empty after %s migrations change", async kind => {
+        const f = await generation({kind, role: "database-copy", stage: "ready", exposed: true,
+            commands: [{...coldCommands[0], operation: `${kind}Dependencies`}, {...coldCommands[0], id: "prepare", operation: "prepareDatabase"}]});
+        await f.journal();
+        vi.spyOn(f.engine.modules.git, "diffNameStatus").mockReturnValue("M\tmigrations/schema.sql");
+        await f.engine.run(kind === "dev" ? "up" : "testStart", 7);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect(f.record().databases[kind].initializationSteps).toBeUndefined();
+    });
+
+    async function legacyDatabase(checkpoint) {
+        const f = await generation({commands: [{...coldCommands[0], operation: "devDependencies"}]});
+        const {registry, git} = f.engine.modules;
+        const labels = Object.fromEntries(Object.entries(f.volume.labels).filter(([key]) =>
+            key.startsWith("com.docker.compose.") || key === `${f.configuration.labelPrefix}issue`));
+        f.fake.volumes.get(f.name).Labels = labels;
+        await registry.upsertEnvironment(f.engine.paths, {issue: 7, legacyResources: [{type: "volume", id: f.name,
+            created: f.volume.createdAt, labels, installationId: f.identity.installationId}]});
+        await registry.checkpointDatabase(f.engine.paths, 7, "dev", {stage: "ready", ...checkpoint});
+        vi.spyOn(git, "diffNameStatus").mockReturnValue("M\tmigrations/schema.sql");
+        return f;
+    }
+
+    it("skips cold steps on an imported template copy after migrations change", async () => {
+        const f = await legacyDatabase({origin: "legacy", copied: true, templateKey: "1".repeat(64)});
+        await f.engine.run("up", 7);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect(f.record().databases.dev.initializationSteps).toBeUndefined();
+        f.fake.volumes.get(f.name).CreatedAt = "2020-01-01T00:00:00Z";
+        await expect(f.locked(f.reconcile)).rejects.toThrow("generation changed");
+    });
+
+    it.each([["empty", true], ["template", false]])("rejects contradictory legacy %s copy evidence", async (origin, copied) => {
+        const f = await legacyDatabase({origin, copied});
+        await expect(f.engine.run("up", 7)).rejects.toThrow("Conflicting legacy database copy evidence");
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+    });
+
+    it("binds completed DEV steps to the imported legacy volume", async () => {
+        const f = await legacyDatabase();
+        await f.engine.run("up", 7);
+        await f.engine.run("up", 7);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(1);
+        expect(f.record().databases.dev.initializationSteps).toEqual({"devDependencies:fixtures-test": true});
+        f.fake.volumes.get(f.name).CreatedAt = "2020-01-01T00:00:00Z";
+        await expect(f.locked(f.reconcile)).rejects.toThrow("generation changed");
+    });
+
+    it("preserves an unexposed TEST generation with a malformed journal", async () => {
+        const f = await generation({kind: "test", role: "database-empty", stage: "credentials-pending", commands: coldCommands});
+        await f.journal();
+        await f.engine.modules.registry.checkpointDatabase(f.engine.paths, 7, "test", {...f.record().databases.test, initializationSteps: null});
+        await expect(f.engine.run("testStart", 7)).rejects.toThrow("Invalid database initialization steps");
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+    });
+
+    it("retries TEST after a failure before any database generation was created", async () => {
+        const f = await projectRuntime({commands: coldCommands}); await f.prepare();
+        await f.engine.modules.registry.checkpointInitialization(f.engine.paths, 7, "test", {status: "failed", stage: "ports-test", log: "previous.log"});
+        expect(f.record().databases?.test).toBeUndefined();
+        await f.engine.run("testStart", 7);
+        expect(f.record().initialization.test.status).toBe("ready");
+        expect(f.record().databases.test.initializationSteps).toEqual({"testDependencies:fixtures-test": true});
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(1);
+    });
+
+    it("preserves a known interrupted step and refuses to execute it again", async () => {
+        const steps = {"testDependencies:fixtures-test": "in-progress"};
+        const f = await optionalSteps({steps});
+        for (let retry = 0; retry < 2; retry++) {
+            await expect(f.engine.run("testStart", 7)).rejects.toThrow("initialization step or generation is unconfirmed");
+            expect(f.record().databases.test.initializationSteps).toEqual(steps);
+            expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+        }
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+    });
+
+    it.each([null, [], "complete"])("refuses a malformed present map instead of treating it as absent (%j)", async steps => {
+        const f = await optionalSteps({steps});
+        await expect(f.engine.run("testStart", 7)).rejects.toThrow("Invalid database initialization steps");
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect(f.record().databases.test.initializationSteps).toEqual(steps);
+    });
+
+    it("refuses to reuse recorded steps when the database generation no longer matches", async () => {
+        const f = await optionalSteps({steps: {"testDependencies:fixtures-test": true}});
+        const current = f.record().databases.test;
+        await f.engine.modules.registry.checkpointDatabase(f.engine.paths, 7, "test", {...current, generation: {...current.generation, createdAt: "2000-01-01T00:00:00.000Z"}});
+        await expect(f.engine.run("testStart", 7)).rejects.toThrow(/generation|identity/i);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
+    });
     it("requires the current issue lease and reconciles an inactive local partial generation without a journal", async () => {
         const f = await generation();
         await expect(f.reconcile()).rejects.toThrow("already held issue lock");

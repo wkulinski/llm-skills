@@ -8,6 +8,7 @@ import {pipeline} from "node:stream/promises";
 import * as zlib from "node:zlib";
 import {phase} from "./progress.mjs";
 import {assertLocksHeld, assertNotAborted, taskLockLifelines, trackChild} from "./signals.mjs";
+import {composerReady, dependencyWriterProtocol, installerInputs, qualifyInstaller} from "./installers.mjs";
 
 const VERSION = 5;
 const ARTIFACT_VERSION = 3;
@@ -72,7 +73,7 @@ function inputDigest(root, declaration, contract) {
         entries.push([relative, hash(readFileSync(path.join(root, relative)))]);
         return true;
     }
-    for (const input of declaration.inputs) {
+    for (const input of installerInputs(root, declaration)) {
         const source = at(root, input.path);
         if (!source.safe || !collect(input.path, input.include?.map(filenameFilter), source.stat)) { return null; }
     }
@@ -82,7 +83,11 @@ function inputDigest(root, declaration, contract) {
 function supportsWriter(root, declaration) {
     return declaration.wrappers.every(wrapper => {
         const entry = at(root, wrapper.path);
-        return entry.stat?.isFile() && readFileSync(entry.filename, "utf8").includes(wrapper.marker);
+        if (!entry.safe || !entry.stat?.isFile()) { return false; }
+        const source = readFileSync(entry.filename, "utf8");
+        return source.includes(wrapper.marker) && (wrapper.protocol === undefined
+            || wrapper.protocol === dependencyWriterProtocol && source.includes("multienv/assets/dependency-writer.sh")
+            && [...source.matchAll(/[A-Z_]*DEPENDENCY_WRITER_PROTOCOL\s*=\s*["']?(\d+)/g)].every(match => Number(match[1]) === dependencyWriterProtocol));
     });
 }
 
@@ -263,6 +268,13 @@ export function createEvidence(dependencies, configuration) {
     const {atomicWrite} = dependencies.registry;
     const {withLock} = dependencies.lock;
     const stages = [...new Set(configuration.commands.filter(command => command.evidence).map(command => command.id))];
+    const successors = new Map(stages.map(stage => [stage, new Set()]));
+    for (const operation of [...new Set(configuration.commands.map(command => command.operation))].sort()) {
+        for (const kind of ["dev", "test"]) {
+            const chain = configuration.commands.filter(command => command.evidence && command.operation === operation && (!command.kind || command.kind === kind));
+            for (let index = 1; index < chain.length; index++) { successors.get(chain[index - 1].id).add(chain[index].id); }
+        }
+    }
     const metadata = root => safeDirectory(root, METADATA);
     const generationFile = (directory, stage) => path.join(directory, `${stage}.generation`);
     const generation = (directory, stage) => smallFile(generationFile(directory, stage));
@@ -278,14 +290,30 @@ export function createEvidence(dependencies, configuration) {
         return directory;
     }
 
+    function invalidationOrder(stage) {
+        if (!successors.has(stage)) { throw new Error(`Unknown dependency step: ${stage}.`); }
+        // Count only predecessors reachable from this stage, across both stacks.
+        const pending = new Map([[stage, 0]]);
+        for (const name of pending.keys()) {
+            for (const next of successors.get(name)) { pending.set(next, (pending.get(next) ?? 0) + 1); }
+        }
+        const names = pending.get(stage) === 0 ? [stage] : [];
+        for (const name of names) {
+            for (const next of successors.get(name)) {
+                pending.set(next, pending.get(next) - 1);
+                if (pending.get(next) === 0) { names.push(next); }
+            }
+        }
+        if (names.length !== pending.size) { throw new Error(`Cyclic dependency order reachable from ${stage}.`); }
+        return names;
+    }
+
     function invalidate(root, stage) {
-        const index = stages.indexOf(stage);
-        if (index < 0) { throw new Error(`Unknown dependency step: ${stage}.`); }
+        const names = invalidationOrder(stage);
         const directory = prepareMetadata(root);
         const ownership = safeDirectory(root, OWNERSHIP);
         atomicWrite(path.join(ownership, "generation"), randomUUID());
         rmSync(path.join(ownership, "success.json"), {force: true});
-        const names = stages.slice(index);
         // Retire consumers first so an interrupted invalidation cannot leave
         // a consumer's marker current after the producer has been retired.
         for (const name of names.toReversed()) { atomicWrite(generationFile(directory, name), randomUUID(), 0o644); }
@@ -417,6 +445,7 @@ export function createEvidence(dependencies, configuration) {
         const marker = path.join(directory, `${stage}.json`);
         const underAssets = action => tryExclusive(assetsLock, action);
         const ready = async (resultRoot, runtime) => declaration.readyFiles.every(relative => at(resultRoot, relative).stat?.isFile())
+            && (declaration.installer !== "composer" || composerReady({root: resultRoot, worktree: root, runtime}))
             && await invocation.hook(declaration.readinessHook, resultRoot, runtime) !== false;
 
         return phase(`${stage}-evidence`, () => tryExclusive(path.join(directory, "dependencies.lock"), async () => {
@@ -427,7 +456,9 @@ export function createEvidence(dependencies, configuration) {
                 invalidate(root, stage);
             }
             const runtime = await invocation.runtime();
-            const contract = invocation.contract(runtime);
+            const contract = {...invocation.contract(runtime),
+                ...(declaration.installer || declaration.inputs.some(input => input.discover)
+                    ? {installerSource: readFileSync(new URL("./installers.mjs", import.meta.url), "utf8")} : {})};
             const ownership = async options => {
                 if (!runtime || !declaration.ownershipDirectories.length) { return; }
                 const ownershipGeneration = path.join(safeDirectory(root, OWNERSHIP), "generation");
@@ -439,7 +470,8 @@ export function createEvidence(dependencies, configuration) {
             await underAssets(async () => {
                 stagingDirectory = safeDirectory(root, "var/agent/run");
                 cleanStaging(stagingDirectory);
-                permitsEvidence = await invocation.hook(declaration.qualificationHook, root, runtime) !== false;
+                permitsEvidence = (!declaration.installer || qualifyInstaller(declaration.installer, {root, runtime, evidence: declaration}, command.args))
+                    && await invocation.hook(declaration.qualificationHook, root, runtime) !== false;
                 const qualified = permitsEvidence && (command.mode !== "service" || runtime !== null) && supportsWriter(root, declaration);
                 before = qualified ? inputDigest(root, declaration, contract) : null;
                 if (before && old?.version === VERSION && old.stage === stage && typeof old.generation === "string"

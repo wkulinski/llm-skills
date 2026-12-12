@@ -64,12 +64,12 @@ export function createEngine(configuration, {managementRoot, callerRoot, configF
     dependencies.commands = createCommands(dependencies, configuration);
     const lifecycle = createLifecycle(dependencies, configuration);
     dependencies.lifecycle = lifecycle;
-    const readOnly = ["resolve", "list", "testReadiness", "resetDb", "guardRuntime", "templateList"];
+    const readOnly = ["resolve", "list", "testReadiness", "resetDb", "guardRuntime", "templateList", "compose"];
     const capabilityByCommand = {up: "dev", testStart: "test", testStop: "test", testReadiness: "test",
         edgeControl: "edge", buildIndex: "cmm", resetDb: "templates",
         templateBuild: "templates", templateBuildForIssue: "templates", templateList: "templates", templateGc: "templates"};
     const supported = ["prepare", "up", "down", "destroy", "resolve", "list", "gc", "testStart", "testStop", "testReadiness", "resetDb",
-        "edgeControl", "buildIndex", "templateBuild", "templateBuildForIssue", "templateList", "templateGc", "dependencyInvalidate", "guardRuntime", "checkConfig"];
+        "edgeControl", "buildIndex", "templateBuild", "templateBuildForIssue", "templateList", "templateGc", "dependencyInvalidate", "guardRuntime", "checkConfig", "compose"];
     return Object.freeze({configuration, paths, callerRoot: caller, modules: Object.freeze(dependencies),
         async run(command, ...args) {
             if (!supported.includes(command)) {

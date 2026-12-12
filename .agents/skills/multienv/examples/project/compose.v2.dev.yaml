@@ -1,0 +1,5 @@
+services:
+  database:
+    env_file: [database.env]
+  web:
+    env_file: [database.env]

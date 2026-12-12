@@ -1,4 +1,12 @@
+import path from "node:path";
 import {databaseDeclaration, verifyCredentials} from "./postgresql.mjs";
+
+export function validateInitializationSteps(steps) {
+    if (steps !== undefined && (!steps || typeof steps !== "object" || Array.isArray(steps)
+        || Object.values(steps).some(value => value !== true && value !== false && value !== "in-progress"))) {
+        throw new Error("Invalid database initialization steps; data preserved.");
+    }
+}
 
 export function createDatabase(dependencies, configuration) {
     const {docker} = dependencies;
@@ -24,20 +32,30 @@ export function createDatabase(dependencies, configuration) {
         lease.assertHeld();
     }
 
-    function ownedLabels(issue, kind) {
-        return {[`${configuration.labelPrefix}issue`]: String(issue), "com.docker.compose.project": projectName(issue, kind), "com.docker.compose.volume": databaseDeclaration(configuration, kind).volumeKey};
+    function ownedLabels(issue, kind, binding = databaseDeclaration(configuration, kind)) {
+        return {[`${configuration.labelPrefix}issue`]: String(issue), "com.docker.compose.project": projectName(issue, kind), "com.docker.compose.volume": binding.volumeKey};
+    }
+
+    async function bindingFor(paths, issue, kind) {
+        const binding = databaseDeclaration(configuration, kind);
+        if (configuration.version !== 2) { return {...binding, name: `${projectName(issue, kind)}_${binding.volumeKey}`}; }
+        const environment = findEnvironment(readRegistry(paths), issue);
+        const worktree = environment?.worktree ?? path.join(paths.main, configuration.worktreesDirectory, configuration.naming.envAlias(issue));
+        return docker.assertDatabaseMount(worktree, issue, kind, dependencies.registry.readConfig(paths).tailscaleEnabled);
     }
 
     async function databaseFacts(paths, issue, kind, image) {
         const owner = await installationId(paths);
-        const name = `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}`;
+        const binding = await bindingFor(paths, issue, kind);
+        const {name} = binding;
         const inspection = await docker.inspectVolume(name);
-        if (inspection?.status === "absent") { return {absent: true, owner}; }
+        if (inspection?.status === "absent") { return {absent: true, owner, binding}; }
         if (inspection?.status !== "present") { throw new Error(`Cannot inspect database ${name}: ${inspection?.reason}`); }
         const volume = inspection.volume;
-        if (!labelsMatch(volume.labels, ownedLabels(issue, kind))) { throw new Error(`Cannot verify ownership of database volume ${name}; refusing recovery.`); }
+        if (!labelsMatch(volume.labels, ownedLabels(issue, kind, binding))) { throw new Error(`Cannot verify ownership of database volume ${name}; refusing recovery.`); }
         const environment = findEnvironment(readRegistry(paths), issue);
         const previous = environment?.databases?.[kind];
+        validateInitializationSteps(previous?.initializationSteps);
         const modern = hasResourceIdentity(volume.labels);
         const {identity, marker, record, matching} = modern
             ? await modernDatabaseFacts(volume, owner, issue, kind, previous, environment, image)
@@ -49,10 +67,10 @@ export function createDatabase(dependencies, configuration) {
         ]);
         const preExposure = hasPreExposureEvidence({modern, record, owner, identity, kind, issue, name, matching, volume});
         const legacyEvidence = record?.legacyCreation ? {...record.legacyCreation, installationId: owner, attemptId: record.id} : null;
-        const classified = classifyResource({inspection, expected: modern ? {...ownedLabels(issue, kind), ...resourceLabels(identity)} : ownedLabels(issue, kind),
+        const classified = classifyResource({inspection, expected: modern ? {...ownedLabels(issue, kind, binding), ...resourceLabels(identity)} : ownedLabels(issue, kind, binding),
             installationId: owner, marker, attachments, attemptActive: processes === null ? null : processes.length > 0,
             checkpoint: matching, legacyEvidence, intent: preExposure ? {attemptId: identity.attemptId, applicationExposed: false} : null});
-        return {volume, modern, identity, previous: matching, record, marker, attempt, attachments, classified, preExposure};
+        return {volume, modern, identity, previous: matching, record, marker, attempt, attachments, classified, preExposure, binding};
     }
 
     async function saveDescription(paths, worktree, issue, kind, facts, image, templateKey) {
@@ -124,7 +142,7 @@ export function createDatabase(dependencies, configuration) {
 
     async function quiesceAbsentDatabase(paths, issue, kind, owner, lease) {
         requireLease(paths, issue, lease); assertNotAborted();
-        const volume = `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}`;
+        const {name: volume} = await bindingFor(paths, issue, kind);
         const identity = {issue, kind, volume, project: projectName(issue, kind)};
         const clients = await discoverAttemptProcesses(owner, identity);
         if (clients.some(item => item.ambiguous)) { throw new Error("A foreign or unidentified database request is still active; refusing name reuse."); }
@@ -154,7 +172,7 @@ export function createDatabase(dependencies, configuration) {
         if (facts.absent) { return reconcileAbsent(paths, worktree, issue, kind, {lease, image, templateKey, afterAbsence}, facts.owner); }
         // TEST has no DEV data guarantee, but identity and inactivity are still required.
         const uncertainTest = kind === "test" && facts.modern && facts.identity.role === "database-empty"
-            && !facts.marker && facts.previous?.stage !== "ready" && !recordedExposure(facts);
+            && !facts.marker && facts.previous?.initializationSteps === undefined && facts.previous?.stage !== "ready" && !recordedExposure(facts);
         if (!uncertainTest && (facts.marker || completeCheckpoint(facts)
             || facts.modern && facts.identity.role === "database-empty")) {
             await assertUsableAttachments(issue, kind, facts);
@@ -195,16 +213,13 @@ export function createDatabase(dependencies, configuration) {
 
     function descriptionState(facts, image, templateKey) {
         const {volume, identity, previous, marker, preExposure} = facts;
-        // Preserve older exposed databases. A verified pre-exposure journal
-        // can still establish that first-use initialization is required.
-        const firstUse = preExposure && identity?.role === "database-empty" && previous?.stage !== "ready";
+        // Describing a resource does not establish application-step execution.
         const state = {
-            ...(firstUse ? {initializationSteps: {}} : {}),
             ...previous, stage: previous?.stage === "ready" ? "ready" : "credentials-pending",
             origin: identity ? (identity.role === "database-empty" ? "empty" : "template") : (previous?.origin ?? "legacy"),
             templateKey: previous?.templateKey ?? facts.record?.templateKey ?? templateKey ?? null,
             ...(identity ? {identity, generation: volume, databaseImage: previous?.databaseImage ?? facts.record?.databaseImage ?? image,
-                applicationExposed: Boolean(marker) || !preExposure} : {}),
+                applicationExposed: Boolean(marker) || !preExposure} : {legacyVolume: {name: volume.name, createdAt: volume.createdAt, installationId: facts.attempt.installationId}}),
         };
         return state;
     }
@@ -216,7 +231,8 @@ export function createDatabase(dependencies, configuration) {
 
     async function reconcileAbsent(paths, worktree, issue, kind, {lease, image, templateKey, afterAbsence}, owner) {
         await quiesceAbsentDatabase(paths, issue, kind, owner, lease);
-        const current = await docker.inspectVolume(`${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}`);
+        const {name} = await bindingFor(paths, issue, kind);
+        const current = await docker.inspectVolume(name);
         if (current?.status === "present") {
             if (afterAbsence) { throw new Error("Database generation is still changing; preserving it."); }
             return reconcileDatabaseLocked(paths, worktree, issue, kind, {lease, image, templateKey, afterAbsence: true});
@@ -270,6 +286,14 @@ export function createDatabase(dependencies, configuration) {
     function legacyDatabaseFacts(volume, owner, previous, environment) {
         const name = volume.name;
         if (previous?.identity) { throw new Error("Database protocol identity conflicts with its checkpoint; preserving data."); }
+        const journal = previous?.legacyVolume;
+        if (previous?.copied !== undefined && (typeof previous.copied !== "boolean"
+            || previous.copied && previous.origin === "empty" || !previous.copied && previous.origin === "template")) {
+            throw new Error("Conflicting legacy database copy evidence; preserving data.");
+        }
+        if ((journal !== undefined || previous?.initializationSteps !== undefined) && (journal?.name !== name || journal.createdAt !== volume.createdAt || journal.installationId !== owner)) {
+            throw new Error("Legacy database generation changed; preserving data.");
+        }
         const record = Object.values(environment?.attempts ?? {}).find(item => item.installationId === owner
             && item.legacyCreation?.name === name && item.legacyCreation?.createdAt === volume.createdAt);
         return {identity: null, marker: null, record, matching: previous};
@@ -315,7 +339,7 @@ export function createDatabase(dependencies, configuration) {
             await dependencies.teardown.assertCurrentResource(current, issue, records.installationId, findEnvironment(records, issue));
             return docker.databaseEndpoint(worktree, issue, kind, edgeEnabled, volume.name, image);
         };
-        const outcome = await verifyCredentials(dependencies, configuration, {kind, identity, allowRecovery, verifyMount});
+        const outcome = await verifyCredentials(dependencies, configuration, {kind, identity, allowRecovery, verifyMount, worktree});
         await exposeDatabase(paths, issue, kind, volume.name, state);
         await checkpointDatabase(paths, issue, kind, {
             ...state, stage: "ready", origin, templateKey: state?.templateKey ?? null, applicationExposed: true,

@@ -58,14 +58,14 @@ it("allows exactly two slot owners, admits a waiter when either is free, and rel
     expect(await withLockSlot(slots, () => "reused")).toBe("reused");
 });
 
-it("retains the lease until a protected child has closed after its callback returns", async () => {
+it.each(["capture", "inherit"])("retains the lease until a protected %s child has closed after its callback returns", async stdio => {
     const {exec} = await import("../../../.agents/skills/_shared/scripts/multienv/exec.mjs");
     const {existsSync} = await import("node:fs");
     const lock = filename(), marker = `${lock}.closed`;
     let entered, task;
     const started = new Promise(resolve => { entered = resolve; });
     const owner = withLock(lock, "exclusive", () => {
-        task = exec(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'done'), 120)", marker]);
+        task = exec(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'done'), 120)", marker], {stdio});
         entered();
     });
     await started;

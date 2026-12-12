@@ -144,3 +144,27 @@ console.log(JSON.stringify(await engine.run("templateBuild", "HEAD", "dev")));
     f.modules.registry.writeConfig(f.paths, {tailscaleEnabled: false, memoryWarnMb: Number.MAX_SAFE_INTEGER});
     return f;
 }
+
+export async function v2Fixture() {
+    const f = await fixture(), base = f.configurationData;
+    const composeFile = path.join(f.worktree, "compose.yaml");
+    f.v2Compose = readFileSync(composeFile, "utf8").replace("      DB_PASS:", '      DB_HOST: database\n      DB_PORT: "5432"\n      DB_PASS:');
+    writeFileSync(composeFile, f.v2Compose);
+    writeFileSync(path.join(f.worktree, "expected.env"), "DB_HOST=database\nDB_PORT=5432\nPOSTGRES_USER=example\nPOSTGRES_DB=example\n");
+    git(f.worktree, "add", "compose.yaml", "expected.env");
+    git(f.worktree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "independent expectations");
+    f.v2Data = {version: 2, namespace: base.namespace, git: base.git, marker: f.configuration.marker,
+        labelPrefix: base.labelPrefix, maxIssue: base.maxIssue, names: base.names,
+        ports: {base: base.ports.base, issueStep: base.ports.issueStep, bindings: Object.fromEntries(Object.entries(base.ports.offsets)
+            .map(([name, offset]) => [name, {offset, kinds: [base.ports.dev.includes(name) ? "dev" : "test"]}]))},
+        stack: {services: base.stack.services.dev, image: {tag: "postgres:18.6"},
+            kinds: {dev: {composeFiles: base.stack.composeFiles.dev, readiness: base.stack.readiness.dev}}},
+        commands: base.commands, workspace: base.workspace,
+        database: {expectedEnvironmentFiles: {dev: "expected.env"},
+            fields: {host: "DB_HOST", port: "DB_PORT", role: "POSTGRES_USER", database: "POSTGRES_DB"}, passwordEnvironment: "DB_PASS",
+            kinds: {dev: {volumeKey: "pg_store"}}},
+    };
+    f.v2Configuration = normalizeConfiguration(f.v2Data);
+    f.v2Engine = createEngine(f.v2Configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.modules.exec.exec});
+    return f;
+}

@@ -13,9 +13,13 @@ shared_files:
   - multienv/assets/dependency-writer.sh
   - _shared/scripts/multienv/hooks.mjs
   - _shared/scripts/multienv/config.mjs
+  - _shared/scripts/multienv/config-v2.mjs
+  - _shared/scripts/multienv/installers.mjs
+  - multienv/scripts/installers.mjs
   - multienv/templates/multienv.dist.json
   - _shared/scripts/multienv/cli.mjs
   - _shared/scripts/multienv/check-config.mjs
+  - _shared/scripts/multienv/compose-invocation.mjs
   - _shared/scripts/multienv/docker.mjs
   - _shared/scripts/multienv/postgresql.mjs
   - _shared/scripts/multienv/database.mjs
@@ -60,7 +64,9 @@ shared_files:
 # $multienv
 
 Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
-`.agents/config/multienv.json` w checkoucie zarządzającym (format `version: 1`). Silnik wykonuje Docker i Compose;
+`.agents/config/multienv.json` w checkoucie zarządzającym. Format `version: 2`
+obsługuje zarówno worktree bez stosu, jak i aktywne stosy DEV i TEST.
+Silnik nadal obsługuje konfiguracje `version: 1`. Silnik wykonuje Docker i Compose;
 polecenia projektu wykonuje z konfiguracji. Wymaga Linuksa, Node.js, Gita,
 `flock` oraz zalogowanego `gh`. Docker Compose obsługuje zadeklarowany stos.
 Odczyt planów, Tailscale, Codebase Memory, Serena i Phpactor są wbudowanymi
@@ -85,11 +91,14 @@ node <skill_dir>/scripts/cli.mjs check-config
 
 | Zadanie | Gdzie znaleźć szczegóły |
 | --- | --- |
-| Włączenie TEST, DEV albo dodanie plików Compose | [Konfiguracja stosu](references/configuration.md#stos-compose-i-workspace) |
-| Konfiguracja bazy PostgreSQL lub publikacji szablonu | [Bazy, publikacje i edge](references/configuration.md#bazy-publikacje-i-edge) |
-| Dodanie polecenia, hooka lub instalatora | [Polecenia i dowody instalatorów](references/configuration.md#polecenia-i-dowody-instalatorów) |
-| Włączenie planów, edge lub prywatnych narzędzi | [Integracje](references/configuration.md#integracje) |
+| Włączenie TEST, DEV albo dodanie plików Compose | [Konfiguracja stosu v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
+| Konfiguracja bazy PostgreSQL lub publikacji szablonu | [Bazy, publikacje i edge v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
+| Dodanie polecenia, hooka lub instalatora | [Adapter v2](references/configuration.md#adapter-v2-kolejność-i-pliki-środowiska) oraz [polecenia i dowody instalatorów (wspólne dla v1 i v2)](references/configuration.md#polecenia-i-dowody-instalatorów) |
+| Włączenie planów, edge lub prywatnych narzędzi | [Integracje v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
 | Uruchomienie przykładowego projektu z PostgreSQL i HTTP | [Instrukcja przykładu](examples/project/README.md) |
+
+Dla istniejącego manifestu v1 zobacz [stos i workspace v1](references/configuration.md#stos-compose-i-workspace),
+[bazy, publikacje i edge v1](references/configuration.md#bazy-publikacje-i-edge) oraz [integracje v1](references/configuration.md#integracje).
 
 ## Wybór projektu i środowiska
 
@@ -149,6 +158,13 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
 
 ## Dostęp do DEV i TEST
 
+Publiczne `compose --env <dev|test> [--ci] [--variant logging]
+[--env-file <plik>] -- <argumenty>` samodzielnie kontroluje dostęp i obsługuje TEST
+na żądanie. Utrzymuje dzierżawę issue do zakończenia procesu i przekazuje
+strumienie, terminal, sygnały oraz kod zakończenia. Szczegóły wyboru modelu
+i nazw głównego projektu: `<skill_dir>/references/configuration.md`, sekcja
+„Wspólne uruchomienie Compose”.
+
 Przed wejściem do kontenera launcher uruchamia z właściwego checkoutu
 `guard-runtime dev` lub `guard-runtime test`. Polecenie sprawdza tożsamość
 worktree i stan w rejestrze. Zwykły checkout jest dopuszczany, a worktree
@@ -184,7 +200,11 @@ wolumeny PostgreSQL DEV i TEST i przygotowuje je od nowa.
 `reset-db --incomplete` uzgadnia niedokończoną kopię bazy. `--force` wymaga osobnego, wyraźnego polecenia. Nie obchodź odmowy
 ochrony pracy, niepotwierdzonego właściciela, generacji ani błędu inspekcji.
 `destroy` i `gc --apply` mogą usunąć potwierdzone wolumeny, także bazę,
-gdy katalog worktree już nie istnieje. Przy istniejącym czystym worktree
+gdy katalog worktree już nie istnieje. W v2 wymaga to zapisanego podczas
+aktywacji wykazu prywatnych zasobów powiązanego z tożsamością środowiska
+oraz bieżącego potwierdzenia ich generacji. Starszy wpis v2 bez tego wykazu
+wymaga przywrócenia worktree; silnik odmawia usunięcia przy niepełnym dowodzie.
+Przy istniejącym czystym worktree
 potwierdzenie obecności HEAD na zdalnej gałęzi może spełnić kontrolę historii Git.
 Kandydat bez wpisu rejestru wymaga dowodu generacji. Etykieta issue sama go
 nie dostarcza. Przed usunięciem jakichkolwiek zasobów silnik odmawia, gdy nie

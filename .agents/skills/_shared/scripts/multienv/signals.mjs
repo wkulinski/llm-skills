@@ -22,18 +22,18 @@ export function abortExitCode() {
     return signalCode;
 }
 
-function handleSignal(code) {
+function handleSignal(code, signal) {
     if (signalCode !== null) {
         process.exit(code);
     }
     signalCode = code;
     process.exitCode = code;
-    for (const [child, {abortable, role}] of children) {
+    for (const [child, {abortable, role, forwardSignal}] of children) {
         if (!abortable || role === "lock-holder") {
             continue;
         }
         try {
-            child.kill("SIGTERM");
+            child.kill(forwardSignal ? signal : "SIGTERM");
         } catch {
             // The child may have exited between iteration and kill.
         }
@@ -47,12 +47,12 @@ export function installSignalHandlers() {
         return;
     }
     installed = true;
-    process.on("SIGINT", () => handleSignal(SIGNALS.SIGINT));
-    process.on("SIGTERM", () => handleSignal(SIGNALS.SIGTERM));
+    process.on("SIGINT", () => handleSignal(SIGNALS.SIGINT, "SIGINT"));
+    process.on("SIGTERM", () => handleSignal(SIGNALS.SIGTERM, "SIGTERM"));
 }
 
-export function trackChild(child, { abortable = true, role = "task" } = {}) {
-    children.set(child, {abortable, role});
+export function trackChild(child, { abortable = true, role = "task", forwardSignal = false } = {}) {
+    children.set(child, {abortable, role, forwardSignal});
     child.once("close", () => children.delete(child));
     for (const lock of protectedLocks.getStore() ?? []) {
         if (role === "task") {

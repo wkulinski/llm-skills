@@ -1,12 +1,15 @@
 import {createHash, randomUUID} from "node:crypto";
-import {existsSync, readFileSync, readdirSync, lstatSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, lstatSync} from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import {parseEnv} from "node:util";
+import {composeOperation, composeSelection, composeInvocation as buildComposeInvocation} from "./compose-invocation.mjs";
 import {renderTemplate} from "./config.mjs";
-import {applicationNetwork, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {applicationConnection, applicationNetwork, assertApplicationConnection, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 import {isComposePortConflict} from "./compose.mjs";
+import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
 
 export function createDocker(dependencies, configuration) {
     const exec = (...args) => dependencies.exec.exec(...args);
@@ -43,57 +46,40 @@ export function createDocker(dependencies, configuration) {
     }
 
 
-    function baseEnvironment() {
-        const env = {...process.env};
-        delete env.COMPOSE_PROJECT_NAME;
-        return {...env, UID: String(process.getuid?.() ?? 1000), GID: String(process.getgid?.() ?? 1000)};
-    }
-
-    const stackEnvironmentFiles = (worktree, kind) => configuration.stack.environmentFiles[kind].map(file => path.join(worktree, file));
-
-    function composeEnvironment(worktree, issue, kind, extra = {}, {environmentFiles = stackEnvironmentFiles(worktree, kind),
-        includeDatabase = true} = {}) {
-        const env = baseEnvironment();
-        for (const key of configuration.stack.unsetEnvironment) { delete env[key]; }
+    function composeInvocation(worktree, issue, kind, edgeEnabled, {env = {}, includeEnvironment = true,
+        includeDatabase = true, ...options} = {}) {
+        const selection = composeSelection(configuration, {worktree, issue, kind, edgeEnabled, ...options});
+        if (options.envFile !== undefined && !existsSync(path.resolve(worktree, options.envFile))) { throw new Error("Missing explicit Compose env-file."); }
+        selection.environmentFiles = selection.environmentFiles.filter(existsSync);
         const values = {};
-        for (const filename of environmentFiles) {
-            if (existsSync(filename)) { Object.assign(values, parseEnv(readFileSync(filename, "utf8"))); }
-        }
-        const imageKey = configuration.stack.imageEnvironment[kind];
-        if (values[imageKey]) { env[imageKey] = values[imageKey]; }
-        const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
-        if (database) { env[ATTEMPT_ENV] = attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}); }
-        return {...env, ...extra, COMPOSE_PROFILES: configuration.stack.profiles[kind].join(",")};
+        for (const filename of selection.environmentFiles) { Object.assign(values, parseEnv(readFileSync(filename, "utf8"))); }
+        const runtime = issue !== null && includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind)?.filename : null;
+        const database = issue !== null && includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
+        return buildComposeInvocation(configuration, selection, {environment: process.env, values,
+            environmentOverlay: runtime ? options.variantOverlay ?? runtime : null, databaseOverlay: database?.filename, extraEnvironment: env,
+            attempt: database ? attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}) : null,
+            uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000});
     }
 
-    function composeArguments(worktree, issue, kind, edgeEnabled, {includeEnvironment = true, includeDatabase = true,
-        mode = "local", environmentFiles = stackEnvironmentFiles(worktree, kind), profiles = configuration.stack.profiles[kind]} = {}) {
-        if (!["local", "ci"].includes(mode)) { throw new Error("Compose mode must be local or ci."); }
-        const definition = configuration.stack.composeFiles[kind];
-        const files = [...(definition[mode].length ? definition[mode] : definition.local), ...(edgeEnabled ? definition.edge : [])].map(file => path.join(worktree, file));
-        const runtime = includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind) : null;
-        if (runtime) { files.push(runtime); }
-        const database = includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
-        if (database) { files.push(database.filename); }
-        const envFiles = environmentFiles.filter(existsSync);
-        return [...files.flatMap(file => ["-f", file]), ...envFiles.flatMap(file => ["--env-file", file]),
-            "--project-name", projectName(issue, kind), ...profiles.flatMap(profile => ["--profile", profile])];
-    }
+    const composeEnvironment = (worktree, issue, kind, extra = {}, options = {}) =>
+        composeInvocation(worktree, issue, kind, false, {...options, env: extra}).env;
+    const composeArguments = (worktree, issue, kind, edgeEnabled, options = {}) =>
+        composeInvocation(worktree, issue, kind, edgeEnabled, options).args;
 
     // Docker can leave a stopped container without endpoints after a failed port
     // allocation. Compose reuses that container on retry without restoring its DNS.
-    async function restoreDetachedNetworks(worktree, issue, kind, edgeEnabled, args, snapshots, teardown, {mode = "local"} = {}) {
+    async function restoreDetachedNetworks(worktree, issue, kind, edgeEnabled, args, snapshots, teardown, invocationOptions = {}) {
         const up = args.indexOf("up");
         if (up < 0 || !args.slice(up + 1).every(arg => ["-d", "--wait", "--remove-orphans"].includes(arg))) { return; }
         const candidates = snapshots.filter(item => item.type === "container" && item.labels[`${configuration.labelPrefix}protocol`] === "1"
             && !item.value.State.Running && item.value.NetworkSettings?.Networks && Object.keys(item.value.NetworkSettings.Networks).length === 0);
         if (!candidates.length) { return; }
-        const model = await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, invocationOptions);
         const definition = model.networks?.default;
         if (!definition || definition.external) { return; }
         const network = snapshots.find(item => item.type === "network" && item.value.Name === (definition.name ?? `${projectName(issue, kind)}_default`));
         if (!network) { return; }
-        const profiles = [...configuration.stack.profiles[kind], ...args.filter((_, index) => args[index - 1] === "--profile")];
+        const {profiles} = composeSelection(configuration, {worktree, issue, kind, edgeEnabled, ...invocationOptions});
         const state = readRegistry(managementPaths(worktree)), owner = state.installationId;
         const environment = findEnvironment(state, issue);
         let restored = false;
@@ -107,9 +93,9 @@ export function createDocker(dependencies, configuration) {
             const current = await teardown.inspectResource("container", candidate.id);
             const currentNetwork = await teardown.inspectResource("network", network.id);
             if (!current || !currentNetwork || !teardown.sameGeneration(candidate, current) || !teardown.sameGeneration(network, currentNetwork)) { throw new Error("Generation changed before network recovery."); }
-            teardown.assertOwnedResource(current, issue, owner, environment);
-            teardown.assertOwnedResource(currentNetwork, issue, owner, environment);
-            await teardown.assertCurrentGeneration(current, issue, owner, environment, kind);
+            await teardown.assertOwnedResource(current, issue, owner, environment, model);
+            await teardown.assertOwnedResource(currentNetwork, issue, owner, environment, model);
+            await teardown.assertCurrentGeneration(current, issue, owner, environment, kind, model);
             if (current.value.State.Running || !current.value.NetworkSettings?.Networks || Object.keys(current.value.NetworkSettings.Networks).length) { throw new Error("Container state changed before network recovery."); }
             const aliases = [...new Set([name, current.value.Name.replace(/^\//, ""), ...(endpoint.aliases ?? [])])];
             await exec("docker", ["network", "connect", ...aliases.flatMap(alias => ["--alias", alias]), currentNetwork.id, current.id]);
@@ -125,26 +111,60 @@ export function createDocker(dependencies, configuration) {
         return restored;
     }
 
-    async function compose(worktree, issue, variant, edgeEnabled, args, options = {}) {
+    async function withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run) {
+        if (!options.variant) { return run(options); }
+        const current = readEnvironmentOverlay(worktree, issue, kind);
+        const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false});
+        // Only the base issue model is prepared and available to teardown.
+        const base = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false});
+        for (const [type, select] of [["volume", privateComposeVolumes], ["network", privateComposeNetworks]]) {
+            const prepared = select(configuration, base, issue, kind);
+            for (const name of select(configuration, source, issue, kind).keys()) {
+                if (!prepared.has(name)) { throw new Error(`Compose variant cannot add private ${type} "${name}" to an issue project.`); }
+            }
+        }
+        if (!current) { return run(options); }
+        const {overlay, identity} = current;
+        const directory = mkdtempSync(path.join(tmpdir(), "multienv-variant-"));
+        try {
+            const variantOverlay = path.join(directory, "environment.json");
+            for (const name of Object.keys(source.services)) {
+                if (!Object.hasOwn(overlay.services, name)) { overlay.services[name] = {labels: resourceLabels(identity)}; }
+            }
+            writeFileSync(variantOverlay, JSON.stringify(overlay), {mode: 0o600});
+            return await run({...options, variantOverlay});
+        } finally { rmSync(directory, {recursive: true, force: true}); }
+    }
+
+    async function compose(worktree, issue, variantKind, edgeEnabled, rawArgs, options = {}) {
         assertLocksHeld();
         if (!options.cleanup) { assertNotAborted(); }
-        const {env: extraEnv = {}, mode = "local", ...rest} = options;
-        const action = args.find(value => ["up", "run", "exec", "start", "restart", "stop", "rm", "down", "kill", "pause", "unpause"].includes(value));
-        if (action) {
+        const {args, action, starting, mutating, help, profiles} = composeOperation(rawArgs, {allowProfiles: configuration.version === 1});
+        const {env: extraEnv = {}, mode = "local", variant, envFile, variantOverlay, projectName: mainProjectName, profiles: selectedProfiles, ...rest} = options;
+        const modelOptions = {mode, variant, envFile, variantOverlay, ...(mainProjectName ? {projectName: mainProjectName} : {}), env: extraEnv};
+        if (profiles.length || selectedProfiles) {
+            modelOptions.profiles = [...new Set([...(selectedProfiles ?? configuration.stack.profiles[variantKind]), ...profiles])];
+        }
+        const invocation = composeInvocation(worktree, issue, variantKind, edgeEnabled, modelOptions);
+        if (issue === null && starting && configuration.version === 2 && configuration.database) {
+            const model = await composeModel(worktree, issue, variantKind, edgeEnabled, modelOptions);
+            assertApplicationConnection(dependencies.git, configuration, worktree, model, variantKind);
+        }
+        if (!help && (mutating || action === "exec") && issue !== null) {
             const teardown = dependencies.teardown;
-            if (action === "exec") { await teardown.assertComposeExecOwned(worktree, issue, variant, edgeEnabled, args, configuration, {mode}); }
+            if (action === "exec") { await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions); }
             else {
-                const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variant, edgeEnabled, configuration, {starting: ["up", "run", "start", "restart"].includes(action), mode});
+                const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {starting, ...modelOptions});
                 if (action === "up") {
-                    if (await restoreDetachedNetworks(worktree, issue, variant, edgeEnabled, args, snapshots, teardown, {mode})) {
-                        await teardown.assertComposeProjectOwned(worktree, issue, variant, edgeEnabled, configuration, {starting: true, mode});
+                    if (await restoreDetachedNetworks(worktree, issue, variantKind, edgeEnabled, args, snapshots, teardown, modelOptions)) {
+                        await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {starting: true, ...modelOptions});
                     }
                 }
             }
         }
         try {
-            const result = await exec("docker", ["compose", ...composeArguments(worktree, issue, variant, edgeEnabled, {mode}), ...args], {
-                cwd: worktree, env: composeEnvironment(worktree, issue, variant, extraEnv), ...rest,
+            const result = await exec("docker", ["compose", ...invocation.args, ...args], {
+                cwd: worktree, env: invocation.env, ...rest,
             });
             assertLocksHeld();
             if (!options.cleanup) { assertNotAborted(); }
@@ -154,7 +174,7 @@ export function createDocker(dependencies, configuration) {
             return result;
         } catch (error) {
             if (!isComposePortConflict(error)) { throw error; }
-            const refusal = new Error(`Ports already in use during ${variant} Compose start. Existing data preserved; retry after releasing the conflicting port.`, {cause: error});
+            const refusal = new Error(`Ports already in use during ${variantKind} Compose start. Existing data preserved; retry after releasing the conflicting port.`, {cause: error});
             refusal.code = "COMPOSE_PORT_CONFLICT";
             throw refusal;
         }
@@ -163,9 +183,10 @@ export function createDocker(dependencies, configuration) {
 
     function readEnvironmentOverlay(worktree, issue, kind) {
         const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
-        if (!existsSync(filename)) { return null; }
+        const stat = lstatSync(filename, {throwIfNoEntry: false});
+        if (!stat) { return null; }
         safeDirectory(worktree, "var/agent");
-        if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Environment overlay must be a regular file."); }
+        if (stat.isSymbolicLink() || !stat.isFile()) { throw new Error("Environment overlay must be a regular file."); }
         const value = readComposeOverlay(filename, "environment"), identity = (value["x-multienv-environment"] ?? value["x-collecta-environment"]);
         if (Number(identity?.issue) !== Number(issue) || identity.kind !== kind || identity.role !== "environment") { throw new Error("Environment overlay identity mismatch."); }
         const required = resourceLabels(identity);
@@ -173,14 +194,14 @@ export function createDocker(dependencies, configuration) {
             if (!labelsMatch(service.labels, required)) { throw new Error(`Environment overlay labels mismatch: ${name}.`); }
         }
         if (!labelsMatch(value.networks?.default?.labels, required)) { throw new Error("Environment overlay labels mismatch: default network."); }
-        return filename;
+        for (const [name, network] of Object.entries(value.networks)) {
+            if (!labelsMatch(network.labels, required)) { throw new Error(`Environment overlay labels mismatch: ${name} network.`); }
+        }
+        return {filename, overlay: value, identity};
     }
 
     function readEnvironmentIdentity(worktree, issue, kind) {
-        const filename = readEnvironmentOverlay(worktree, issue, kind);
-        if (!filename) { return null; }
-        const overlay = readComposeOverlay(filename, "environment");
-        return overlay["x-multienv-environment"] ?? overlay["x-collecta-environment"];
+        return readEnvironmentOverlay(worktree, issue, kind)?.identity ?? null;
     }
 
     function readDatabaseGeneration(worktree, issue, kind) {
@@ -211,11 +232,11 @@ export function createDocker(dependencies, configuration) {
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
     async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, ...options} = {}) {
-        const args = composeArguments(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options});
+        const invocation = composeInvocation(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options, env});
         let result;
         try {
-            result = await exec("docker", ["compose", ...args, "config", "--format", "json"], {
-                cwd: worktree, env: composeEnvironment(worktree, issue, kind, env, options), allowFailure: true, cleanup: true,
+            result = await exec("docker", ["compose", ...invocation.args, "config", "--format", "json"], {
+                cwd: worktree, env: invocation.env, allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
         if (result.code !== 0) { throw new Error(`Cannot read ${kind} Compose model.`); }
@@ -292,22 +313,27 @@ export function createDocker(dependencies, configuration) {
         if (database && binding.name !== database.generation.name) { throw new Error("Compose database volume mismatch."); }
     }
 
-    async function validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, sourceModel = null, {mode = "local"} = {}) {
+    async function validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, sourceModel = null, options = {}) {
         if (!identity || identity.issue !== Number(issue) && identity.issue !== String(issue) || identity.kind !== kind) { throw new Error("Missing or mismatched environment identity."); }
-        const source = sourceModel ?? await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
-        const model = await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+        const source = sourceModel ?? await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false});
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, options);
         const expectedNames = Object.keys(source.services).sort(), actualNames = Object.keys(model.services).sort();
         const changed = [...new Set([...expectedNames, ...actualNames])].filter(name => !expectedNames.includes(name) || !actualNames.includes(name));
         if (changed.length) { throw new Error(`Compose service set mismatch: ${changed.join(", ")}.`); }
         const database = readDatabaseOverlay(worktree, issue, kind), labels = resourceLabels(identity);
         assertDatabaseOverlay(model, database, identity, issue, kind);
+        assertApplicationConnection(dependencies.git, configuration, worktree, model, kind);
         for (const name of expectedNames) {
             const expected = name === configuration.stack.services[kind].database && database ? resourceLabels({...database.generation, role: "database-task"}) : labels;
             if (!labelsMatch(model.services[name]?.labels, expected) || model.services[name].labels[`${configuration.labelPrefix}template`]) {
                 throw new Error(`Compose ownership labels mismatch: ${name}.`);
             }
         }
-        if (!labelsMatch(model.networks?.default?.labels, labels) || model.networks.default.labels[`${configuration.labelPrefix}template`]) { throw new Error("Compose ownership labels mismatch: default network."); }
+        const sourceNetworks = privateComposeNetworks(configuration, source, issue, kind), networks = privateComposeNetworks(configuration, model, issue, kind);
+        if (JSON.stringify([...sourceNetworks.keys()].sort()) !== JSON.stringify([...networks.keys()].sort())) { throw new Error("Compose private network set mismatch."); }
+        for (const [name, network] of networks) {
+            if (!labelsMatch(network.labels, labels) || network.labels[`${configuration.labelPrefix}template`]) { throw new Error(`Compose ownership labels mismatch: ${name} network.`); }
+        }
         return model;
     }
 
@@ -322,12 +348,26 @@ export function createDocker(dependencies, configuration) {
         const labels = resourceLabels(identity);
         const model = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
         const names = Object.keys(model.services);
+        if (configuration.version === 2) {
+            const databaseService = configuration.stack.services[kind].database, service = model.services[databaseService];
+            // Validate and persist the minimum model before creating any resources.
+            databaseBinding(configuration, model, issue, kind);
+            const saved = {version: 1, project: projectName(issue, kind), identity, model: {
+                services: {[databaseService]: {volumes: service.volumes.map(({type, source, target, read_only}) => ({type, source, target, ...(read_only === undefined ? {} : {read_only})})),
+                    ...(service.environment?.PGDATA ? {environment: {PGDATA: service.environment.PGDATA}} : {})}},
+                volumes: Object.fromEntries([...privateComposeVolumes(configuration, model, issue, kind)].map(([key, volume]) => [key, {name: volume.name}])),
+                networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind)].map(([key, network]) => [key, {name: network.name}])),
+            }};
+            const current = findEnvironment(readRegistry(paths), issue);
+            await upsertEnvironment(paths, {issue, privateResources: {...current?.privateResources, [kind]: saved}});
+        }
         safeDirectory(worktree, "var/agent");
         const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
         if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) { throw new Error("Environment overlay must be a regular file."); }
         atomicWrite(filename, `${JSON.stringify({
             "x-multienv-environment": identity,
-            services: Object.fromEntries(names.map(name => [name, {labels}])), networks: {default: {labels}},
+            services: Object.fromEntries(names.map(name => [name, {labels}])),
+            networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind).keys()].map(name => [name, {labels}])),
         })}\n`);
         await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, model, {mode});
         return identity;
@@ -343,16 +383,23 @@ export function createDocker(dependencies, configuration) {
         catch { throw new Error(`Invalid ${kind} Compose overlay.`); }
     }
 
+    function validDatabaseName(name, issue, kind) {
+        const {volumeKey} = databaseDeclaration(configuration, kind);
+        return volumeKey ? name === `${projectName(issue, kind)}_${volumeKey}`
+            : typeof name === "string" && name.startsWith(`${projectName(issue, kind)}_`) && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name);
+    }
+
     function readDatabaseOverlay(worktree, issue, kind) {
         const filename = databaseOverlayPath(worktree, kind);
-        if (!existsSync(filename)) { return null; }
+        const stat = lstatSync(filename, {throwIfNoEntry: false});
+        if (!stat) { return null; }
         safeDirectory(worktree, "var/agent");
-        if (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile()) { throw new Error("Database overlay must be a regular file."); }
+        if (stat.isSymbolicLink() || !stat.isFile()) { throw new Error("Database overlay must be a regular file."); }
         const data = readComposeOverlay(filename, "database");
         const generation = data["x-multienv-generation"] ?? data["x-collecta-generation"];
         if (generation?.protocol !== "1" || !["database-copy", "database-empty"].includes(generation.role)
             || !generation.createdAt || Number.isNaN(Date.parse(generation.createdAt))
-            || generation.name !== `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}` || generation.issue !== String(issue) || generation.kind !== kind
+            || !validDatabaseName(generation.name, issue, kind) || generation.issue !== String(issue) || generation.kind !== kind
             || !labelsMatch(data.services?.[configuration.stack.services[kind].database]?.labels, resourceLabels({...generation, role: "database-task"}))) {
             throw new Error("Database overlay generation does not match this environment.");
         }
@@ -361,7 +408,7 @@ export function createDocker(dependencies, configuration) {
 
     function setDatabaseGeneration(worktree, issue, kind, volume) {
         const generation = completionMarker(volume).generation;
-        if (!["database-copy", "database-empty"].includes(generation.role) || generation.name !== `${projectName(issue, kind)}_${databaseDeclaration(configuration, kind).volumeKey}` || generation.issue !== String(issue) || generation.kind !== kind) {
+        if (!["database-copy", "database-empty"].includes(generation.role) || !validDatabaseName(generation.name, issue, kind) || generation.issue !== String(issue) || generation.kind !== kind) {
             throw new Error("Database generation does not match this environment.");
         }
         safeDirectory(worktree, "var/agent");
@@ -634,6 +681,7 @@ export function createDocker(dependencies, configuration) {
 
     async function assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent = true} = {}) {
         const model = await composeModel(worktree, issue, kind, edgeEnabled);
+        assertApplicationConnection(dependencies.git, configuration, worktree, model, kind);
         const binding = databaseBinding(configuration, model, issue, kind);
         await mountedDatabase(worktree, issue, kind, edgeEnabled, binding, allowAbsent);
         return binding;
@@ -648,7 +696,7 @@ export function createDocker(dependencies, configuration) {
         const item = await inspectResource("container", ids[0]);
         if (!item || item.labels["com.docker.compose.project"] !== projectName(issue, kind)
             || item.labels["com.docker.compose.service"] !== binding.service
-            || !databaseMountMatches(configuration, item.value.Mounts, kind, binding.name)) {
+            || !databaseMountMatches(configuration, item.value.Mounts, kind, binding.name, binding)) {
             throw new Error("PostgreSQL container volume binding mismatch; data preserved.");
         }
         const paths = managementPaths(worktree), state = readRegistry(paths), environment = findEnvironment(state, issue);
@@ -677,7 +725,8 @@ export function createDocker(dependencies, configuration) {
         const templateKey = binding.template?.passwordEnvironment;
         const templatePassword = templateKey ? process.env[templateKey] ?? service.environment?.[templateKey] : undefined;
         return {id: item.id, endpoint: endpoint.EndpointID, network: network.id, address: endpoint.IPAddress,
-            image: item.value.Image, password, templatePassword};
+            image: item.value.Image, password, templatePassword,
+            ...(configuration.version === 2 ? {connection: applicationConnection(configuration, model, kind)} : {})};
     }
     async function databaseVolumeMounted(worktree, issue, kind, edgeEnabled, volume) {
         try { return (await assertDatabaseMount(worktree, issue, kind, edgeEnabled, {allowAbsent: false})).name === volume; }
@@ -704,7 +753,7 @@ export function createDocker(dependencies, configuration) {
             if (!item.value.State.Running || kind && item.labels["com.docker.compose.project"] !== projectName(issue, kind)) { continue; }
             // Foreign candidates still occupy their ports; they never grant an exemption.
             if (item.labels[`${configuration.labelPrefix}installation`] && item.labels[`${configuration.labelPrefix}installation`] !== installationId) { continue; }
-            assertOwnedResource(item, issue, installationId, environment);
+            await assertOwnedResource(item, issue, installationId, environment);
             if (item.labels[`${configuration.labelPrefix}protocol`] === "1") { await assertCurrentGeneration(item, issue, installationId, environment, kind ?? item.labels[`${configuration.labelPrefix}kind`]); }
             const bindingsByPort = item.value.NetworkSettings?.Ports;
             if (!bindingsByPort || typeof bindingsByPort !== "object") { throw new Error("Cannot inspect container port bindings."); }
@@ -799,5 +848,5 @@ export function createDocker(dependencies, configuration) {
             ...Object.fromEntries(Object.entries(configuration.ports(issue)).map(([key, value]) => [`port.${key}`, value]))});
     }
     async function readiness({issue, kind = "dev"}) { return waitForHttp(readinessAddress(issue, kind)); }
-    return {composeArguments, composeEnvironment, compose, composeModel, dependencyRuntime, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
+    return {withVariantOverlay, composeInvocation, composeArguments, composeEnvironment, compose, composeModel, dependencyRuntime, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
 }

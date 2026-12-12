@@ -28,7 +28,8 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         }
         const env = {...process.env, [declaration.configEnvironment]: directory ?? configDirectory(paths)};
         delete env.COMPOSE_PROJECT_NAME;
-        const project = renderModel ? [] : ["--project-name", declaration.projectName];
+        const topology = !renderModel && configuration.version === 2 ? await validateModel(paths) : declaration;
+        const project = renderModel ? [] : ["--project-name", topology.projectName];
         return exec("docker", ["compose", "-f", file, ...project, ...args], {cwd: paths.main, env, ...options});
     }
 
@@ -36,6 +37,20 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         const directory = configDirectory(paths, {create});
         const {stdout} = await edgeCompose(paths, ["config", "--format", "json"], {}, {renderModel: true, directory});
         const model = JSON.parse(stdout);
+        if (configuration.version === 2) {
+            const candidates = Object.entries(model.services ?? {}).filter(([name, service]) => (!declaration.service || name === declaration.service)
+                && service.volumes?.some(mount => mount.type === "bind" && mount.source === directory));
+            if (candidates.length !== 1) { throw new Error("Expected one edge service with the configured directory; declare edge.service when ambiguous."); }
+            const [serviceName, service] = candidates[0];
+            const networks = Object.keys(service.networks ?? {}).map(key => model.networks?.[key]?.name).filter(name => name && (!declaration.network || name === declaration.network));
+            const states = (service.volumes ?? []).filter(mount => mount.type === "volume" && !mount.read_only
+                && (!service.environment?.TS_STATE_DIR || mount.target === service.environment.TS_STATE_DIR))
+                .map(mount => model.volumes?.[mount.source]?.name).filter(name => name && (!declaration.stateVolume || name === declaration.stateVolume));
+            if (!model.name || declaration.projectName && model.name !== declaration.projectName || networks.length !== 1 || states.length !== 1) {
+                throw new Error("Ambiguous edge project, network or state volume; provide an explicit edge binding.");
+            }
+            return {...declaration, projectName: model.name, service: serviceName, network: networks[0], stateVolume: states[0]};
+        }
         const service = model.services?.[declaration.service];
         const network = Object.keys(service?.networks ?? {}).some(key => model.networks?.[key]?.name === declaration.network);
         const state = service?.volumes?.some(mount => mount.type === "volume" && model.volumes?.[mount.source]?.name === declaration.stateVolume);
@@ -43,18 +58,20 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         if (model.name !== declaration.projectName || !service || !network || !state || !bind) {
             throw new Error("Edge Compose model does not match the declared project, service, network, state volume or configuration directory.");
         }
+        return declaration;
     }
 
     async function edgeReady(paths) {
+        const topology = configuration.version === 2 ? await validateModel(paths) : declaration;
         const key = authKeyStatus(configDirectory(paths));
         if (key.populated) { return {ready: true, source: "authkey"}; }
-        const state = await docker.inspectVolume(declaration.stateVolume);
+        const state = await docker.inspectVolume(topology.stateVolume);
         if (state.status === "error") { throw new Error(state.reason); }
         return {ready: state.status === "present", source: state.status === "present" ? "state" : null};
     }
 
     async function startEdge(paths, log) {
-        await validateModel(paths);
+        const topology = await validateModel(paths);
         const directory = configDirectory(paths);
         const key = authKeyStatus(directory);
         const serve = path.join(directory, "serve.json");
@@ -65,18 +82,19 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
                 if (error.code !== "EEXIST" || !lstatSync(file).isFile()) { throw error; }
             }
         }
-        await edgeCompose(paths, ["up", "-d", declaration.service], {log});
+        await edgeCompose(paths, ["up", "-d", topology.service], {log});
     }
 
     async function stopEdge(paths, log) {
-        await validateModel(paths);
-        await edgeCompose(paths, ["stop", declaration.service], {cleanup: true, log});
+        const topology = await validateModel(paths);
+        await edgeCompose(paths, ["stop", topology.service], {cleanup: true, log});
     }
 
     async function tailnetNodeName(paths, attempts = 20) {
         if (!enabled) { return null; }
+        const topology = configuration.version === 2 ? await validateModel(paths) : declaration;
         for (let attempt = 0; attempt < attempts; attempt++) {
-            const result = await edgeCompose(paths, ["exec", "-T", declaration.service, "tailscale", "status", "--json"], {allowFailure: true});
+            const result = await edgeCompose(paths, ["exec", "-T", topology.service, "tailscale", "status", "--json"], {allowFailure: true});
             if (result.code === 0 && result.stdout) {
                 try {
                     const status = JSON.parse(result.stdout);
@@ -89,14 +107,34 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         return null;
     }
 
-    function serveConfig(nodeName, issues) {
+    function webTarget(model, issue, topology) {
+        const service = model.services?.[configuration.stack.services.dev?.web];
+        const networks = Object.keys(service?.networks ?? {}).filter(key => model.networks?.[key]?.name === topology.network);
+        if (networks.length !== 1) { throw new Error("Expected one web connection to the edge network."); }
+        const alias = declaration.webAlias ? renderTemplate(declaration.webAlias, {issue, alias: naming.envAlias(issue)}) : null;
+        const aliases = [...new Set(service.networks[networks[0]]?.aliases ?? [])].filter(value => !alias || value === alias);
+        const ports = [...new Set([...(service.ports ?? []).filter(port => !port.protocol || port.protocol === "tcp").map(port => Number(port.target)),
+            ...(service.expose ?? []).filter(port => !String(port).includes("/udp")).map(port => Number(String(port).split("/")[0]))])]
+            .filter(port => Number.isInteger(port) && port > 0 && port <= 65535 && (!declaration.webPort || port === declaration.webPort));
+        if (aliases.length !== 1 || ports.length !== 1) { throw new Error("Ambiguous edge web alias or target port; declare edge.webAlias/webPort."); }
+        return `http://${aliases[0]}:${ports[0]}`;
+    }
+
+    async function serveConfig(paths, nodeName, issues) {
         const tcp = {}, web = {};
+        const topology = configuration.version === 2 ? await validateModel(paths) : declaration;
         for (const issue of [...issues].sort((a, b) => a - b)) {
             const url = new URL(naming.tailnetAddress(nodeName, issue));
             const port = url.port || "443";
-            const alias = renderTemplate(declaration.webAlias, {issue, alias: naming.envAlias(issue)});
+            const alias = declaration.webAlias ? renderTemplate(declaration.webAlias, {issue, alias: naming.envAlias(issue)}) : null;
+            let target = `http://${alias}:${declaration.webPort}`;
+            if (configuration.version === 2) {
+                const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+                if (!environment?.worktree) { throw new Error(`Missing worktree for edge issue ${issue}.`); }
+                target = webTarget(await docker.composeModel(environment.worktree, issue, "dev", true), issue, topology);
+            }
             tcp[port] = {HTTPS: true};
-            web[`${url.hostname}:${port}`] = {Handlers: {"/": {Proxy: `http://${alias}:${declaration.webPort}`}}};
+            web[`${url.hostname}:${port}`] = {Handlers: {"/": {Proxy: target}}};
         }
         return issues.length ? {TCP: tcp, Web: web} : {};
     }
@@ -106,11 +144,11 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
             const issues = await readIssues();
             const nodeName = issues.length ? await tailnetNodeName(paths) : null;
             if (issues.length && !nodeName) { throw new Error("Cannot read the Tailscale node name from the edge service."); }
-            const result = serveConfig(nodeName, issues);
+            const result = await serveConfig(paths, nodeName, issues);
             registry.atomicWrite(path.join(configDirectory(paths), "serve.json"), `${JSON.stringify(result, null, 2)}\n`);
             return result;
         }, {timeoutMs: lock.METADATA_LOCK_TIMEOUT_MS});
     }
 
-    return {enabled, edgeReady, startEdge, stopEdge, tailnetNodeName, writeServeConfiguration, validateModel};
+    return {enabled, edgeReady, startEdge, stopEdge, tailnetNodeName, writeServeConfiguration, validateModel, webTarget};
 }

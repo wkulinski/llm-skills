@@ -51,6 +51,7 @@ export function createHooks(configuration) {
         let failure, value, failed = false;
         try {
             value = await exports[name](Object.freeze({...context,
+                ...(context.volumeAt ? {volumeAt: (...args) => track(() => context.volumeAt(...args))} : {}),
                 run: (command, args, options) => track(() => run(command, args, options)),
                 compose: (args, options) => track(() => compose(args, options)), assertActive: check}));
         } catch (error) { failure = error instanceof Error ? error : new Error(String(error), {cause: error}); failed = true; }

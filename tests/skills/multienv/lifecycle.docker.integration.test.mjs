@@ -433,6 +433,27 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         expect(ownedResources(f, "volume")).toEqual([]);
     });
 
+    it("starts an existing TEST database without an optional journal or rebuilding its data", async () => {
+        const f = await fixture({configure(_root, config) {
+            config.features.templates = false;
+            config.commands.push({id: "seed-test", operation: "testDependencies", when: "cold", mode: "service", service: "database",
+                args: [...psql, "CREATE TABLE seeded (value text); INSERT INTO seeded VALUES ('preserve me')"]});
+        }});
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.ok("prepare", "7");
+        await f.ok("test-start", "7");
+        const generation = registeredGeneration(f, 7, "test");
+        query(f, 7, "test", "INSERT INTO seeded VALUES ('existing data')");
+        const registry = f.registry();
+        delete registry.environments.find(item => item.issue === 7).databases.test.initializationSteps;
+        write(path.join(f.state, "environments.json"), registry);
+        await f.ok("test-start", "7");
+        expect(await f.ok("test-readiness", "7")).toBe("ready");
+        expect(f.registry().environments.find(item => item.issue === 7).databases.test.initializationSteps).toBeUndefined();
+        expect(registeredGeneration(f, 7, "test")).toEqual(generation);
+        expect(query(f, 7, "test", "SELECT value FROM seeded ORDER BY value")).toBe("existing data\npreserve me");
+    });
+
     it("checkpoints cold TEST steps on an empty generation before a later step fails", async () => {
         const f = await fixture({configure(root, config) {
             config.features.templates = false;

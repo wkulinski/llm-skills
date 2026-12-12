@@ -1,8 +1,10 @@
-import {readdirSync} from "node:fs";
+import {appendFileSync, readdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {beforeAll, describe, expect, it, vi} from "vitest";
-import {available, required, reason, fixture, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, required, reason, fixture, git, rawDocker, v2Fixture} from "../../fixtures/multienv/docker-integration.mjs";
+import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
+import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 
 const image = "postgres:18.6";
@@ -20,6 +22,23 @@ function probe(f, host, password) {
 
 describe.skipIf(!available && !required)(`engine database integration${reason}`, {timeout: 300_000}, () => {
     beforeAll(() => { if (!available) { throw new Error(`MULTIENV_REQUIRE_DOCKER=1${reason}`); } });
+
+    it("WP4 compares the application against committed v2 expectations and preserves data on mismatch", async () => {
+        const f = await v2Fixture(), engine = f.v2Engine;
+        const composeFile = path.join(f.worktree, "compose.yaml"), original = f.v2Compose;
+        await engine.run("up", 7);
+        const generation = engine.modules.database.databaseState(f.paths, 7, "dev").generation;
+        const query = sql => engine.modules.docker.compose(f.worktree, 7, "dev", false,
+            ["exec", "-T", "database", "psql", "-U", "example", "-d", "example", "-Atc", sql]);
+        await query("CREATE TABLE retained (value text); INSERT INTO retained VALUES ('keep')");
+        // A working file is not the independent expectation: only Git HEAD is approved.
+        writeFileSync(path.join(f.worktree, "expected.env"), "DB_HOST=foreign\n");
+        await engine.run("up", 7);
+        writeFileSync(composeFile, original.replace("DB_HOST: database", "DB_HOST: foreign"));
+        await expect(engine.run("up", 7)).rejects.toThrow("committed expectations");
+        expect(engine.modules.database.databaseState(f.paths, 7, "dev").generation).toEqual(generation);
+        expect((await query("SELECT value FROM retained")).stdout).toBe("keep");
+    });
 
     it("A1 resumes an interrupted copy without discarding the completed generation", async () => {
         let interrupt = true;
@@ -121,8 +140,17 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
         const installationId = await f.modules.registry.installationId(f.paths);
         await f.modules.registry.upsertEnvironment(f.paths, {issue: 7, legacyResources: [{id, created, type: "volume", labels, installationId}]});
         await f.modules.registry.checkpointDatabase(f.paths, 7, "dev", {stage: "credentials-pending", copied: true, origin: "legacy", templateKey: template.key}, template.key);
-        await f.engine.run("up", 7);
-        expect(state(f)).toMatchObject({stage: "ready", origin: "legacy"});
+        const migration = "migrations/001-example-message.sql";
+        appendFileSync(path.join(f.worktree, migration), "-- changed migration\n");
+        git(f.worktree, "add", migration);
+        git(f.worktree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "change migration");
+        const configuration = normalizeConfiguration({...f.configurationData, commands: [...f.configurationData.commands,
+            {id: "empty-only", operation: "devDependencies", when: "cold", mode: "host", args: ["false"]}]});
+        const engine = createEngine(configuration, {managementRoot: f.root, callerRoot: f.root});
+        expect((await engine.run("up", 7)).cold_database).toBe(true);
+        expect(state(f)).toMatchObject({stage: "ready", origin: "legacy", copied: true});
+        expect(state(f).initializationSteps).toBeUndefined();
+        expect(rawDocker("exec", (await ownedDatabase(f)).stdout, "psql", "-U", "example", "-d", "example", "-Atc", "select value from proof")).toBe("copied-row");
         expect(probe(f, "database", applicationPassword).status).toBe(0);
         expect(probe(f, "database", templatePassword).status).not.toBe(0);
 

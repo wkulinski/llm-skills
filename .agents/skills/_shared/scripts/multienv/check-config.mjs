@@ -2,13 +2,14 @@ import {existsSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {resolveAgentTool} from "./agent-runtime.mjs";
-import {applicationNetwork, databaseBinding} from "./postgresql.mjs";
-import {privateComposeVolumes} from "./teardown.mjs";
+import {applicationNetwork, assertApplicationConnection, databaseBinding} from "./postgresql.mjs";
+import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
 
 const operationKind = {devDependencies: "dev", testDependencies: "test", migrateDatabase: "dev"};
 
 function checkStack(configuration, model, issue, kind, description) {
     for (const [role, service] of Object.entries(configuration.stack.services[kind])) {
+        if (configuration.version === 2 && kind === "test" && role === "web" && !configuration.stack.kinds.test?.services?.web) { continue; }
         if (!Object.hasOwn(model.services, service)) {
             throw new Error(`${description} Compose model is missing the ${role} service "${service}".`);
         }
@@ -26,13 +27,11 @@ function checkStack(configuration, model, issue, kind, description) {
         throw new Error(`${description} application service requires environment variable "${binding.application.passwordEnvironment}".`);
     }
     applicationNetwork(application, model.services[binding.service]);
-    if (!model.networks?.default || model.networks.default.external) {
-        throw new Error(`${description} Compose model requires a private default network.`);
-    }
     privateComposeVolumes(configuration, model, issue, kind, description);
+    privateComposeNetworks(configuration, model, issue, kind, description);
 }
 
-export async function checkConfiguration({docker, commands, edge, callerRoot, exec: {exec}}, configuration, paths) {
+export async function checkConfiguration({docker, commands, edge, git, callerRoot, exec: {exec}}, configuration, paths) {
     const tools = [], stacks = [];
     async function probe(label, command, args) {
         try {
@@ -64,6 +63,7 @@ export async function checkConfiguration({docker, commands, edge, callerRoot, ex
         const issue = (callerRoot === paths.main ? null : configuration.issueFromAlias(path.basename(callerRoot))) ?? 1;
         const kinds = ["dev", "test"].filter(kind => configuration.features[kind]);
         const images = Object.fromEntries(kinds.map(kind => [kind, docker.imageTag(callerRoot, kind)]));
+        const topology = configuration.version === 2 && configuration.features.edge ? await edge.validateModel(paths, {create: false}) : null;
         for (const edgeEnabled of configuration.features.edge ? [false, true] : [false]) {
             const rendered = new Map();
             for (const {path: relative, content} of commands.renderEnvironmentFiles({worktree: callerRoot, issue, images, edgeEnabled})) {
@@ -85,6 +85,8 @@ export async function checkConfiguration({docker, commands, edge, callerRoot, ex
                     const model = await docker.composeModel(callerRoot, issue, kind, edgeEnabled,
                         {mode, profiles: configuration.stack.profiles[kind], includeEnvironment: false, includeDatabase: false, environmentFiles});
                     checkStack(configuration, model, issue, kind, description);
+                    assertApplicationConnection(git, configuration, callerRoot, model, kind);
+                    if (topology && edgeEnabled && kind === "dev") { edge.webTarget(model, issue, topology); }
                     stacks.push(description);
                 }
             }

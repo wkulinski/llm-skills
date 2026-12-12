@@ -38,7 +38,13 @@ export function createCommands(dependencies, configuration) {
     // Restrict substitution to public variables so inline scripts/JSON keep literal braces.
     const render = (text, variables) => text.replace(/\{(?:issue|kind|alias|projectBase|projectName|worktree|managementRoot|image|appImage|appImageTest|defaultUri|templateAttempt|uid|gid|port\.[A-Za-z_][A-Za-z0-9_-]*)\}/g,
         token => renderTemplate(token, variables));
-    async function validate(managementRoot) { await hooks.load(managementRoot); }
+    async function validate(managementRoot) {
+        const exports = await hooks.load(managementRoot);
+        if (configuration.version === 2 && (exports?.lifecycle !== undefined && !configuration.adapterLifecycle
+            || exports?.environmentFiles !== undefined && configuration.projectEnvironmentFiles !== exports.environmentFiles)) {
+            throw new Error("Load v2 adapter declarations with loadProjectConfiguration before executing the engine.");
+        }
+    }
 
     async function execute(command, context, shared) {
         const ensureActive = () => { assertActive(); context.assertActive?.(); };
@@ -60,6 +66,19 @@ export function createCommands(dependencies, configuration) {
         };
         const hookContext = {issue: context.issue ?? null, kind: context.kind ?? null, step: command.id,
             worktree: context.worktree, managementRoot, log: context.log, variables,
+            volumeAt: async (service, target) => {
+                ensureActive();
+                const model = context.composeModel ? await context.composeModel()
+                    : await dependencies.docker.composeModel(context.worktree, context.issue, context.kind, context.edgeEnabled ?? false,
+                        {env: dependencies.docker.imageEnvironment(context.kind, context.image)});
+                ensureActive();
+                const mounts = (model.services?.[service]?.volumes ?? []).filter(mount => mount.target === target);
+                const mount = mounts[0], definition = model.volumes?.[mount?.source];
+                if (mounts.length !== 1 || mount.type !== "volume" || mount.read_only || !definition?.name) {
+                    throw new Error(`Expected one writable named volume for ${service}:${target}.`);
+                }
+                return definition.name;
+            },
             ...(command.evidence ? {evidence: command.evidence} : {})};
         const host = {run, compose, assertActive: ensureActive};
         const args = command.args?.map(arg => render(arg, variables));
@@ -102,6 +121,7 @@ export function createCommands(dependencies, configuration) {
             const key = `${operation}:${command.id}`;
             if (command.when === "cold" && context.initializationSteps?.[key] === true) { continue; }
             await step(command.id, async () => {
+                if (command.when === "cold") { await context.beginInitializationStep?.(key); }
                 await execute(command, context, shared);
                 if (command.when === "cold") { await context.completeInitializationStep?.(key); }
             });
@@ -137,6 +157,26 @@ export function createCommands(dependencies, configuration) {
         const files = naming.environmentFile({issue: context.issue, edgeEnabled: context.edgeEnabled, appImage: context.images.dev ?? "",
             appImageTest: context.images.test ?? "", defaultUri: context.edgeEnabled && context.nodeName ? naming.tailnetAddress(context.nodeName, context.issue) : naming.localAddress(context.issue),
             title: context.title ?? "", runtimeMode: context.runtimeMode ?? "full"});
+        if (configuration.projectEnvironmentFiles) {
+            const mapping = configuration.projectEnvironmentFiles(Object.freeze({...values(context), title: context.title ?? "",
+                edgeEnabled: Boolean(context.edgeEnabled), runtimeMode: context.runtimeMode ?? "full"}));
+            if (!mapping || typeof mapping !== "object" || Array.isArray(mapping) || typeof mapping.then === "function") {
+                Promise.resolve(mapping).catch(() => { return; });
+                throw new Error("Adapter environmentFiles must return a synchronous path-to-values mapping.");
+            }
+            for (const [relative, entries] of Object.entries(mapping)) {
+                if (!relative || path.isAbsolute(relative) || /[\\\x00-\x1f]/.test(relative) || relative.split("/").some(part => !part || part === "." || part === "..")
+                    || !entries || typeof entries !== "object" || Array.isArray(entries)) { throw new Error("Invalid adapter environment file mapping."); }
+                const content = Object.entries(entries).map(([key, value]) => {
+                    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || !["string", "number", "boolean"].includes(typeof value) || /[\x00\r\n]/.test(String(value))) {
+                        throw new Error(`Invalid environment value for ${relative}:${key}.`);
+                    }
+                    const text = String(value);
+                    return `${key}=${text.includes("'") || text.includes("\\") ? JSON.stringify(text).replaceAll("$", "\\$") : `'${text}'`}`;
+                }).join("\n");
+                files.push({path: relative, content});
+            }
+        }
         const rendered = new Map();
         for (const file of files) {
             const filename = target(context.worktree, file.path);
