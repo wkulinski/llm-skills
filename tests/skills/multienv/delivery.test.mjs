@@ -80,6 +80,34 @@ function snapshot(root) {
 afterEach(() => { for (const root of temporary.splice(0)) { fs.rmSync(root, {recursive: true, force: true}); } });
 
 describe("selective multienv delivery", {timeout: 30_000}, () => {
+    it("loads the complete v2 example and historical data contracts from the prepared package", async () => {
+        const installed = installMultienv(temp), root = repository();
+        fs.cpSync(path.join(installed, SKILL, "examples/project"), root, {recursive: true});
+        git(root, "add", ".");
+        git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "v2 example");
+        const {loadProjectConfiguration} = await import(pathToFileURL(path.join(installed, ".agents/skills/_shared/scripts/multienv/config.mjs")));
+        const {createEngine} = await import(pathToFileURL(path.join(installed, ".agents/skills/_shared/scripts/multienv/engine.mjs")));
+        const config = await loadProjectConfiguration(path.join(root, ".agents/config/multienv-v2.json"), {managementRoot: root});
+        expect(config.commands.filter(command => command.operation === "testDependencies").map(command => command.id)).toEqual(["cold-test", "testDependency"]);
+        expect(config.database.kinds.dev.volumeKey).toBeUndefined();
+        const engine = createEngine(config, {managementRoot: root, callerRoot: root});
+        const identity = engine.modules.templates.templateIdentity(root, "HEAD", "dev");
+        expect(identity).toMatchObject({database: "example", image: "postgres:18.6", migrations: [["migrations", expect.any(String)]]});
+        expect(fs.existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
+    it("loads the installer facade and v2 definitions from only the delivered closure", async () => {
+        const installed = installMultienv(temp), root = temp();
+        const facade = await import(pathToFileURL(path.join(installed, SKILL, "scripts/installers.mjs")));
+        const {normalizeConfiguration} = await import(pathToFileURL(path.join(installed, ".agents/skills/_shared/scripts/multienv/config.mjs")));
+        const configuration = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
+            installers: {yarn: {service: "node", args: ["yarn", "install", "--immutable"]}}});
+        write(root, "package.json", JSON.stringify({dependencies: {local: "file:vendor/acme/assets"}}));
+        write(root, "yarn.lock", "lock"); write(root, ".yarnrc.yml", "nodeLinker: node-modules\n");
+        write(root, "composer.lock", "{}"); write(root, "vendor/acme/assets/package.json", "{}");
+        const evidence = configuration.commands[0].evidence;
+        expect(facade.qualifyYarn({root, evidence})).toBe(true);
+        expect(facade.yarnInputs({root, evidence}).paths.has("vendor/acme/assets/package.json")).toBe(true);
+    });
     it("delivers only the declared closure, executable modes and help outside any consumer", () => {
         const installed = installMultienv(temp);
         const result = spawnSync(process.execPath, [path.join(installed, SKILL, "scripts/cli.mjs"), "--help"], {cwd: temp(), encoding: "utf8"});

@@ -1,12 +1,49 @@
 import {execFileSync} from "node:child_process";
-import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
-import {expect, it} from "vitest";
+import {expect, it, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
 import {projectRuntime, git as projectGit} from "../../fixtures/multienv/project-runtime.mjs";
+
+it("keeps the expanded template password out of the build log when a seed hook reads volumeAt", async () => {
+    const secret = "template-password-log-regression";
+    const base = syntheticConfiguration(), definition = {composeFile: "compose.json", migrationPaths: [], seedPaths: []};
+    const f = await projectRuntime({features: {templates: true}, hooks: {module: "seed.mjs"},
+        templates: {projectName: "test-{key}", imageTag: "test:{commit}-{kind}", kinds: {dev: definition, test: definition}},
+        commands: [{id: "seed", operation: "templateSeed", mode: "hook", hook: "seed"}]});
+    writeFileSync(path.join(f.root, "compose.json"), JSON.stringify({services: {[base.stack.services.dev.database]: {image: "fixture:database"}}}));
+    writeFileSync(path.join(f.root, "seed.mjs"), `export async function seed({volumeAt}) {
+        const volume = await volumeAt(${JSON.stringify(base.stack.services.dev.database)}, ${JSON.stringify(base.database.kinds.dev.mountPath)});
+        if (!volume) { throw new Error('Missing seed volume'); }
+    }`);
+    projectGit(f.root, "add", "."); projectGit(f.root, "commit", "-qm", "template fixture");
+    const original = f.execute.getMockImplementation();
+    let reads = 0;
+    f.execute.mockImplementation(async (command, args, options) => {
+        if (command !== "docker" || args[0] !== "compose" || !args.includes("-p")) { return original(command, args, options); }
+        let stdout = "";
+        if (args.includes("config")) {
+            reads++;
+            const file = args[args.lastIndexOf("-f") + 1];
+            stdout = readFileSync(file, "utf8").replaceAll("$" + "{MULTIENV_TEMPLATE_PASSWORD:?missing template password}", secret);
+        }
+        // Model the production exec logger at the process boundary.
+        if (options.log) { appendFileSync(options.log, stdout); }
+        return {code: 0, stdout, stderr: ""};
+    });
+    vi.stubEnv(base.database.kinds.dev.template.passwordEnvironment, secret);
+    try {
+        await f.engine.run("templateBuild", "HEAD", "dev");
+        expect(reads).toBe(2);
+        const directory = path.join(f.engine.paths.directory, "template-logs");
+        const logs = readdirSync(directory).filter(name => name.endsWith(".log"));
+        expect(logs).toHaveLength(1);
+        expect(readFileSync(path.join(directory, logs[0]), "utf8")).not.toContain(secret);
+    } finally { vi.unstubAllEnvs(); }
+}, 30_000);
 
 it.each([false, true])("retains references by the configured worktree alias (unregistered=%s)", async unregistered => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-gc-"));

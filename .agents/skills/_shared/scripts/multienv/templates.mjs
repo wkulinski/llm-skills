@@ -4,7 +4,7 @@ import {randomUUID} from "node:crypto";
 import process from "node:process";
 import path from "node:path";
 import {renderTemplate} from "./config.mjs";
-import {databaseDeclaration} from "./postgresql.mjs";
+import {expectedConnection} from "./postgresql.mjs";
 import {templateIdentityFromGit} from "./template-key.mjs";
 
 export function createTemplates(dependencies, configuration) {
@@ -171,7 +171,7 @@ export function createTemplates(dependencies, configuration) {
 
     async function performBuild(paths, identity, base, installationId, ops, observe, notify) {
         const started = Date.now();
-        const binding = databaseDeclaration(configuration, identity.kind);
+        const binding = expectedConnection(dependencies.git, configuration, paths.main, identity.kind, identity.commit);
         const password = process.env[binding.template.passwordEnvironment];
         if (!password) { throw new Error("Missing declared PostgreSQL template password."); }
         const id = randomUUID();
@@ -226,7 +226,8 @@ export function createTemplates(dependencies, configuration) {
             await compose(["up", "-d", "--wait", binding.service]);
             await dependencies.commands.run("templateSeed", {
                 paths, issue: null, worktree, kind: identity.kind, image, log, cold: !base,
-                compose, environment: commandEnv, assertActive: assertLocksHeld,
+                compose, composeModel: async () => JSON.parse((await compose(["--profile", "*", "config", "--format", "json"], {log: undefined})).stdout),
+                environment: commandEnv, assertActive: assertLocksHeld,
                 variables: {projectName: project, templateAttempt: attempt.id},
             });
             await compose(["down", "--remove-orphans"]);
@@ -294,6 +295,21 @@ export function createTemplates(dependencies, configuration) {
         });
     }
 
+    // Older v2 publications recorded the database but omitted the role. Only
+    // use them as incremental sources when the original commit proves both.
+    function compatibleBase(root, item, target) {
+        if (item.kind !== target.kind || item.database !== target.database) { return null; }
+        if (item.databaseRole !== undefined) { return item.databaseRole === target.databaseRole ? item : null; }
+        if (configuration.version !== 2) { return null; }
+        try {
+            const {template} = expectedConnection(dependencies.git, configuration, root, item.kind, item.commit);
+            if (template.database === item.database && template.role === target.databaseRole) {
+                return {...item, databaseRole: template.role};
+            }
+        } catch { /* Missing historical expectations require a fresh build. */ }
+        return null;
+    }
+
     async function buildTemplateLocked(paths, identity, kind, installationId, ops, observe, notify) {
         const templates = readTemplates(paths);
         const existing = templates.find(item => item.key === identity.key);
@@ -306,6 +322,9 @@ export function createTemplates(dependencies, configuration) {
             warnings.push(error.message);
             notify({kind, key: identity.key, status: "warning", message: error.message});
         };
+        if (existing && (existing.database !== identity.database || existing.databaseRole !== identity.databaseRole)) {
+            throw new Error("Published template database identity mismatch.");
+        }
         if (existing && volume) { return reusePublishedTemplate(paths, identity, kind, installationId, ops, existing, volume, attempts, warn, warnings, notify); }
         const seed = configuration.templates.kinds[kind].seedComposeFile;
         if (seed && dependencies.git.gitOptional(paths.main, "cat-file", "-t", `${identity.commit}:${seed}`) !== "blob") {
@@ -327,7 +346,8 @@ export function createTemplates(dependencies, configuration) {
             if (item.key === identity.key) { continue; }
             const candidate = await inspected(ops, item.volume);
             if (candidate && !publicationMatches(item, candidate, installationId)) { throw new Error("Base template publication generation mismatch."); }
-            if (candidate) { bases.push(item); }
+            const base = candidate && compatibleBase(paths.main, item, identity);
+            if (base) { bases.push(base); }
         }
         const ancestors = new Set();
         for (const item of bases) {

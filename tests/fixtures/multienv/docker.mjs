@@ -44,6 +44,7 @@ export function dockerProcess(configuration) {
     }
     function inspect(type, id) {
         const value = (type === "container" ? containers : type === "volume" ? volumes : networks).get(id)
+            ?? (type === "network" ? [...networks.values()].find(item => item.Name === id) : null)
             ?? [...containers.values()].find(item => item.Name.replace(/^\//, "") === id);
         if (type === "network" && value && value.Name.endsWith("_default")) {
             const endpoints = [...containers.values()].filter(item => item.State.Running
@@ -80,7 +81,11 @@ export function dockerProcess(configuration) {
                     Mounts: (definition.volumes ?? []).map(mount => ({Type: mount.type, Name: state.mountOverride ?? rendered.volumes[mount.source].name, Destination: mount.target, RW: true})),
                     NetworkSettings: {Networks: {[`${project}_default`]: {NetworkID: `${project}_network`, EndpointID: id, IPAddress: "172.20.0.2"}}, Ports: {}}});
             }
-            networks.set(`${project}_network`, {Id: `${project}_network`, Name: `${project}_default`, Created: new Date().toISOString(), Labels: {...rendered.networks.default.labels, "com.docker.compose.project": project}, Containers: {}});
+            for (const [name, network] of Object.entries(rendered.networks)) {
+                if (network.external) { continue; }
+                const id = name === "default" ? `${project}_network` : `${project}_${name}_network`;
+                if (!networks.has(id)) { networks.set(id, {Id: id, Name: network.name, Created: new Date().toISOString(), Labels: {...network.labels, "com.docker.compose.project": project}, Containers: {}}); }
+            }
         }
         return result();
     }
@@ -103,7 +108,7 @@ export function dockerProcess(configuration) {
         }
         if (args[1] === "ls") {
             const values = labelFilter([...(args[0] === "volume" ? volumes : networks).values()], args);
-            return result(values.map(item => args.includes("--format") ? item.Labels[`${configuration.labelPrefix}issue`] : item.Name ?? item.Id).filter(Boolean).join("\n"));
+            return result(values.map(item => args.includes("--format") ? item.Labels[`${configuration.labelPrefix}issue`] : item.Id ?? item.Name).filter(Boolean).join("\n"));
         }
         if (args[0] === "stop") { const item = containers.get(args.at(-1)); if (item) { item.State.Running = false; } return result(); }
         if (args[0] === "rm") { containers.delete(args.at(-1)); return result(); }

@@ -6,6 +6,7 @@ import {expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
+import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 
 it("keys the selected database image, migration trees and ordered seed paths from the commit", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-key-"));
@@ -50,5 +51,50 @@ it("keys the selected database image, migration trees and ordered seed paths fro
         writeFileSync(path.join(root, "dev-seed.sql"), "changed"); commit("new DEV data");
         expect(read("dev").key).not.toBe(dev.key);
         expect(read("test").key).toBe(test.key);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it("uses one v2 migration directory declaration and ordered common seeds for historical trees", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-v2-trees-"));
+    const git = (...args) => execFileSync("git", args, {cwd: root, encoding: "utf8", stdio: "pipe"}).trim();
+    const commit = () => { git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"); return git("rev-parse", "HEAD"); };
+    try {
+        git("init", "-q");
+        mkdirSync(path.join(root, "migrations"));
+        mkdirSync(path.join(root, "src/Example/Infrastructure/Doctrine/Migration"), {recursive: true});
+        writeFileSync(path.join(root, "migrations/schema.sql"), "first");
+        writeFileSync(path.join(root, "src/Example/Infrastructure/Doctrine/Migration/second.sql"), "second");
+        writeFileSync(path.join(root, "common.sql"), "common");
+        writeFileSync(path.join(root, "database.env"), "HOST=db\nPORT=5432\nROLE=example\nDATABASE=example\n");
+        writeFileSync(path.join(root, "compose.json"), JSON.stringify({services: {db: {image: "postgres:18.6"}}}));
+        const first = commit();
+        const config = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
+            stack: {services: {database: "db", application: "app"}},
+            database: {expectedEnvironmentFiles: {dev: "database.env", test: "database.env"},
+                fields: {host: "HOST", port: "PORT", role: "ROLE", database: "DATABASE"}, passwordEnvironment: "PASSWORD", templatePasswordEnvironment: "TEMPLATE_PASSWORD"},
+            migrationDirectories: ["migrations", "src/*/Infrastructure/Doctrine/Migration"],
+            templates: {seedInputs: {common: ["common.sql"], dev: [{path: "dev.sql", optional: true}]},
+                kinds: {dev: {imageComposeFile: "compose.json"}, test: {imageComposeFile: "compose.json"}}},
+        });
+        const {modules} = createEngine(config, {managementRoot: root, callerRoot: root});
+        const read = (ref, kind) => modules.templates.templateIdentity(root, ref, kind);
+        const before = {dev: read(first, "dev"), test: read(first, "test")};
+        expect(before.dev.migrations.map(([directory]) => directory)).toEqual(["migrations", "src/Example/Infrastructure/Doctrine/Migration"]);
+        expect(config.naming.migrationChanges("M\tsrc/Example/Infrastructure/Doctrine/Migration/second.sql").changed).toBe(true);
+        expect(config.naming.migrationChanges("A\tmigrations/new.sql").changed).toBe(false);
+        expect(config.naming.migrationChanges("M\tmigrations-other/schema.sql").changed).toBe(false);
+        writeFileSync(path.join(root, "dev.sql"), "optional development seed");
+        const second = commit();
+        expect(read(second, "dev").key).not.toBe(before.dev.key);
+        expect(read(second, "test").key).toBe(before.test.key);
+        writeFileSync(path.join(root, "database.env"), "HOST=db\nPORT=5432\nROLE=example\nDATABASE=changed\n");
+        const renamed = read(commit(), "test");
+        expect(renamed.key).not.toBe(before.test.key);
+        writeFileSync(path.join(root, "database.env"), "HOST=db\nPORT=5432\nROLE=other\nDATABASE=changed\n");
+        const newRole = read(commit(), "test");
+        expect(newRole.key).not.toBe(renamed.key);
+        expect(modules.git.chooseBase(newRole, [renamed, before.test], () => true)).toBeNull();
+        writeFileSync(path.join(root, "compose.json"), JSON.stringify({services: {db: {image: "postgres:19"}}}));
+        expect(read(first, "dev")).toEqual(before.dev);
     } finally { rmSync(root, {recursive: true, force: true}); }
 });

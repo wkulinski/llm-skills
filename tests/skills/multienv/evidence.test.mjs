@@ -1,10 +1,14 @@
-import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
 import {createHash} from "node:crypto";
 import * as zlib from "node:zlib";
 import path from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {describe, expect, it} from "vitest";
 import {command, evidence, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
+import {createEvidence} from "../../../.agents/skills/_shared/scripts/multienv/evidence.mjs";
+import {yarnInputs} from "../../../.agents/skills/multienv/scripts/installers.mjs";
 
 const metadata = "var/agent/dependency-evidence";
 const ownership = "var/agent/dependency-ownership";
@@ -22,6 +26,55 @@ const step = (id, output, extra = {}) => command(id, "devDependencies", ["instal
         sharedDirectories: [output], allowedSymlinkTargets: [output], environmentPrefixes: ["BUILD_"],
         wrappers: [{path: "wrapper", marker: "WRITER_PROTOCOL=5"}], ...extra,
     },
+});
+
+function invalidator(configuration, atomicWrite = (file, content) => writeFileSync(file, content)) {
+    return createEvidence({git: {safeDirectory: (root, relative) => {
+        const directory = path.join(root, relative); mkdirSync(directory, {recursive: true}); return directory;
+    }}, registry: {atomicWrite}, lock: {}}, configuration);
+}
+
+it("retires C before B even when DEV skips B and the writer is interrupted", () => {
+    const commands = ["A", "C"].map(id => step(id, id));
+    for (const id of ["A", "B", "C"]) { commands.push({...step(id, id), operation: "testDependencies"}); }
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-order-"));
+    try {
+        expect(invalidator({commands}).invalidate(root, "A")).toEqual(["A", "B", "C"]);
+        const previous = ["A", "B", "C"].map(id => read(root, `${metadata}/${id}.generation`));
+        const interrupted = invalidator({commands}, (file, content) => {
+            writeFileSync(file, content);
+            if (path.basename(file) === "B.generation") { throw new Error("interrupted"); }
+        });
+        expect(() => interrupted.invalidate(root, "A")).toThrow("interrupted");
+        expect(read(root, `${metadata}/A.generation`)).toBe(previous[0]);
+        expect(read(root, `${metadata}/B.generation`)).not.toBe(previous[1]);
+        expect(read(root, `${metadata}/C.generation`)).not.toBe(previous[2]);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it("refuses conflicting installation order before writing metadata", () => {
+    const commands = [step("A", "a"), step("B", "b"), ...["B", "A"].map(id => ({...step(id, id), operation: "testDependencies"}))];
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-cycle-"));
+    try {
+        expect(() => invalidator({commands}).invalidate(root, "A")).toThrow("Cyclic dependency order");
+        expect(readdirSync(root)).toEqual([]);
+    } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it.each([false, true])("invalidates downstream installers across operations regardless of lifecycle key order (test first=%s)", testFirst => {
+    const lifecycle = testFirst ? {testDependencies: ["yarn", "assets"], devDependencies: ["composer", "yarn"]}
+        : {devDependencies: ["composer", "yarn"], testDependencies: ["yarn", "assets"]};
+    const configuration = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
+        installers: {composer: {service: "app", args: ["composer", "install"]}, yarn: {service: "app", args: ["yarn", "install"]}},
+        commands: [{...step("assets", "assets"), operation: "testDependencies"}]}, {projectHooks: {lifecycle}});
+    // Use the same evidence owner as public dependency-invalidate without starting a stack.
+    const f = invalidator(configuration);
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-invalidation-"));
+    try {
+        expect(f.invalidate(root, "composer")).toEqual(["composer", "yarn", "assets"]);
+        for (const name of ["composer", "yarn", "assets"]) { expect(read(root, `${metadata}/${name}.generation`)).toBeTruthy(); }
+        expect(f.invalidate(root, "assets")).toEqual(["assets"]);
+    } finally { rmSync(root, {recursive: true, force: true}); }
 });
 
 async function fixture({commands = [step("deps", "output")], hooks} = {}) {
@@ -60,6 +113,16 @@ async function fixture({commands = [step("deps", "output")], hooks} = {}) {
             write(options.cwd, `${output}/ready`, "complete", {mode: 0o751});
             return state.install ? state.install(options.cwd, output) : okay();
         }
+        if (args[0] === "compose" && args.includes("install") && (args.includes("composer") || args.includes("yarn"))) {
+            const composer = args.includes("composer"), output = composer ? "vendor" : "node_modules";
+            state.runs.push({root: options.cwd, output, args});
+            if (composer) {
+                write(options.cwd, "vendor/autoload.php", "autoload"); write(options.cwd, "vendor/composer/installed.json", "installed");
+            } else {
+                write(options.cwd, "node_modules/.yarn-state.yml", "state"); write(options.cwd, ".yarn/install-state.gz", "state");
+            }
+            return state.install ? state.install(options.cwd, output) : okay();
+        }
         if (args[0] === "compose" && args.includes("0:0") && args.some(arg => arg.includes("chown -hR") || arg.includes("printf owned"))) {
             return state.owner(args);
         }
@@ -96,6 +159,45 @@ async function fixture({commands = [step("deps", "output")], hooks} = {}) {
 }
 
 describe("installer evidence through normal DEV activation", {timeout: 45_000}, () => {
+    it("restores standard installers across issue worktrees and invalidates branch-local Yarn/Encore inputs", async () => {
+        const {commands} = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
+            installers: {composer: {service: "app", args: ["composer", "install", "--no-scripts"]},
+                yarn: {service: "app", args: ["yarn", "install", "--immutable"]}}, writers: ["installer-entry"]});
+        const f = await fixture({commands});
+        f.state.owner = () => okay("owned");
+        const inputs = root => {
+            write(root, "composer.json", "{}"); write(root, "composer.lock", JSON.stringify({packages: []}));
+            write(root, "package.json", JSON.stringify({dependencies: {branchOnly: "patch:local@file%3Avendor/acme/branch%23locator#~/.yarn/patches/local.patch"}}));
+            write(root, "yarn.lock", "lock"); write(root, ".yarnrc.yml", "nodeLinker: node-modules\n");
+            write(root, ".yarn/patches/local.patch", "patch");
+            write(root, "installer-entry", "bin/env dependency-invalidate; multienv/assets/dependency-writer.sh");
+        };
+        f.state.install = (root, output) => {
+            if (output === "vendor") { write(root, "vendor/acme/branch/package.json", JSON.stringify({name: "branch-only", version: "1.0.0"})); }
+            return okay();
+        };
+        const first = await f.prepare(), second = await f.prepare(8); inputs(first); inputs(second);
+        // The manager has no local package; all discovery must use the selected issue root.
+        for (const issue of [7, 8]) { await f.startApp(issue); await f.rerun(issue); }
+        expect(f.state.runs.map(run => [run.root, run.output])).toEqual([[first, "vendor"], [first, "node_modules"]]);
+        const yarn = commands.find(entry => entry.id === "yarn");
+        expect(yarnInputs({root: second, evidence: yarn.evidence}).paths.has("vendor/acme/branch/package.json")).toBe(true);
+        const marker = `${metadata}/yarn.json`, previous = read(second, marker);
+        write(second, "vendor/acme/branch/package.json", JSON.stringify({name: "branch-only", version: "2.0.0"}));
+        await f.rerun(8);
+        expect(f.state.runs.at(-1)).toMatchObject({root: second, output: "node_modules"});
+        expect(read(second, marker)).not.toBe(previous);
+        for (const relative of [".npmrc", ".yarn/patches/local.patch", "yarn.lock"]) {
+            const before = f.state.runs.length; write(second, relative, "changed"); await f.rerun(8);
+            expect(f.state.runs.length).toBe(before + 1);
+        }
+        rmSync(path.join(second, "node_modules/.yarn-state.yml")); await f.rerun(8);
+        expect(existsSync(path.join(second, "node_modules/.yarn-state.yml"))).toBe(true);
+        write(second, "installer-entry", "COLLECTA_DEPENDENCY_WRITER_PROTOCOL=3 dependency-invalidate multienv/assets/dependency-writer.sh");
+        const before = f.state.runs.length; await f.rerun(8); await f.rerun(8);
+        expect(f.state.runs.length).toBe(before + 4);
+        expect(JSON.parse(read(second, marker)).generation).not.toBe(read(second, `${metadata}/yarn.generation`));
+    });
     it("reruns a failed installer with ready files and rejects old-format success", async () => {
         const f = await fixture(), root = await f.prepare();
         f.state.install = () => ({code: 8, stdout: "", stderr: "interrupted install"});

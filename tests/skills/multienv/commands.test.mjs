@@ -4,7 +4,7 @@ import process from "node:process";
 import {describe, expect, it, vi} from "vitest";
 import {command, evidence, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {validateConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
+import {normalizeConfiguration, validateConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 
 const observe = (id, fail = false) => command(id, "devDependencies", [process.execPath, "-e", `
     const fs = require('node:fs'), path = require('node:path');
@@ -15,6 +15,19 @@ const observe = (id, fail = false) => command(id, "devDependencies", [process.ex
 `, "{managementRoot}"]);
 
 describe("configured project commands", {timeout: 30_000}, () => {
+    it("runs standard Composer before Yarn with the project argv/user and ordinary readiness paths", async () => {
+        const {commands} = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"}, installers: {
+            yarn: {service: "app", user: "123:456", args: ["yarn", "install", "--immutable"]},
+            composer: {service: "app", args: ["composer", "install", "--no-scripts"]},
+        }});
+        const f = await projectRuntime({commands}); await f.prepare();
+        await f.engine.run("up", 7);
+        const calls = f.execute.mock.calls.filter(([binary, args]) => binary === "docker" && args[0] === "compose"
+            && args.includes("install") && (args.includes("composer") || args.includes("yarn")));
+        expect(calls.map(([, args]) => args.includes("composer") ? "composer" : "yarn")).toEqual(["composer", "yarn"]);
+        expect(calls[1][1]).toEqual(expect.arrayContaining(["--user", "123:456", "yarn", "install", "--immutable"]));
+        expect(f.engine.modules.commands.readyFiles(f.worktree, "devDependencies", "dev")).toBe(false);
+    });
     it("checkpoints the actual registry before each of three ordered DEV commands and completes initialization", async () => {
         const f = await projectRuntime({commands: [observe("first"), observe("second"), observe("third")]});
         await f.prepare();

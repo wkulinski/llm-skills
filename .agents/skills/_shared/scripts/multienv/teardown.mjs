@@ -1,11 +1,11 @@
 import {readdir, lstat, readlink, open} from "node:fs/promises";
 
-import {constants} from "node:fs";
+import {constants, existsSync} from "node:fs";
 
 import {createHash} from "node:crypto";
 
 import path from "node:path";
-import {databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 
 
 export function privateComposeVolumes(configuration, model, issue, kind, description = kind) {
@@ -15,12 +15,12 @@ export function privateComposeVolumes(configuration, model, issue, kind, descrip
     const volumes = new Map();
     for (const [name, volume] of Object.entries(model.volumes ?? {})) {
         if (volume.external) {
-            if (allowed.has(name) || !configuration.stack.sharedVolumes.includes(volume.name)) {
+            if (allowed.has(name) || configuration.version !== 2 && !configuration.stack.sharedVolumes.includes(volume.name)) {
                 throw new Error(`${description} Compose volume "${name}" is not approved shared storage.`);
             }
             continue;
         }
-        if (!allowed.has(name) || volume.name !== `${project}_${name}` || configuration.stack.sharedVolumes.includes(volume.name)) {
+        if (configuration.version !== 2 && !allowed.has(name) || volume.name !== `${project}_${name}` || configuration.stack.sharedVolumes.includes(volume.name)) {
             throw new Error(`${description} Compose volume "${name}" must be declared as private project storage.`);
         }
         volumes.set(name, volume);
@@ -29,6 +29,30 @@ export function privateComposeVolumes(configuration, model, issue, kind, descrip
         if (!volumes.has(name)) { throw new Error(`${description} Compose model is missing private volume "${name}".`); }
     }
     return volumes;
+}
+
+export function privateComposeNetworks(configuration, model, issue, kind, description = kind) {
+    const networks = new Map(), project = configuration.projectName(issue, kind);
+    for (const [name, network] of Object.entries(model.networks ?? {})) {
+        if (network.external) { continue; }
+        if (network.name !== `${project}_${name}`) { throw new Error(`${description} Compose network "${name}" must use its private project name.`); }
+        networks.set(name, network);
+    }
+    if (!networks.has("default")) { throw new Error(`${description} Compose model requires a private default network.`); }
+    return networks;
+}
+
+// This registry projection contains resource names and PostgreSQL mounts only;
+// interpolated environment values and credentials never leave the worktree.
+export function recordedResourceModel(configuration, environment, issue, kind) {
+    const saved = environment?.privateResources?.[kind], identity = environment?.runtimeResources?.[kind];
+    if (saved?.version !== 1 || saved.project !== configuration.projectName(issue, kind) || !identity
+        || !["installationId", "attemptId", "role", "issue", "kind"].every(field => saved.identity?.[field] === identity[field])
+        || Number(identity.issue) !== Number(issue) || identity.kind !== kind || identity.role !== "environment"
+        || !identity.installationId || !identity.attemptId || !saved.model?.services) {
+        throw new Error(`Missing or conflicting recorded private resource model for ${kind}; restore the worktree to verify ownership.`);
+    }
+    return saved.model;
 }
 
 export function createTeardown(dependencies, configuration) {
@@ -49,19 +73,42 @@ export function createTeardown(dependencies, configuration) {
     const key = item => `${item.type}:${item.id}`;
     const sameGeneration = (a, b) => JSON.stringify(resourceGeneration(a)) === JSON.stringify(resourceGeneration(b));
 
-    function assertOwnedResource(item, issue, installationId, environment) {
-        const labels = item.labels, kind = labels[`${configuration.labelPrefix}kind`];
+    function assertOwnedResource(item, issue, installationId, environment, selectedModel = null) {
+        const labels = item.labels;
+        const kind = labels[`${configuration.labelPrefix}kind`] ?? (configuration.version === 2
+            ? ["dev", "test"].find(value => labels["com.docker.compose.project"] === projectName(issue, value)) : undefined);
         if (labels[`${configuration.labelPrefix}template`] || labels[`${configuration.labelPrefix}issue`] !== String(issue)) { throw new Error(`Unconfirmed ownership of ${key(item)}.`); }
         const project = labels["com.docker.compose.project"];
         if ((item.type === "network" || labels[`${configuration.labelPrefix}role`] === "environment") && !project) { throw new Error(`Missing private project for ${key(item)}.`); }
-        if (item.type === "network" && item.value.Name !== `${project}_default`) { throw new Error(`Network ${item.id} is outside private issue storage.`); }
+        if (configuration.version !== 2 && item.type === "network" && item.value.Name !== `${project}_default`) { throw new Error(`Network ${item.id} is outside private issue storage.`); }
         if (project && !["dev", "test"].some(value => project === projectName(issue, value))) { throw new Error(`Conflicting project for ${key(item)}.`); }
         assertResourceIdentity(item, issue, installationId, environment, project, kind);
-        if (item.type === "volume" && !["dev", "test"].some(value =>
+        if (configuration.version === 2 && ["volume", "network"].includes(item.type)) {
+            return assertModelResource(item, issue, kind, environment, selectedModel);
+        } else if (item.type === "volume" && !["dev", "test"].some(value =>
             (!kind || value === kind) && [...configuration.stack.volumes[value], ...configuration.stack.optionalVolumes[value]]
                 .some(name => item.id === `${projectName(issue, value)}_${name}`))) {
             throw new Error(`Volume ${item.id} is outside issue storage.`);
         }
+    }
+
+    async function assertModelResource(item, issue, kind, environment, selectedModel) {
+        if (!environment?.worktree || !["dev", "test"].includes(kind)) { throw new Error(`Missing model context for ${key(item)}.`); }
+        let model = selectedModel;
+        if (!model) {
+            model = await resourceModel(environment, issue, kind);
+        }
+        const definitions = Object.fromEntries(item.type === "volume" ? privateComposeVolumes(configuration, model, issue, kind) : privateComposeNetworks(configuration, model, issue, kind));
+        const physical = item.type === "network" ? item.value.Name : item.id;
+        if (!Object.entries(definitions).some(([name, value]) => !value.external && value.name === physical && value.name === `${projectName(issue, kind)}_${name}`)) {
+            throw new Error(`Resource ${key(item)} is outside private issue storage.`);
+        }
+    }
+
+    async function resourceModel(environment, issue, kind) {
+        if (!environment?.worktree || !existsSync(environment.worktree)) { return recordedResourceModel(configuration, environment, issue, kind); }
+        const paths = managementPaths(environment.worktree), edgeEnabled = dependencies.registry.readConfig(paths).tailscaleEnabled;
+        return composeModel(environment.worktree, issue, kind, edgeEnabled);
     }
 
     async function issueResources(issue) {
@@ -185,11 +232,11 @@ export function createTeardown(dependencies, configuration) {
         }
     }
 
-    async function assertCurrentResource(item, issue, installationId, environment) {
-        assertOwnedResource(item, issue, installationId, environment);
+    async function assertCurrentResource(item, issue, installationId, environment, selectedModel = null) {
+        await assertOwnedResource(item, issue, installationId, environment, selectedModel);
         if (!hasResourceIdentity(item.labels) || item.type === "volume") { return; }
         const kind = item.labels[`${configuration.labelPrefix}kind`];
-        if (item.type === "container") { await assertCurrentGeneration(item, issue, installationId, environment, kind); }
+        if (item.type === "container") { await assertCurrentGeneration(item, issue, installationId, environment, kind, selectedModel); }
         else {
             const identity = environment?.runtimeResources?.[kind];
             if (!identity || !labelsMatch(item.labels, resourceLabels(identity))) {
@@ -249,7 +296,7 @@ export function createTeardown(dependencies, configuration) {
         return {containers, inspectionErrors};
     }
 
-    async function assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind = "test") {
+    async function assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind = "test", selectedModel = null) {
         const overlay = environment?.worktree ? readDatabaseGeneration(environment.worktree, issue, kind) : null;
         const recorded = environment?.databases?.[kind]?.generation;
         const checkpoint = recorded && hasResourceIdentity(recorded.labels) ? completionMarker(recorded).generation : null;
@@ -258,23 +305,29 @@ export function createTeardown(dependencies, configuration) {
         }
         const generation = overlay ?? checkpoint;
         if (!generation) { throw new Error(`Missing database generation proof for container:${item.id}.`); }
-        if (role !== "database-task" || !databaseMountMatches(configuration, item.value.Mounts, kind, generation.name)) {
+        const binding = configuration.version === 2
+            ? databaseBinding(configuration, selectedModel ?? await resourceModel(environment, issue, kind), issue, kind)
+            : databaseDeclaration(configuration, kind);
+        if (role !== "database-task" || binding.name && binding.name !== generation.name || !databaseMountMatches(configuration, item.value.Mounts, kind, generation.name, binding)) {
             throw new Error(`Database container generation proof mismatch for container:${item.id}.`);
         }
         const volume = await inspectResource("volume", generation.name);
         if (!volume || volume.created !== generation.createdAt || !labelsMatch(volume.labels, resourceLabels(generation))) {
             throw new Error(`Database generation changed for container:${item.id}.`);
         }
-        assertOwnedResource(volume, issue, installationId, environment);
+        await assertOwnedResource(volume, issue, installationId, environment, selectedModel);
         return generation;
     }
 
-    async function assertLegacyDatabaseMount(item, issue, installationId, environment, kind) {
-        const {volumeKey} = databaseDeclaration(configuration, kind);
+    async function assertLegacyDatabaseMount(item, issue, installationId, environment, kind, selectedModel = null) {
+        const binding = configuration.version === 2
+            ? databaseBinding(configuration, selectedModel ?? await resourceModel(environment, issue, kind), issue, kind)
+            : databaseDeclaration(configuration, kind);
+        const {volumeKey} = binding;
         const project = projectName(issue, kind), name = `${project}_${volumeKey}`;
         const overlay = environment?.worktree ? readDatabaseGeneration(environment.worktree, issue, kind) : null;
         if (overlay || hasResourceIdentity(environment?.databases?.[kind]?.generation?.labels)
-            || !databaseMountMatches(configuration, item.value.Mounts, kind, name)) {
+            || !databaseMountMatches(configuration, item.value.Mounts, kind, name, binding)) {
             throw new Error(`Legacy database container mount proof mismatch for container:${item.id}.`);
         }
         const volume = await inspectResource("volume", name);
@@ -283,10 +336,10 @@ export function createTeardown(dependencies, configuration) {
         })) {
             throw new Error(`Missing legacy database generation proof for container:${item.id}.`);
         }
-        assertOwnedResource(volume, issue, installationId, environment);
+        await assertOwnedResource(volume, issue, installationId, environment, selectedModel);
     }
 
-    async function assertCurrentGeneration(item, issue, installationId, environment, kind = "test") {
+    async function assertCurrentGeneration(item, issue, installationId, environment, kind = "test", selectedModel = null) {
         const role = item.labels[`${configuration.labelPrefix}role`];
         const service = item.labels["com.docker.compose.service"];
         let identity;
@@ -296,11 +349,11 @@ export function createTeardown(dependencies, configuration) {
             identity = {installationId, issue, kind, role, attemptId: environment.removal.id};
         } else if (role === "environment") {
             if (service === databaseDeclaration(configuration, kind).service) {
-                await assertLegacyDatabaseMount(item, issue, installationId, environment, kind);
+                await assertLegacyDatabaseMount(item, issue, installationId, environment, kind, selectedModel);
             }
             identity = environment?.runtimeResources?.[kind] ?? (environment?.worktree ? readEnvironmentIdentity(environment.worktree, issue, kind) : null);
         } else if (service === databaseDeclaration(configuration, kind).service) {
-            const generation = await assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind);
+            const generation = await assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind, selectedModel);
             identity = {...generation, role: "database-task"};
         } else {
             const attempt = environment?.attempts?.[item.labels[`${configuration.labelPrefix}attempt`]];
@@ -325,11 +378,11 @@ export function createTeardown(dependencies, configuration) {
         const candidates = snapshot.containers.filter(item => item.labels["com.docker.compose.project"] === project
             || !item.labels["com.docker.compose.project"] && item.labels[`${configuration.labelPrefix}kind`] === "test" && item.labels[`${configuration.labelPrefix}role`] === "environment");
         for (const item of candidates) {
-            assertOwnedResource(item, issue, installationId, environment);
+            await assertOwnedResource(item, issue, installationId, environment);
             if (hasResourceIdentity(item.labels)) { await assertCurrentGeneration(item, issue, installationId, environment); }
             const current = await inspectResource("container", item.id);
             if (!current) { continue; }
-            assertOwnedResource(current, issue, installationId, environment);
+            await assertOwnedResource(current, issue, installationId, environment);
             if (!sameGeneration(item, current)) { throw new Error(`Generation changed: container:${item.id}.`); }
         }
         return candidates;
@@ -363,45 +416,48 @@ export function createTeardown(dependencies, configuration) {
 
     // Exec neither starts dependencies nor removes orphans. Its actual Docker target
     // is the selected existing container and the volumes already mounted by it.
-    async function assertComposeExecOwned(worktree, issue, kind, edgeEnabled, args, policy, {mode = "local"} = {}) {
+    async function assertComposeExecOwned(worktree, issue, kind, edgeEnabled, args, policy, options = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         if (!state.installationId || !environment) { throw new Error("Compose requires a registered installation and environment."); }
         const service = execService(args);
-        const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-q", service], {allowFailure: true, cleanup: true, mode});
+        const model = configuration.version === 2 ? await composeModel(worktree, issue, kind, edgeEnabled, options) : null;
+        const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-q", service], {...options, allowFailure: true, cleanup: true});
         if (selected.code !== 0 || !/^[a-f0-9]{12,64}$/.test(selected.stdout)) { throw new Error(`Cannot confirm Compose exec target: ${service}.`); }
         const container = await inspectResource("container", selected.stdout);
         if (!container) { throw new Error("Compose exec target disappeared."); }
-        assertOwnedResource(container, issue, state.installationId, environment);
+        await assertOwnedResource(container, issue, state.installationId, environment, model);
         if (container.labels["com.docker.compose.project"] !== projectName(issue, kind)
             || container.labels["com.docker.compose.service"] !== service) { throw new Error("Compose exec target identity mismatch."); }
-        if (hasResourceIdentity(container.labels)) { await assertCurrentGeneration(container, issue, state.installationId, environment, kind); }
+        if (hasResourceIdentity(container.labels)) { await assertCurrentGeneration(container, issue, state.installationId, environment, kind, model); }
         const targets = [container];
-        for (const name of new Set(container.value.Mounts.filter(mount => mount.Type === "volume" && !policy.sharedVolumes.includes(mount.Name)).map(mount => mount.Name))) {
+        const sharedVolumes = configuration.version === 2 ? Object.values(model.volumes ?? {})
+            .filter(volume => volume.external).map(volume => volume.name) : policy.sharedVolumes;
+        for (const name of new Set(container.value.Mounts.filter(mount => mount.Type === "volume" && !sharedVolumes.includes(mount.Name)).map(mount => mount.Name))) {
             const volume = await inspectResource("volume", name);
             if (!volume) { throw new Error("Compose exec mount disappeared."); }
-            assertOwnedResource(volume, issue, state.installationId, environment);
+            await assertOwnedResource(volume, issue, state.installationId, environment, model);
             if (hasResourceIdentity(volume.labels)) { assertVolumeGeneration(volume, kind, environment); }
             targets.push(volume);
         }
         for (const item of targets) {
             const current = await inspectResource(item.type, item.id);
             if (!current || !sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
-            assertOwnedResource(current, issue, state.installationId, environment);
+            await assertOwnedResource(current, issue, state.installationId, environment, model);
         }
     }
 
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, mode = "local"} = {}) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, ...options} = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         const owner = state.installationId;
         if (!owner || !environment) { throw new Error("Compose requires a registered installation and environment."); }
         const identity = environment.runtimeResources?.[kind];
         const model = starting
-            ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, {mode})
-            : await composeModel(worktree, issue, kind, edgeEnabled, {mode});
+            ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, options)
+            : await composeModel(worktree, issue, kind, edgeEnabled, options);
         if (starting) { privateComposeVolumes(configuration, model, issue, kind); }
         const project = projectName(issue, kind), snapshots = new Map();
         for (const item of await issueResources(issue)) {
@@ -411,7 +467,7 @@ export function createTeardown(dependencies, configuration) {
         for (const [type, definitions, shared] of [["volume", model.volumes, policy.sharedVolumes], ["network", model.networks, policy.sharedNetworks]]) {
             for (const [name, definition] of Object.entries(definitions ?? {})) {
                 const target = definition.name ?? `${project}_${name}`;
-                if (definition.external && shared.includes(target)) { continue; }
+                if (definition.external && (configuration.version === 2 || shared.includes(target))) { continue; }
                 if (definition.external) { throw new Error(`Unapproved shared ${type}: ${target}.`); }
                 const item = await inspectResource(type, target);
                 if (item) { snapshots.set(key(item), item); }
@@ -423,13 +479,13 @@ export function createTeardown(dependencies, configuration) {
             if (item) { snapshots.set(key(item), item); }
         }
         for (const item of snapshots.values()) {
-            await assertCurrentResource(item, issue, owner, environment);
+            await assertCurrentResource(item, issue, owner, environment, model);
         }
         // Reinspect the complete approved set immediately before Compose's effect.
         for (const item of snapshots.values()) {
             const current = await inspectResource(item.type, item.id);
             if (!current) { continue; }
-            await assertCurrentResource(current, issue, owner, environment);
+            await assertCurrentResource(current, issue, owner, environment, model);
             if (!sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
         }
         return [...snapshots.values()];
@@ -451,7 +507,7 @@ export function createTeardown(dependencies, configuration) {
         const snapshot = await inspectIssueContainers(issue), residuals = [];
         const running = snapshot.containers.filter(item => item.value.State.Running);
         for (const item of running) {
-            try { assertOwnedResource(item, issue, installationId, environment); }
+            try { await assertOwnedResource(item, issue, installationId, environment); }
             catch (error) { residuals.push({id: item.id, name: item.value.Name?.replace(/^\//, "") ?? item.id, kind: containerProjectKind(item, issue), reason: error.message}); }
         }
         const test = running.filter(item => containerProjectKind(item, issue) === "test");

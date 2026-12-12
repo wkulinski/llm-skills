@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "namespace": "example",
+  "git": {"baseRef": "origin/main"},
+  "ports": {"base": 40000, "issueStep": 2, "bindings": {
+    "http": {"offset": 0, "kinds": ["dev"]},
+    "testDb": {"offset": 1, "kinds": ["test"]}
+  }},
+  "stack": {
+    "services": {"database": "database", "application": "web", "web": "web"},
+    "unsetEnvironment": ["EXAMPLE_HTTP_PORT", "EXAMPLE_TEST_PORT"],
+    "kinds": {
+      "dev": {
+        "composeFiles": {"local": ["compose.yaml", "compose.dev.yaml", "compose.v2.dev.yaml"], "ci": ["compose.yaml", "compose.dev.yaml", "compose.v2.dev.yaml"]},
+        "image": {"tag": "busybox:1.37.0-musl"},
+        "environmentFiles": ["var/agent/example-dev.env"]
+      },
+      "test": {
+        "composeFiles": {"local": ["compose.yaml", "compose.test.yaml", "compose.v2.test.yaml"], "ci": ["compose.yaml", "compose.test.yaml", "compose.v2.test.yaml"]},
+        "image": {"tag": "postgres:18.6"},
+        "environmentFiles": ["var/agent/example-test.env"],
+        "services": {"application": "database"}
+      }
+    }
+  },
+  "workspace": {"generatedDirectories": ["var/example"]},
+  "hooks": {"module": "project-hooks.mjs"},
+  "commands": [
+    {"id": "pull", "operation": "ensureImage", "mode": "host", "args": ["docker", "pull", "{image}"]},
+    {"id": "devDependency", "operation": "devDependencies", "mode": "service", "service": "web", "args": ["sh", "-ec", "mkdir -p var/example && cp public/index.html var/example/dev-ready.html"]},
+    {"id": "testDependency", "operation": "testDependencies", "mode": "service", "service": "database", "args": ["psql", "-U", "example", "-d", "example", "-Atc", "select count(*) from example_message"]}
+  ],
+  "database": {
+    "expectedEnvironmentFiles": {"dev": "database.env", "test": "database.env"},
+    "fields": {"host": "DB_HOST", "port": "DB_PORT", "role": "DB_USER", "database": "DB_NAME"},
+    "passwordEnvironment": "DB_PASS",
+    "templatePasswordEnvironment": "EXAMPLE_TEMPLATE_PASSWORD"
+  },
+  "migrationDirectories": ["migrations"],
+  "templates": {"seedInputs": {"common": ["seeds/example-message.sql", "project-hooks.mjs"]}, "kinds": {
+    "dev": {"imageComposeFile": "compose.yaml"},
+    "test": {"imageComposeFile": "compose.yaml"}
+  }}
+}

@@ -29,7 +29,7 @@ afterEach(() => {
     for (const root of roots.splice(0)) { rmSync(root, {recursive: true, force: true}); }
 });
 
-function checkout() {
+function checkout(standard = false) {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-installer-"));
     roots.push(root);
     git(root, "init", "-q");
@@ -41,7 +41,11 @@ function checkout() {
             environmentPrefixes: [], ownershipDirectories: [], wrappers: []},
     }));
     configuration.commands.push({...configuration.commands[1], operation: "testDependencies"});
-    writeFileSync(path.join(root, ".agents/config/multienv.json"), JSON.stringify(configuration));
+    const declaration = standard ? {version: 2, namespace: "example", git: {baseRef: "origin/main"},
+        installers: {composer: {service: "app", args: ["composer", "install", "--no-scripts"]},
+            yarn: {service: "node", args: ["yarn", "install", "--immutable"]}}, writers: ["installer-entry"],
+        commands: [{...configuration.commands[2], id: "assets"}]} : configuration;
+    writeFileSync(path.join(root, ".agents/config/multienv.json"), JSON.stringify(declaration));
     const invalidate = stage => spawnSync(process.execPath, [cli, "dependency-invalidate", stage], {
         cwd: root, encoding: "utf8", timeout: 10_000,
     });
@@ -132,16 +136,16 @@ describe("external dependency writer", () => {
         expect(f.generation("build")).not.toBe(before[2]);
     });
 
-    it("holds the writer lock across a partial external install and retires the old generation after interruption", async () => {
-        const f = checkout();
-        const first = f.invalidate("deps");
+    it.each([false, true])("holds the writer lock across interruption (standard=%s)", async standard => {
+        const f = checkout(standard), stage = standard ? "yarn" : "deps", downstream = standard ? "assets" : "build";
+        const first = f.invalidate(stage);
         expect(first.status, first.stderr).toBe(0);
-        const old = f.generation("deps"), marker = path.join(f.root, metadata, "deps.json");
-        writeFileSync(marker, JSON.stringify({version: 5, stage: "deps", generation: old}));
-        const previousBuild = f.generation("build");
-        const invalidated = f.invalidate("deps");
+        const old = f.generation(stage), marker = path.join(f.root, metadata, `${stage}.json`);
+        writeFileSync(marker, JSON.stringify({version: 5, stage, generation: old}));
+        const previousBuild = f.generation(downstream);
+        const invalidated = f.invalidate(stage);
         expect(invalidated.status, invalidated.stderr).toBe(0);
-        const [binary, ...args] = launcher(f.root, "deps", "invalidate", invalidated.stdout.trim(), "sh", "-c",
+        const [binary, ...args] = launcher(f.root, stage, "invalidate", invalidated.stdout.trim(), "sh", "-c",
             'printf partial > "$1"; exec sleep 30', "sh", path.join(f.root, "partial"));
         const child = spawn(binary, args, {cwd: f.root, detached: true, stdio: "ignore"});
         const closed = new Promise((resolve, reject) => {
@@ -152,17 +156,17 @@ describe("external dependency writer", () => {
             for (let count = 0; count < 100 && !existsSync(path.join(f.root, "partial")); count++) { await delay(20); }
             expect(readFileSync(path.join(f.root, "partial"), "utf8")).toBe("partial");
             const blocked = spawnSync("flock", ["-n", path.join(f.root, metadata, "assets.lock"), "sh", "-c", writer, "sh",
-                f.root, "deps", f.generation("deps"), "touch", path.join(f.root, "second")], {encoding: "utf8", timeout: 3000});
+                f.root, stage, f.generation(stage), "touch", path.join(f.root, "second")], {encoding: "utf8", timeout: 3000});
             expect(blocked.status).toBe(1);
             expect(existsSync(path.join(f.root, "second"))).toBe(false);
         } finally {
             if (child.exitCode === null && child.signalCode === null && child.pid) { process.kill(-child.pid, "SIGKILL"); }
             await closed;
         }
-        expect(f.generation("deps")).not.toBe(JSON.parse(readFileSync(marker, "utf8")).generation);
-        expect(f.generation("build")).not.toBe(previousBuild);
-        expect(hostWriter(f.root, "deps", old, "false").status).toBe(75);
-        expect(hostWriter(f.root, "deps", f.generation("deps"), "true").status).toBe(0);
+        expect(f.generation(stage)).not.toBe(JSON.parse(readFileSync(marker, "utf8")).generation);
+        expect(f.generation(downstream)).not.toBe(previousBuild);
+        expect(hostWriter(f.root, stage, old, "false").status).toBe(75);
+        expect(hostWriter(f.root, stage, f.generation(stage), "true").status).toBe(0);
     });
 });
 

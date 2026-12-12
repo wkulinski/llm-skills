@@ -9,7 +9,7 @@ poniżej określają, którego checkoutu dotyczą.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "namespace": "example",
   "git": {"baseRef": "origin/main"}
 }
@@ -38,7 +38,156 @@ Renderowanie korzysta z tymczasowych plików env i nie uruchamia usług.
 Każdy zadeklarowany plik env musi istnieć albo wynikać z szablonu
 `workspace.environmentFiles`. Walidator sprawdza prywatne wolumeny w obie strony.
 
-## Tożsamość i funkcje
+## Statyczny kontrakt wersji 2
+
+Wersja 2 opisuje wybory projektu. `validateConfiguration` i
+`normalizeConfiguration` sprawdzają je synchronicznie, bez Dockera, importu
+modułu projektu i wykonania operacji aplikacji. `loadProjectConfiguration`
+odczytuje zaufane deklaracje `commandPresets`, `lifecycle` i `environmentFiles` z modułu adaptera; sprawdza
+strukturę przed importem i nie wywołuje hooków wykonawczych. Moduł nie powinien
+wykonywać operacji aplikacji podczas importu.
+
+Do wykonania deklaracji adaptera używaj loadera. Czysty normalizator może
+przyjąć jawne eksporty w opcji `{projectHooks}`; bez nich nie importuje modułu.
+Silnik odmawia wykonania v2, jeżeli adapter zawiera niezaładowane deklaracje.
+
+```json
+{
+  "version": 2,
+  "namespace": "example",
+  "git": {"baseRef": "origin/main"},
+  "ports": {
+    "base": 30000,
+    "issueStep": 10,
+    "bindings": {
+      "http": {"offset": 0, "kinds": ["dev"]},
+      "db": {"offset": 1, "kinds": ["dev"]},
+      "testDb": {"offset": 2, "kinds": ["test"]}
+    }
+  },
+  "integrations": ["plans"],
+  "stack": {
+    "services": {"database": "db", "application": "app", "web": "web"},
+    "image": {"tag": "example:{kind}-{hash}", "inputs": ["docker/app"]},
+    "kinds": {
+      "dev": {"composeFiles": {"local": ["compose.dev.yaml"], "worktree": ["compose.issue.yaml"]}},
+      "test": {"composeFiles": {"local": ["compose.test.yaml"]}}
+    }
+  },
+  "workspace": {"links": ["docs/drafts"]}
+}
+```
+
+To przykład danych statycznych. Efektywny model Compose jest odczytywany
+dopiero dla operacji wymagającej stosu. Kompletny uruchamialny wariant v2
+znajduje się w `examples/project/.agents/config/multienv-v2.json` wraz z
+adapterem, zatwierdzonymi oczekiwaniami bazy i plikami Compose.
+Minimalny manifest bez stosu obsługuje `prepare` i `resolve` bez Dockera.
+
+| Wybór projektu | Wyliczenie i nadpisania |
+| --- | --- |
+| `ports.bindings.<nazwa>` | `offset` oraz niepusta lista różnych `kinds`: `dev`, `test`. Biblioteka wyprowadza mapę przesunięć i listy portów dla rodzajów. Port to `base + issue * issueStep + offset`. |
+| `maxIssue` | Domyślnie `floor((65535 - base - największy offset) / issueStep)`. Jawny limit może być niższy. Bez portów obowiązuje dodatni zakres bezpiecznych liczb całkowitych. Pełna mapa musi mieścić issue 1, a porty różnych nazw i issue nie mogą kolidować. |
+| `stack.kinds.dev`, `.test`, `templates`, `edge` | Obecność sekcji włącza funkcję; `enabled: false` ją wyłącza. Pominięta sekcja pozostaje wyłączona. |
+| `integrations` | Wyłącznie ta lista włącza `cmm`, `serena`, `phpactor`, `plans`. Nieznane nazwy i powtórzenia są błędem. |
+| `stack.services` | Wspólne role usług. `stack.kinds.<kind>.services` nadpisuje pojedyncze role. Aktywny stos wymaga `database` i `application`; DEV wymaga też `web`. |
+| `stack.image` | Wspólny `tag`, `inputs` i nazwa zmiennej `environment` (domyślnie `APP_IMAGE`). Rodzaj może nadpisać te pola w swoim `image`. Każdy aktywny stos wymaga tagu wspólnego lub własnego. |
+| `stack.kinds.<kind>` | Własne `composeFiles` (`local`, opcjonalne `worktree`, `ci`, `edge`), `environmentFiles`, `profiles`, `readiness` i nazwane `variants` (`composeFiles`, opcjonalne `profiles`). Statyczna walidacja nie czyta tych plików. |
+| `names` | Zachowuje jawne nadpisania konwencji nazw. Przy wiązaniu `http` adresy domyślne to `http://localhost:{port.http}` i `https://{nodeName}:{port.http}`. Aktywny stos bez `http` wymaga jawnego adresu. DEV dziedziczy lokalny adres jako `readiness`, chyba że ma własny. |
+| `workspace.links[]` | Ścieżka tekstowa oznacza identyczne `source` i `target`. Nadal można podać jawny obiekt tych dwóch pól. |
+| `workspace.generatedDirectories` | Wyłącznie własne wyniki projektu. Katalog `vendor` i wyniki Yarn są dodawane przez wybrane standardowe instalatory, a `var/agent` należy już do silnika. `.gitignore` nie daje prawa pominięcia pozostałych danych. |
+| `database.expectedEnvironmentFiles` | Plik zatwierdzony w Git dla `dev` i `test`. `fields` mapuje `host`, `port`, `role`, `database` na nazwy zmiennych; `passwordEnvironment` wskazuje odrębne źródło hasła usługi aplikacji. `templatePasswordEnvironment` wskazuje osobne hasło szablonu. |
+| `database.kinds.<kind>.volumeKey`, `.mountPath` | Jawne rozstrzygnięcie niejednoznacznego montowania. Biblioteka szuka jednego zapisywalnego wolumenu danych PostgreSQL według `PGDATA` lub domyślnego korzenia `/var/lib/postgresql`. Jawny wybór musi odpowiadać najgłębszemu montowaniu obsługującemu `PGDATA`. Montowanie zewnętrzne lub przesłonięcie części danych blokuje operację. |
+| `migrationDirectories` | Jedna lista katalogów, z `*` dla segmentów, służy wykrywaniu zmian plików i wyborowi historycznych drzew Git. |
+| `templates.seedInputs` | Uporządkowane `common`, następnie dodatki `dev`/`test`. Element to ścieżka lub `{path, optional: true}`. Nieobecny opcjonalny seed jest pomijany. |
+| `templates.kinds.<kind>` | Przy włączonych szablonach każdy aktywny stos wymaga konfiguracji rodzaju. `imageComposeFile` wskazuje historyczne źródło obrazu, domyślnie pierwszy plik CI rodzaju; jedno z tych źródeł jest wymagane. Wymagane są też rola usługi bazy, `database.expectedEnvironmentFiles.<kind>` i `database.templatePasswordEnvironment`. `seedComposeFile` opisuje aplikacyjne zasiewanie. Obraz i drzewa zawsze pochodzą z żądanego commita. |
+| `edge` | Włączona funkcja wymaga ścieżki `edge.composeFile`. Z wybranego osobnego modelu biblioteka wyprowadza projekt, usługę z montowaniem katalogu konfiguracji, wolumen stanu i sieć. Z modelu DEV wyprowadza alias WWW i port celu. Wiele dopasowań wymaga jawnego `service`, `stateVolume`, `network`, `webAlias` lub `webPort`. |
+
+Model Compose określa wykaz prywatnych wolumenów, sieci i fizyczne nazwy cache.
+Prywatne sieci używają nazw `<projekt>_<klucz>` i otrzymują etykiety własności
+środowiska; sieć `default` musi być prywatna. Dodatkowe prywatne sieci są
+sprawdzane tak samo jak `default`, a sieci `external` pozostają bez zmian.
+Sam model nie stanowi dowodu własności: każda operacja nadal potwierdza instalację,
+issue, próbę, generację i faktyczne montowanie. Zasoby `external` są zachowywane;
+ich odkrycie nie pozwala ich adoptować ani usuwać. Oczekiwania połączenia
+pochodzą z Git, a nie z działającej aplikacji ani zmienionego lokalnego env.
+Przed uruchomieniem bazy porównywany jest model aplikacji, a następnie
+uwierzytelniona sesja TCP potwierdza bazę, rolę, adres i port.
+
+Podczas aktywacji v2 rejestr zapisuje minimalny wykaz prywatnych zasobów
+oraz montowania PostgreSQL, powiązany z tożsamością środowiska. Nie zawiera on
+haseł ani pełnego modelu aplikacji. Po utracie katalogu worktree `destroy`
+i `gc --apply` korzystają z tego wykazu oraz bieżącej inspekcji i dowodów
+generacji. Bez zapisanego wykazu starszego środowiska v2 trzeba przywrócić
+worktree; same nazwy i etykieta issue nie uprawniają do usunięcia zasobów.
+
+### Adapter v2: kolejność i pliki środowiska
+
+Eksport `lifecycle` mapuje operacje na uporządkowane tablice. Wpis jest nazwą
+istniejącej komendy albo funkcją o nazwanym eksporcie adaptera. Obiekt
+`{id, run, when: "cold"}` pozwala zachować identyfikator etapu i warunek.
+Operacja z `lifecycle` zastępuje kolejność jej deklarowanych komend; nieznane
+operacje, brakujące komendy, anonimowe funkcje i sprzeczne identyfikatory są błędem.
+
+```js
+export async function migrate({kind, compose}) {
+    await compose(["exec", "-T", "app", "php", "bin/console", "migrate", `--env=${kind}`]);
+}
+export async function fixtures({compose}) {
+    await compose(["exec", "-T", "app", "php", "bin/console", "fixtures"]);
+}
+export const lifecycle = {
+    testDependencies: ["composer", "yarn", migrate, {id: "fixtures-test", run: fixtures, when: "cold"}],
+};
+export function environmentFiles(values) {
+    return {"generated.env": {PORT: values["port.http"], COOKIE: `session_${values.alias}`}};
+}
+```
+
+`environmentFiles` zwraca synchronicznie mapę ścieżka → pary klucz/wartość;
+nie wykonuje operacji. Wartości są tekstem, liczbą albo booleanem, bez NUL
+i nowych linii. Dostępne są te same wyliczone `variables` co w hookach oraz
+`title`, `edgeEnabled` i `runtimeMode`. Writer scala zadeklarowane klucze z
+lokalnymi wpisami, zachowuje pozostałe linie i zapisuje atomowo. `check-config`
+renderuje ten sam wynik do plików tymczasowych, bez zapisu w źródłowym env.
+
+Hook ma też strzeżone `await volumeAt(service, target)`: wynik to fizyczna
+nazwa jednego zapisywalnego wolumenu z wybranego modelu. Podczas zasiewania
+odczytywany jest model stosu szablonu. Adapter zachowuje własne polecenia,
+obrazy, katalogi, użytkownika i prawa cache. Nie powtarza nazwy wolumenu.
+
+Kopia szablonu pomija kroki `cold` nawet po zmianie migracji.
+Dla starszego wolumenu silnik przed wykonaniem kroku potwierdza własność,
+nazwę i czas utworzenia. Uszkodzona mapa kroków zatrzymuje odzyskiwanie bazy.
+Zimne kroki aplikacji są zapisywane dla generacji bazy przed ich rozpoczęciem
+i po sukcesie. Mapa `initializationSteps` jest opcjonalna. Gdy jej nie ma,
+silnik dla bazy bez szablonu uwzględnia zmianę migracji dla DEV
+i `prepareDatabase`, a dla TEST również dostępność gotowych zależności,
+działających usług i poprzedni status inicjalizacji. Sam brak mapy nie blokuje
+startu ani nie potwierdza wykonania któregokolwiek kroku. Silnik nie odtwarza
+historii poleceń ze starego statusu `ready` i nie wymaga osobnej konwersji.
+Mapę uzupełnia dopiero przy rzeczywistym wykonywaniu wybranych kroków,
+pod istniejącą blokadą i dla tej samej generacji. Bez wykonania pozostaje nieobecna.
+Potwierdzony sukces pozwala pominąć powtórzenie. Znane przerwanie w kroku wymaga
+rozstrzygnięcia: nie uruchamia się automatycznie ponownie polecenia, które mogło
+już zmienić dane. Nowe puste bazy otrzymują mapę od początku; starsza baza bez
+mapy zachowuje dotychczasowe gwarancje do czasu zapisania faktycznych wykonań.
+
+Nazwy domyślne to `i{issue}`, `<namespace>-{alias}`,
+`{projectBase}-{kind}` i `<namespace>-tpl-{kind}-{key}`. Sekcja `templates`
+domyślnie używa projektu `<namespace>-tpl-{key}` i obrazu aplikacji
+`<namespace>-tpl-app:{commit}-{kind}`. Jawne wartości mają pierwszeństwo.
+Nieznane pola i niebezpieczne ścieżki są odrzucane przed odczytem adaptera.
+
+Nazwa launchera pochodzi z wywołania, np. `--launcher-name bin/env`;
+API loadera i normalizatora przyjmują opcję `{launcherName}`. Domyślna nazwa
+v2 to `multienv`. Nie wpisuj `launcherName` ani wyliczonego obiektu `features`
+do deklaracji v2.
+
+Wersja 1 zachowuje dotychczasowe znaczenie, wartości domyślne i synchroniczne
+API. Pozostałe tabele opisują jej jawną, rozwiniętą deklarację.
+
+## Tożsamość i funkcje wersji 1
 
 | Pole | Znaczenie |
 | --- | --- |
@@ -93,13 +242,60 @@ i wpisów workspace są domyślnie puste. Pełny manifest obu środowisk zawiera
 | `database.kinds[kind].template` | `role`, `database`, `passwordEnvironment`. Wiązanie jest wymagane przy zadeklarowanym szablonie tego rodzaju. Pominięte `role` i `database` dziedziczą wartości aplikacji. Hasło budowy pochodzi ze środowiska procesu. Wybór sterownika i wiązań bazy jest jawny. |
 | `templates.projectName`, `templates.imageTag` | Wzór projektu budowy z wymaganym `{key}` i opcjonalnym `{kind}` lub `{commit}`. Tag obrazu aplikacji budowy zawiera `{commit}` i `{kind}`. |
 | `templates.kinds[kind].composeFile`, `.seedComposeFile` | Z pierwszego pliku z drzewa Git silnik czyta literalny tag PostgreSQL. Opcjonalny drugi plik deklaruje usługi zasiewania, które wykonuje `templateSeed`. Nie może dodawać publicznych portów, obcych sieci ani lokalnych wolumenów w stosie budowy. |
-| `templates.kinds[kind].migrationPaths`, `.seedPaths` | Wyrażenia regularne ścieżek migracji i uporządkowane obiekty `{path, optional?}` wejść seed, używane do odcisku klucza publikacji w Git. |
+| `templates.kinds[kind].migrationPaths`, `.seedPaths` | Wyrażenia regularne ścieżek migracji i uporządkowane obiekty `{path, optional?}` wejść seed, używane do wyliczenia klucza publikacji wraz z obrazem PostgreSQL, nazwą bazy i rolą. Starsza publikacja v2 bez zapisanej roli może służyć jako baza przyrostowa, jeśli jej commit potwierdza zgodność. |
 | `migrationPaths` | Wyrażenia regularne ścieżek zmienionych migracji w diffie gałęzi issue, używane przy decyzji, czy nową bazę wolno skopiować z publikacji. Dodanie nowego pliku migracji, który można wykonać na kopii, pomija tę przesłankę. |
 | `edge.composeFile`, `.projectName`, `.service`, `.stateVolume`, `.network` | Osobny model Compose z usługą Tailscale, dokładną nazwą projektu, fizycznym wolumenem stanu i siecią. |
 | `edge.configDirectory`, `.configEnvironment` | Katalog pod checkoutem zarządzającym i zmienna wskazująca go do montowania w Compose. |
 | `edge.webAlias`, `.webPort` | Nazwa celu proxy, z opcjonalnymi `{issue}` i `{alias}`, oraz port celu w kontenerze. |
 
 ## Polecenia i dowody instalatorów
+
+W wersji 2 standardowe instalatory deklaruje się bez ręcznych list wyników,
+kwalifikatorów ani numeru protokołu writera:
+
+```json
+{
+  "installers": {
+    "composer": {"service": "app", "args": ["composer", "install", "--no-interaction", "--prefer-dist", "--no-scripts"], "extraInputs": ["symfony.lock", ".docker/php"]},
+    "yarn": {"service": "node", "user": "{uid}:{gid}", "args": ["yarn", "install", "--immutable"], "extraInputs": [".docker/node", "composer.lock"]}
+  },
+  "writers": ["bin/proxy/composer", "bin/proxy/yarn", "Makefile"]
+}
+```
+
+Biblioteka rozwija je przed presetami do zwykłych komend `composer`, następnie
+`yarn`, dla `devDependencies` i `testDependencies`. Kolejne wpisy `commands`
+zachowują swoją kolejność. Nazwy instalatorów są zarezerwowane dla tych kroków;
+`extraInputs` dodaje ścieżki do standardowych wejść. Composer uwzględnia manifest,
+lock i opcjonalny `auth.json`; Yarn manifest, lock, `.yarnrc.yml`, opcjonalny
+`.npmrc` i patche. Brak pliku również wpływa na odcisk. Lokalny `file:` pod
+`vendor/`, również zakodowany wewnątrz `patch:`, dodaje `composer.lock` i manifest
+pakietu automatycznie, z docelowego worktree podczas wykonania. Nie jest czytany
+z checkoutu zarządzającego. Selektor wejścia Yarn przechodzi także przez
+uporządkowane kopiowanie wejść w istniejących presetach.
+
+Odtwarzanie zachowuje konserwatywną kwalifikację: Composer wymaga standardowego
+manifestu, bez autoloadera classmap i repozytoriów `path`; Yarn wymaga
+`node-modules`, bez workspace'ów, skryptów instalacyjnych, pluginów ani `yarnPath`.
+Nieobsługiwane argumenty lub układ powodują instalację bez odtwarzania i bez
+aktualnego dowodu. Standardowy Composer dopuszcza `install --no-scripts` z
+`--no-interaction` i `--prefer-dist`, a Yarn `install` z `--immutable`.
+Gotowość Composer obejmuje także `autoload_runtime.php`, gdy lock zawiera
+`symfony/runtime`; Yarn sprawdza oba pliki stanu instalacji.
+
+`writers` wymienia każde wejście zapisu raz. Biblioteka sprawdza jego delegację
+do publicznego `dependency-invalidate` i dostarczonego
+`multienv/assets/dependency-writer.sh`; zna bieżący protokół i odrzuca sprzeczny
+starszy znacznik, jeśli taki pozostał. Projekt nie deklaruje wersji ani kopii
+skryptu. Nie łącz `writers` z `evidenceDefaults.wrappers`. Brak zgodnej delegacji
+wyłącza ponowne użycie wyników. Blokady, generacje, unieważnienie i skrypt writera
+pozostają wspólne ze zwykłymi komendami.
+
+Publiczny moduł `multienv/scripts/installers.mjs` eksportuje `qualifyComposer`,
+`composerReady`, `qualifyYarn` i `yarnInputs`. Ostatnia funkcja przyjmuje kontekst
+`{root, evidence}` i zwraca `null` albo `{manifest, paths}`, gdzie `paths` jest
+zbiorem `Set` rozpoznanych ścieżek. Pozwala zachować politykę presetu projektu
+przy jednym właścicielu analizy zależności w bibliotece.
 
 Każdy wpis `commands[]` ma `id`, `mode` oraz jedno z pól: `operation` albo
 `operations`. Wspólnemu instalatorowi DEV i TEST ustaw
@@ -143,10 +339,11 @@ przy pełnym `reset-db`.
 zależności oraz `prepareDatabase` krok z `when: "cold"` wykonuje się dla
 nowej generacji utworzonej bez kopiowania publikacji. Silnik zapisuje ukończenie
 każdego kroku dla konkretnego wolumenu i przy wznowieniu pomija kroki z tym
-zapisem. Krok przerwany przed zapisem może wykonać się ponownie, dlatego jego
-polecenie musi obsłużyć powtórzenie. Silnik stosuje tę inicjalizację do
-starszej pustej bazy tylko po potwierdzeniu z rejestru, że aplikacja jeszcze
-nie uzyskała do niej dostępu. Pełny reset tworzy nową generację. W `templateSeed`
+zapisem. Znane przerwanie w kroku zatrzymuje automatyczne powtórzenie. Przy
+braku opcjonalnej mapy silnik zachowuje dotychczasowe warunki wyboru opisane
+przy `lifecycle`, a informacje dopisuje podczas rzeczywistego wykonania.
+Nie rekonstruuje ukończenia na podstawie ogólnego `ready`.
+Pełny reset tworzy nową generację. W `templateSeed`
 warunek `cold` oznacza budowę bez przyrostowej publikacji bazowej.
 
 | Pole | Znaczenie |
@@ -232,3 +429,55 @@ Domyślnie ostrzega poniżej 2048 MiB dostępnej pamięci. Zapisany stan edge
 w tym samym pliku zmieniają polecenia `edge enable` i `edge disable`.
 
 [Publiczne polecenia i cykl życia](../SKILL.md).
+
+
+## Wspólne uruchomienie Compose
+
+Publiczne wejście `compose --env <dev|test> [--ci] [--variant logging]
+[--env-file <plik>] -- <argumenty Compose>` korzysta z tego samego konstruktora
+co inspekcja modelu i operacje silnika. Komenda przekazuje stdin, stdout,
+stderr i terminal procesu wywołującego; wynik jest strumieniowany, a kod
+zakończenia i sygnały zachowują znaczenie procesu potomnego.
+
+Dla wersji 2 `stack.kinds.<kind>.composeFiles.local` określa pliki bazowe,
+`worktree` nakładki issue dla trybu lokalnego, `ci` pliki zamiast bazowych,
+a `edge` nakładki aktywnego edge. Nazwany `variants.<nazwa>` dodaje swoje
+`composeFiles` i `profiles`. Po nich konstruktor dołącza zweryfikowane
+nakładki tożsamości i generacji bazy. Wersja 1 zachowuje pełne jawne listy.
+Wybór `--env-file` zastępuje pierwszy bazowy plik env; pozostałe lokalne
+nakładki zachowują kolejność i pierwszeństwo. Jawny brakujący plik jest błędem.
+
+Jedyną listą czyszczonych nazw jest `stack.unsetEnvironment`. Obowiązuje
+w issue i głównym TEST. Główny DEV zachowuje zmienne powłoki; również jego
+jawny obraz z powłoki ma pierwszeństwo. Dla TEST konstruktor wybiera
+`<imageEnvironment>_TEST`, gdy taki wpis istnieje w scalonych plikach env,
+a w pozostałych przypadkach `imageEnvironment` danego rodzaju. Wybrany obraz
+trafia do zadeklarowanej nazwy zmiennej. Pozwala to skierować zapisane
+`APP_IMAGE_TEST` do `APP_IMAGE` używanego przez ten sam plik Compose.
+
+Moduł `hooks.module` podaje nazwy projektów głównego checkoutu przez
+`export const mainProjects = {dev: "example-dev", test: "example-test"}`.
+Główny checkout nie tworzy issue, rejestru ani overlayów issue. W formacie 2
+nie otrzymuje plików `composeFiles.worktree` ani lokalnych env środowiska issue.
+Projekt dostarcza własną paczkę runtime przez zadeklarowane pliki Compose.
+
+Issue korzysta z dotychczasowego `guard-runtime` i kontrolowanego TEST na
+żądanie dla `exec`, `run`, `up`, `start`, `restart`, `scale` i `watch`. Inspekcja, zatrzymanie
+i pomoc podkomendy Compose (`up --help`) nie uruchamiają TEST. Argumenty
+programu po nazwie usługi, np. `exec app tool --help`, wymagają działającej usługi. Wybrany wariant, env-file i tryb obowiązują również przy kontroli
+własności. Proces utrzymuje istniejącą dzierżawę blokady issue do zamknięcia;
+operacje zmieniające stos mają blokadę wyłączną. Dla dodatkowych usług
+wariantu silnik tworzy tymczasową nakładkę etykiet na czas polecenia.
+Wariant w worktree issue może korzystać z prywatnych wolumenów i sieci
+zdefiniowanych w modelu bazowym. Dodatkowe prywatne wolumeny lub sieci
+zatrzymują polecenie przed ich utworzeniem, ponieważ to model bazowy służy
+do przygotowania i późniejszego usuwania zasobów.
+W worktree issue polecenia `wait`, `events` oraz `logs -f` i `logs --follow`
+są odrzucane, bo mogłyby blokować zatrzymanie stosu. Użyj `ps` lub `logs`
+bez śledzenia. Symlink, obca instalacja,
+nieaktualna generacja lub nieaktywowany rodzaj zatrzymują uruchomienie.
+Opcje Compose zmieniające model, np. `-f` lub `-p`, nie mogą omijać konstruktora:
+wybór odbywa się opcjami launchera i deklaracją projektu. Przed komendą Compose
+można przekazać opcje prezentacji `--ansi`, `--progress` i `--parallel`.
+Hooki wersji 1 mogą dodatkowo przekazać `--profile` przed podkomendą.
+Silnik dołącza te profile do profili stosu przy kontroli i wykonaniu polecenia.

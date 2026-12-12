@@ -430,7 +430,8 @@ export function createGit(dependencies, configuration) {
 
 
     function chooseBase(target, templates, isAncestorFn) {
-        return templates.filter(item => item.kind === target.kind && item.image === target.image && item.seedHash === target.seedHash && item.key !== target.key && isAncestorFn(item.commit, target.commit))
+        return templates.filter(item => item.kind === target.kind && item.image === target.image && item.seedHash === target.seedHash
+            && item.database === target.database && item.databaseRole === target.databaseRole && item.key !== target.key && isAncestorFn(item.commit, target.commit))
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.key.localeCompare(b.key))[0] ?? null;
     }
 

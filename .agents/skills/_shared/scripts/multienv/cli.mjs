@@ -7,11 +7,12 @@ import {managingCheckout} from "./git.mjs";
 import {abortExitCode, installSignalHandlers, isAborted} from "./signals.mjs";
 
 const HELP = `Usage:
-  multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json>] <command>
+  multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json>] [--launcher-name <name>] <command>
 
 Commands:
   init-config [--config <file.json>] [--namespace <name>]
   check-config
+  compose --env <dev|test> [--ci] [--variant logging] [--env-file <file>] -- <Compose arguments>
   prepare <issue> [--move-changes] [--branch <name>]
   up <issue> [--move-changes] [--branch <name>]
   down <issue>
@@ -41,6 +42,7 @@ Relative --config paths are resolved from the caller. --help works outside Git.
 
 const COMMANDS = {
     "init-config": {flags: ["namespace"]},
+    compose: {method: "compose", flags: ["env", "ci", "variant", "envFile"]},
     "check-config": {method: "checkConfig", flags: []},
     prepare: {method: "prepare", flags: ["moveChanges", "branch"]},
     up: {method: "up", flags: ["moveChanges", "branch"]},
@@ -61,9 +63,9 @@ const COMMANDS = {
     edge: {method: "edgeControl", flags: []},
     "initialization-state": {flags: []},
 };
-const FLAGS = {"--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
+const FLAGS = {"--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
     "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
-const VALUES = {"--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace"};
+const VALUES = {"--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
 const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
 
 function parseIssue(value) {
@@ -76,14 +78,14 @@ function parse(args) {
     let toolArgs = [];
     for (let index = 0; index < args.length; index++) {
         const argument = args[index];
-        if (argument === "--" && positional[0] === "agent-tool") {
+        if (argument === "--" && ["agent-tool", "compose"].includes(positional[0])) {
             toolArgs = args.slice(index + 1);
             break;
         }
         if (Object.hasOwn(VALUES, argument)) {
             const value = args[++index];
             if (!value || value.startsWith("--")) { throw new Error(`Missing value for ${argument}.`); }
-            const target = ["--branch", "--namespace"].includes(argument) ? flags : options;
+            const target = ["--branch", "--namespace", "--env", "--variant", "--env-file"].includes(argument) ? flags : options;
             const name = VALUES[argument];
             if (Object.hasOwn(target, name)) { throw new Error(`Repeated option: ${argument}.`); }
             target[name] = value;
@@ -106,6 +108,10 @@ function parse(args) {
         }
         return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
     }
+    if (command === "compose") {
+        if (rest.length || !["dev", "test"].includes(flags.env) || !toolArgs.length) { throw new Error("Use compose --env <dev|test> [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>."); }
+        return {options, flags, command, toolArgs, rest, method: definition.method};
+    }
     const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config", "check-config"].includes(command) ? [0] : [1];
     if (!counts.includes(rest.length)) { throw new Error(`Invalid arguments for ${command}. Use --help.`); }
     let issue;
@@ -123,12 +129,12 @@ function parse(args) {
 
 const output = (value, indentation = 2) => process.stdout.write(`${JSON.stringify(value, null, indentation)}\n`);
 
-async function loadCliConfiguration(file, managementRoot) {
+async function loadCliConfiguration(file, managementRoot, launcherName) {
     // The CLI reserves stdout for its result, including when a project module logs during loading.
     const writeStdout = process.stdout.write;
     process.stdout.write = process.stderr.write.bind(process.stderr);
     try {
-        return await loadProjectConfiguration(file, {managementRoot});
+        return await loadProjectConfiguration(file, {managementRoot, launcherName});
     } finally {
         process.stdout.write = writeStdout;
     }
@@ -150,9 +156,14 @@ export async function main(args = process.argv.slice(2)) {
             output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
-        const configuration = await loadCliConfiguration(configFile, managementRoot);
+        const configuration = await loadCliConfiguration(configFile, managementRoot, options.launcherName);
         const engine = createEngine(configuration, {managementRoot, callerRoot, configFile});
         installSignalHandlers();
+        if (command === "compose") {
+            const {env, ci, ...selection} = flags;
+            const result = await engine.run("compose", env, toolArgs, {...selection, mode: ci ? "ci" : "local"});
+            return isAborted() ? abortExitCode() : result.code;
+        }
         if (command === "agent-tool") {
             const [tool] = rest;
             if (!["cmm", "serena", "phpactor"].includes(tool) || !configuration.features[tool]) {

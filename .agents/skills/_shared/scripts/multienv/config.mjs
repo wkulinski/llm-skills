@@ -1,6 +1,8 @@
 import {readFileSync, mkdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {createHooks, loadProjectHooks} from "./hooks.mjs";
+import {projectVersion2} from "./config-v2.mjs";
+import {dependencyWriterProtocol, installerCommands} from "./installers.mjs";
 
 // Only objects produced here may enter the engine. JSON data is immutable after validation.
 const normalized = new WeakSet();
@@ -12,10 +14,11 @@ const choice = (...values) => ({choice: values});
 const kinds = item => ({dev: item, test: item});
 const credentials = {role: "string", database: "string", passwordEnvironment: "environment"};
 const evidence = {
-    inputs: array({path: "path", include: optional(array("string"))}),
+    inputs: array({path: "path", include: optional(array("string")), discover: optional(choice("yarn"))}),
     readyFiles: array("path"), sharedDirectories: array("path"), allowedSymlinkTargets: array("path"),
     environmentPrefixes: array("environment"), ownershipDirectories: array("path"),
-    wrappers: array({path: "path", marker: "string"}),
+    wrappers: array({path: "path", marker: "string", protocol: optional(choice(dependencyWriterProtocol))}),
+    installer: optional(choice("composer", "yarn")),
     qualificationHook: optional("identifier"), readinessHook: optional("identifier"),
 };
 const operation = choice("prepareWorkspace", "prepareFiles", "environmentFiles", "ensureImage", "initializeCaches", "devDependencies", "testDependencies", "migrateDatabase", "prepareDatabase", "templateSeed");
@@ -49,6 +52,44 @@ const schema = {
     edge: optional({composeFile: "path", projectName: "name", service: "name", stateVolume: "name", network: "name", configDirectory: "path", configEnvironment: "environment", webAlias: "string", webPort: "port"}),
     hooks: optional({module: "path"}), launcherName: optional("string"), migrationPaths: array("pattern"),
 };
+
+const partial = definition => Object.fromEntries(Object.entries(definition).map(([name, rule]) => [name, optional(rule)]));
+const image = {tag: optional("string"), inputs: optional(array("path")), environment: optional("environment")};
+const services = {database: optional("name"), application: optional("name"), web: optional("name")};
+const stackKind = {
+    enabled: optional("boolean"), composeFiles: optional({local: array("path"), worktree: optional(array("path")), ci: optional(array("path")), edge: optional(array("path"))}),
+    environmentFiles: optional(array("path")), profiles: optional(array("name")), services: optional(services),
+    image: optional(image), readiness: optional("string"),
+    variants: optional(record({composeFiles: array("path"), profiles: optional(array("name"))})),
+};
+const schemaV2 = {
+    ...schema, version: choice(2),
+    installers: optional(partial(Object.fromEntries(["composer", "yarn"].map(name => [name,
+        {service: "name", user: optional("string"), args: array("text"), extraInputs: optional(array("path"))}])))),
+    writers: optional(array("path")),
+    integrations: optional(array(choice("cmm", "serena", "phpactor", "plans"))),
+    names: optional(partial(schema.names)),
+    ports: optional({base: "nonnegative", issueStep: "positive", bindings: record({offset: "nonnegative", kinds: array(choice("dev", "test"))})}),
+    stack: optional({services: optional(services), image: optional(image), unsetEnvironment: optional(array("environment")),
+        kinds: optional(kinds(optional(stackKind)))}),
+    workspace: optional({...partial(schema.workspace), links: optional(array({oneOf: ["path", {source: "path", target: "path"}]}))}),
+    database: optional({expectedEnvironmentFiles: kinds(optional("path")), fields: {host: "environment", port: "environment", role: "environment", database: "environment"},
+        passwordEnvironment: "environment", templatePasswordEnvironment: optional("environment"),
+        kinds: optional(kinds(optional({volumeKey: optional("name"), mountPath: optional("absolute")})))}),
+    migrationDirectories: optional(array("path")),
+    templates: optional({projectName: optional("string"), imageTag: optional("string"), enabled: optional("boolean"),
+        seedInputs: optional({common: optional(array({oneOf: ["path", {path: "path", optional: optional("boolean")}]})),
+            ...kinds(optional(array({oneOf: ["path", {path: "path", optional: optional("boolean")}]})))}),
+        kinds: optional(kinds(optional({imageComposeFile: optional("path"), seedComposeFile: optional("path")})))}),
+    edge: optional({...partial(schema.edge.optional), enabled: optional("boolean")}),
+};
+// Derived v1 fields are not legal choices in the v2 public declaration.
+delete schemaV2.features;
+delete schemaV2.launcherName;
+for (const name of ["git", "worktreesDirectory", "marker", "labelPrefix", "attemptEnvironment", "maxIssue", "commands", "migrationPaths"]) {
+    schemaV2[name] = name === "git" ? {baseRef: "string", branchPrefix: optional("string"), branchName: optional("string")} : optional(schemaV2[name]);
+}
+delete schemaV2.migrationPaths;
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Merge only declared defaults. Explicit invalid values and unknown fields still reach the schema.
@@ -103,6 +144,10 @@ function inspect(value, definition, field, errors) {
     const fail = message => errors.push({path: field, message});
     if (definition.optional && Object.keys(definition).length === 1) { if (value !== undefined) { inspect(value, definition.optional, field, errors); } return; }
     if (typeof definition === "string") { if (!predicates[definition](value)) { fail(`Expected ${definition}.`); } return; }
+    if (definition.oneOf) {
+        if (!definition.oneOf.some(rule => { const alternative = []; inspect(value, rule, field, alternative); return !alternative.length; })) { fail("Expected a path or a source/target link object."); }
+        return;
+    }
     if (definition.choice) { if (!definition.choice.includes(value)) { fail(`Expected ${definition.choice.join(" or ")}.`); } return; }
     if (definition.array) {
         if (!Array.isArray(value)) { fail("Expected array."); return; }
@@ -205,7 +250,12 @@ function validateStacks(data, add, errors, maxIssueDeclared) {
         } else if (data.features[kind]) { add(`$.stack.imageTag.${kind}`, "Enabled stack requires an image tag."); }
         if (readiness) { checkTemplate(readiness, `$.stack.readiness.${kind}`, ["issue", "alias", ...offsets.map(([name]) => `port.${name}`)], [], errors); }
         else if (kind === "dev" && data.features.dev) { add("$.stack.readiness.dev", "DEV requires an HTTP readiness address."); }
-        if ((data.features[kind] || data.templates?.kinds[kind]) && !data.stack.services[kind]) { add(`$.stack.services.${kind}`, "Missing service roles."); }
+        if (data.version === 1 && (data.features[kind] || data.templates?.kinds[kind]) && !data.stack.services[kind]) { add(`$.stack.services.${kind}`, "Missing service roles."); }
+        if (data.version === 2 && data.features[kind]) {
+            for (const role of kind === "dev" ? ["database", "application", "web"] : ["database", "application"]) {
+                if (!data.stack.services[kind]?.[role]) { add(`$.stack.kinds.${kind}.services.${role}`, "Missing service role (declare it here or in stack.services)."); }
+            }
+        }
         const names = data.ports[kind];
         if (new Set(names).size !== names.length || names.some(name => !offsets.some(([key]) => key === name))) { add(`$.ports.${kind}`, "Duplicate or unknown named port."); }
         if (data.features[kind] && !names.length) { add(`$.ports.${kind}`, "Enabled environment requires ports."); }
@@ -214,9 +264,28 @@ function validateStacks(data, add, errors, maxIssueDeclared) {
         if (new Set(volumes).size !== volumes.length) { add(`$.stack.volumes.${kind}`, "Private volume keys must be distinct across required and optional declarations."); }
     }
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.$/.test(data.labelPrefix)) { add("$.labelPrefix", "Expected a label prefix ending with a dot."); }
-    validateDatabaseBindings(data, add, errors);
+    if (data.version === 1) { validateDatabaseBindings(data, add, errors); }
+    else if (data.templates) {
+        checkTemplate(data.templates.projectName, "$.templates.projectName", ["key", "kind", "commit"], ["key"], errors);
+        checkTemplate(data.templates.imageTag, "$.templates.imageTag", ["commit", "kind"], ["commit", "kind"], errors);
+        if (data.features.templates) { validateVersion2Templates(data, add); }
+    }
     if (data.features.edge && !data.edge) { add("$.edge", "Enabled edge requires its separate stack configuration."); }
-    if (data.edge) { checkTemplate(data.edge.webAlias, "$.edge.webAlias", ["issue", "alias"], [], errors); }
+    if (data.edge?.webAlias) { checkTemplate(data.edge.webAlias, "$.edge.webAlias", ["issue", "alias"], [], errors); }
+}
+
+function validateVersion2Templates(data, add) {
+    const kinds = ["dev", "test"].filter(kind => data.features[kind] || data.templates.kinds[kind]);
+    if (!kinds.length) { add("$.templates.kinds", "At least one template kind is required."); }
+    if (!data.database) { add("$.database", "Enabled templates require committed PostgreSQL expectations."); }
+    else if (!data.database.templatePasswordEnvironment) { add("$.database.templatePasswordEnvironment", "Enabled templates require a template password environment name."); }
+    for (const kind of kinds) {
+        const declaration = data.templates.kinds[kind];
+        if (!declaration) { add(`$.templates.kinds.${kind}`, "Enabled stack requires its template configuration."); }
+        else if (!declaration.composeFile) { add(`$.templates.kinds.${kind}.imageComposeFile`, "Declare the template image source here or in stack.kinds CI Compose files."); }
+        if (!data.database?.expectedEnvironmentFiles[kind]) { add(`$.database.expectedEnvironmentFiles.${kind}`, "Missing committed PostgreSQL expectations file."); }
+        if (!data.stack.services[kind]?.database) { add(`$.stack.kinds.${kind}.services.database`, "Template requires a database service role (declare it here or in stack.services)."); }
+    }
 }
 
 function validateDatabaseBindings(data, add, errors) {
@@ -403,27 +472,116 @@ function expandPresets(input, commandPresets, errors) {
     });
     return {...input, commands};
 }
-export function validateConfiguration(input, {commandPresets} = {}) {
+function staticProject(input, errors) {
+    let declaration = input;
+    if (input?.version === 2) {
+        // Check the public shape before projection so no unknown choice is lost.
+        const commands = Array.isArray(input.commands) ? input.commands : [];
+        inspect({...input, commands: []}, schemaV2, "$", errors);
+        if (input.commands !== undefined && !Array.isArray(input.commands)) { errors.push({path: "$.commands", message: "Expected array."}); }
+        if (commands.some(usesPreset)) { errors.push(...presetErrors(input)); }
+        if (errors.length) { return null; }
+        declaration = projectVersion2(input, errors);
+        const {installers, writers, ...project} = declaration;
+        declaration = {...project, commands: [...installerCommands(installers), ...(project.commands ?? [])]};
+        if (installers !== undefined) {
+            declaration.evidenceDefaults = {wrappers: [], ...project.evidenceDefaults};
+        }
+        if (writers !== undefined) {
+            if (project.evidenceDefaults?.wrappers !== undefined) { errors.push({path: "$.writers", message: "Declare writers once; evidenceDefaults.wrappers is already present."}); }
+            declaration.evidenceDefaults = {...declaration.evidenceDefaults,
+                wrappers: writers.map(path => ({path, marker: "dependency-invalidate", protocol: dependencyWriterProtocol}))};
+        }
+    }
+    const project = projectDefaults(declaration);
+    if (!object(project)) { inspect(project, schema, "$", errors); return null; }
+    if (Array.isArray(project.commands)) { project.commands = project.commands.map(command => commandDefaults(command, project.evidenceDefaults)); }
+    const hasPresets = Array.isArray(project.commands) && project.commands.some(usesPreset);
+    if (hasPresets && input?.version !== 2) { errors.push(...presetErrors(input)); }
+    // v2 was checked against its public schema; projected runtime fields are
+    // incomplete until their Compose/data owners resolve them for an operation.
+    if (input?.version !== 2) {
+        inspect({...project, commands: hasPresets ? [] : project.commands}, schema, "$", errors);
+    }
+    if (Array.isArray(project.commands)) {
+        if (hasPresets || input?.version === 2) {
+            project.commands.forEach((command, index) => {
+                if (!usesPreset(command)) { inspect(command, schema.commands.array, `$.commands[${index}]`, errors); }
+            });
+        }
+    }
+    if (!errors.length) { semanticErrors(project, errors, project.version === 2 || input?.maxIssue !== undefined); }
+    return project;
+}
+function lifecycleCommands(commands, exports) {
+    const lifecycle = exports.lifecycle;
+    if (!object(lifecycle) || typeof lifecycle.then === "function") {
+        Promise.resolve(lifecycle).catch(() => { return; });
+        throw new Error("lifecycle must synchronously map operations to ordered arrays.");
+    }
+    const operations = operation.choice;
+    const result = commands.filter(command => !Object.hasOwn(lifecycle, command.operation));
+    for (const [operation, steps] of Object.entries(lifecycle)) {
+        if (!operations.includes(operation) || !Array.isArray(steps)) { throw new Error(`Invalid lifecycle operation: ${operation}.`); }
+        for (const step of steps) {
+            if (typeof step === "string") {
+                const candidates = commands.filter(command => command.id === step && command.operation === operation);
+                if (candidates.length !== 1) { throw new Error(`Expected one command ${step} for ${operation}.`); }
+                result.push(candidates[0]);
+                continue;
+            }
+            const entry = typeof step === "function" ? {run: step} : step;
+            if (!object(entry) || Object.keys(entry).some(key => !["id", "run", "when"].includes(key)) || typeof entry.run !== "function") {
+                throw new Error(`Invalid lifecycle step in ${operation}.`);
+            }
+            const hook = entry.run.name;
+            if (!predicates.identifier(hook) || exports[hook] !== entry.run) { throw new Error("Lifecycle functions must have named adapter exports."); }
+            result.push({id: entry.id ?? hook, operation, mode: "hook", hook, ...(entry.when !== undefined ? {when: entry.when} : {})});
+        }
+    }
+    return result;
+}
+export function validateConfiguration(input, {commandPresets, launcherName, projectHooks} = {}) {
     const errors = [];
-    const expanded = expandPresets(input, commandPresets, errors);
+    const project = staticProject(input, errors);
+    if (errors.length) { return {valid: false, configuration: null, errors}; }
+    if (input.version === 2 && projectHooks?.environmentFiles && input.workspace?.environmentFiles?.length) {
+        return {valid: false, configuration: null, errors: [{path: "$.workspace.environmentFiles", message: "Declare environment file values once, in the adapter mapping or in explicit templates."}]};
+    }
+    const expanded = expandPresets(input.version === 2 ? project : input, commandPresets, errors);
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     const resolved = projectDefaults(expanded);
     if (object(resolved?.evidenceDefaults) && Array.isArray(resolved.commands)) {
         resolved.commands = resolved.commands.map(command => commandDefaults(command, resolved.evidenceDefaults));
     }
-    inspect(resolved, schema, "$", errors);
-    if (!errors.length) { semanticErrors(resolved, errors, input?.maxIssue !== undefined); }
+    if (resolved.version === 2) {
+        // Preset results pass the same command schema as explicit commands.
+        resolved.commands.forEach((command, index) => inspect(command, schema.commands.array, `$.commands[${index}]`, errors));
+    } else { inspect(resolved, schema, "$", errors); }
+    const launch = launcherName !== undefined ? launcherName : (input.version === 2 ? "multienv" : undefined);
+    if (launch !== undefined) { inspect(launch, "string", "$.launcherName", errors); resolved.launcherName = launch; }
+    if (!errors.length) { semanticErrors(resolved, errors, resolved.version === 2 || input?.maxIssue !== undefined); }
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     resolved.commands = resolved.commands.flatMap(command => {
         if (!command.operations) { return [command]; }
         const {operations, ...shared} = command;
         return operations.map(operation => ({...shared, operation}));
     });
+    if (input.version === 2 && projectHooks?.lifecycle !== undefined) {
+        try { resolved.commands = lifecycleCommands(resolved.commands, projectHooks); }
+        catch (error) { return {valid: false, configuration: null, errors: [{path: "$.hooks.lifecycle", message: error.message}]}; }
+        const invalid = [];
+        resolved.commands.forEach((command, index) => inspect(command, schema.commands.array, `$.commands[${index}]`, invalid));
+        validateCommands(resolved, (path, message) => invalid.push({path, message}));
+        if (invalid.length) { return {valid: false, configuration: null, errors: invalid}; }
+    }
     const data = freeze(JSON.parse(JSON.stringify(resolved))), naming = namingPolicy(data);
     // Older declarations can still be read. GitHub is always built in.
     const {github: _legacyGitHub, ...features} = data.features;
     const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});
     const configuration = freeze({...data, features, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
+        ...(input.version === 2 && projectHooks?.lifecycle !== undefined ? {adapterLifecycle: true} : {}),
+        ...(input.version === 2 && projectHooks?.environmentFiles ? {projectEnvironmentFiles: projectHooks.environmentFiles} : {}),
         assertIssue: naming.assertIssue, ports: naming.ports, projectName: naming.projectName, branchName: naming.branchName,
         matchesBranch: naming.matchesBranch, issueFromAlias: naming.issueFromAlias, templateVolumeName: naming.templateVolumeName, targetsTemplateProcess: naming.targetsTemplateProcess,
         portNames: {dev: data.ports.dev, test: data.ports.test}, portFormula: data.ports,
@@ -445,33 +603,24 @@ function readConfiguration(file) {
     catch (error) { throw new ConfigurationError([{path: "$", message: `Cannot read JSON configuration ${file}: ${error.message}`}]); }
     return input;
 }
-export function loadConfiguration(file) {
-    return normalizeConfiguration(readConfiguration(file));
+export function loadConfiguration(file, options) {
+    return normalizeConfiguration(readConfiguration(file), options);
 }
 function validatePresetManifest(input) {
-    const errors = presetErrors(input);
-    if (errors.length) { throw new ConfigurationError(errors); }
-    // Validate the project and any explicit commands before executing a project module.
-    const project = projectDefaults(input);
-    inspect({...project, commands: []}, schema, "$", errors);
-    project.commands = project.commands.map(command => commandDefaults(command, project.evidenceDefaults));
-    project.commands.forEach((command, index) => {
-        if (!usesPreset(command)) {
-            inspect(command, schema.commands.array, `$.commands[${index}]`, errors);
-        }
-    });
-    if (!errors.length) { semanticErrors(project, errors, input.maxIssue !== undefined); }
+    const errors = [];
+    staticProject(input, errors);
     if (errors.length) { throw new ConfigurationError(errors); }
 }
 // File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
-export async function loadProjectConfiguration(file, {managementRoot}) {
+export async function loadProjectConfiguration(file, {managementRoot, launcherName}) {
     const input = readConfiguration(file);
-    if (!Array.isArray(input?.commands) || !input.commands.some(usesPreset)) { return normalizeConfiguration(input); }
+    if (!(input?.version === 2 && input.hooks?.module) && (!Array.isArray(input?.commands) || !input.commands.some(usesPreset))) { return normalizeConfiguration(input, {launcherName}); }
     validatePresetManifest(input);
     let exports;
     try { exports = await loadProjectHooks(managementRoot, input.hooks.module); }
-    catch (error) { throw new ConfigurationError([{path: "$.hooks.module", message: error.message}]); }
-    const configuration = normalizeConfiguration(input, {commandPresets: exports.commandPresets});
+    catch (error) { throw new ConfigurationError([{path: "$.hooks.module", message: error instanceof Error ? error.message : String(error)}]); }
+    if (exports.environmentFiles !== undefined && typeof exports.environmentFiles !== "function") { throw new ConfigurationError([{path: "$.hooks.environmentFiles", message: "Expected a synchronous file mapping function."}]); }
+    const configuration = normalizeConfiguration(input, {commandPresets: exports.commandPresets, launcherName, projectHooks: exports});
     await createHooks(configuration).load(managementRoot);
     return configuration;
 }

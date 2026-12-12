@@ -29,12 +29,33 @@ describe("named commands use the managing checkout hooks", () => {
         await expect(loadProjectConfiguration(missing, {managementRoot: f.root})).rejects.toThrow("Missing project hook export: build");
     });
 
-    it("rejects an external symlink before module side effects", async () => {
+    it("expands a v2 neutral adapter declaration once without invoking its operation", async () => {
+        const f = await projectRuntime(), trace = path.join(f.root, "declaration-trace");
+        const executed = path.join(f.root, "operation-executed");
+        writeFileSync(path.join(f.root, "neutral.mjs"), `import fs from 'node:fs';
+            fs.appendFileSync(${JSON.stringify(trace)}, 'import\\n');
+            export const commandPresets = {frontend: project => {
+                if (project.version !== 2 || !Object.isFrozen(project)) throw new Error('Invalid static context');
+                fs.appendFileSync(${JSON.stringify(trace)}, 'preset\\n');
+                return {mode: 'hook', hook: 'build'};
+            }};
+            export function build() { fs.writeFileSync(${JSON.stringify(executed)}, 'executed'); }
+        `);
+        const data = {...declaration("neutral.mjs"), version: 2};
+        const config = await loadProjectConfiguration(save(f.root, data), {managementRoot: f.root, launcherName: "bin/fixture"});
+        expect(config.launcherName).toBe("bin/fixture");
+        expect(config.commands).toEqual([{id: "assets", operation: "devDependencies", mode: "hook", hook: "build"}]);
+        expect(readFileSync(trace, "utf8")).toBe("import\npreset\n");
+        expect(existsSync(executed)).toBe(false);
+        expect(existsSync(path.join(f.root, ".worktree"))).toBe(false);
+    });
+
+    it.each([1, 2])("rejects a v%s external symlink before module side effects", async version => {
         const f = await projectRuntime(), marker = path.join(f.root, "imported");
         const external = path.join(f.remote, "external.mjs");
         writeFileSync(external, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'wrong'); export const commandPresets = {};`);
         symlinkSync(external, path.join(f.root, "escape.mjs"));
-        const file = save(f.root, declaration("escape.mjs"));
+        const file = save(f.root, {...declaration("escape.mjs"), version});
         await expect(loadProjectConfiguration(file, {managementRoot: f.root})).rejects.toThrow("inside the managing checkout");
         expect(existsSync(marker)).toBe(false);
         expect(existsSync(path.join(f.root, ".worktree"))).toBe(false);
@@ -55,6 +76,23 @@ describe("named commands use the managing checkout hooks", () => {
 });
 
 describe("project hook process and initialization contract", {timeout: 30_000}, () => {
+    it("uses v1 hook profiles for both model inspection and execution", async () => {
+        const f = await projectRuntime({hooks: {module: "project-hooks.mjs"}, commands: [hook],
+            stack: {profiles: {dev: ["base"], test: []}}});
+        writeFileSync(path.join(f.root, "project-hooks.mjs"), `export async function install({compose}) {
+            await compose(["--profile", "tools", "config", "--services"]);
+            await compose(["--profile=tools", "up", "-d"]);
+        }`);
+        await f.prepare();
+        await f.engine.run("up", 7);
+        const calls = f.execute.mock.calls.filter(([binary, args]) => binary === "docker" && args.includes("tools"));
+        for (const suffix of [["config", "--services"], ["config", "--format", "json"], ["up", "-d"]]) {
+            const call = calls.find(([, args]) => args.slice(-suffix.length).join(" ") === suffix.join(" "));
+            expect(call?.[1].slice(-suffix.length - 4)).toEqual(["--profile", "base", "--profile", "tools", ...suffix]);
+            expect(call[2].env.COMPOSE_PROFILES).toBe("base,tools");
+        }
+    });
+
     it.each([false, true])("holds the actual issue lease until context.run exits, including hook failure=%s", async fail => {
         const f = await projectRuntime({hooks: {module: "project-hooks.mjs"}, commands: [hook,
             {id: "after-hook", operation: "devDependencies", mode: "host", args: [process.execPath, "-e", "require('node:fs').writeFileSync('after-hook', 'done')"], completion: "done", resume: "repeat"}]});
@@ -75,7 +113,7 @@ export async function install(context) {
         try {
             await vi.waitFor(() => expect(existsSync(started)).toBe(true), {timeout: 10_000});
             const captured = JSON.parse(readFileSync(output, "utf8"));
-            expect(captured.keys).toEqual(["assertActive", "compose", "issue", "kind", "log", "managementRoot", "run", "step", "variables", "worktree"]);
+            expect(captured.keys).toEqual(["assertActive", "compose", "issue", "kind", "log", "managementRoot", "run", "step", "variables", "volumeAt", "worktree"]);
             expect(captured).toMatchObject({issue: 7, kind: "dev", step: "project-hook", worktree: f.worktree, managementRoot: f.root, variables: {alias: "i7", projectName: "synthetic-i7-dev"}, initialization: {status: "in-progress", stage: "project-hook"}});
             expect(spawnSync("flock", ["-n", f.engine.modules.registry.issueLock(f.engine.paths, 7), "true"]).status).toBe(1);
             expect(settled).toBe(false);

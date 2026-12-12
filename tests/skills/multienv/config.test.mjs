@@ -138,7 +138,7 @@ describe("named project commands", () => {
     });
 
     it.each([
-        [data => { data.version = 2; }, "$.version: Expected 1."],
+        [data => { data.version = 3; }, "$.version: Expected 1."],
         [data => { delete data.git.baseRef; }, "$.git.baseRef: Expected string."],
         [data => { data.commands[2].args = []; }, "$.commands[2].args: Command requires a nonempty executable and arguments."],
     ])("validates the manifest before importing presets (%#)", (change, error) => {
@@ -150,6 +150,196 @@ describe("named project commands", () => {
         expect(run.status).toBe(1);
         expect(run.stderr).toBe(`${error}\n`);
         expect(existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
+});
+
+describe("v2 standard installers", () => {
+    const installers = {yarn: {service: "node", args: ["yarn", "install", "--immutable"], extraInputs: [".docker/node"]},
+        composer: {service: "app", args: ["composer", "install", "--no-scripts"], extraInputs: ["symfony.lock"]}};
+    const declaration = () => ({version: 2, namespace: "example", git: {baseRef: "origin/main"}, installers,
+        writers: ["bin/composer", "bin/yarn"], hooks: {module: "hooks.mjs"},
+        commands: [{id: "assets", operation: "devDependencies", use: "frontend"}]});
+
+    it("expands standard installers before the unchanged ordered preset input contract", () => {
+        const preset = vi.fn(project => {
+            expect(project.commands.slice(0, 2).map(command => command.id)).toEqual(["composer", "yarn"]);
+            const yarn = project.commands[1];
+            expect(Object.isFrozen(yarn.evidence.inputs)).toBe(true);
+            expect(yarn.evidence.inputs).toContainEqual({path: "package.json", discover: "yarn"});
+            expect(yarn.evidence.inputs).toContainEqual({path: ".docker/node"});
+            return {mode: "host", args: ["true"], evidence: {...yarn.evidence, installer: void 0,
+                readyFiles: [], sharedDirectories: [], ownershipDirectories: []}};
+        });
+        const data = declaration(), before = JSON.stringify(data);
+        const result = normalizeConfiguration(data, {commandPresets: {frontend: preset}});
+        expect(result.commands.filter(command => command.operation === "devDependencies").map(command => command.id)).toEqual(["composer", "yarn", "assets"]);
+        expect(result.commands.filter(command => command.operation === "testDependencies").map(command => command.id)).toEqual(["composer", "yarn"]);
+        expect(result.commands[0].evidence.wrappers).toEqual([{path: "bin/composer", marker: "dependency-invalidate", protocol: 4}, {path: "bin/yarn", marker: "dependency-invalidate", protocol: 4}]);
+        expect(JSON.stringify(data)).toBe(before);
+        expect(preset).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        {installers: {npm: {service: "node", args: ["npm", "install"]}}},
+        {installers: {composer: {...installers.composer, extraInputs: ["../escape"]}}},
+        {writers: ["../escape"]}, {writers: ["bin/yarn"], evidenceDefaults: {wrappers: []}},
+        {commands: [{id: "yarn", operation: "devDependencies", mode: "host", args: ["true"]}]},
+    ])("rejects malformed or duplicate declarations before named factory execution %#", override => {
+        const preset = vi.fn(() => ({mode: "host", args: ["true"]}));
+        expect(validateConfiguration({...declaration(), ...override}, {commandPresets: {frontend: preset}}).valid).toBe(false);
+        expect(preset).not.toHaveBeenCalled();
+    });
+});
+
+describe("multienv configuration v2", () => {
+    const minimal = () => ({version: 2, namespace: "example", git: {baseRef: "origin/main"}});
+    const declaration = () => ({...minimal(),
+        ports: {base: 20000, issueStep: 10, bindings: {
+            http: {offset: 0, kinds: ["dev"]}, db: {offset: 1, kinds: ["dev"]}, testDb: {offset: 2, kinds: ["test"]},
+            filer: {offset: 6, kinds: ["dev"]},
+        }},
+        integrations: ["plans", "serena"],
+        stack: {services: {database: "db", application: "app", web: "web"}, image: {tag: "example:{kind}-{hash}", inputs: ["docker/app"]}, kinds: {
+            dev: {composeFiles: {local: ["compose.dev.yaml"], worktree: ["compose.issue.yaml"]}},
+            test: {composeFiles: {local: ["compose.test.yaml"]}, services: {application: "test-app"}},
+        }},
+        workspace: {links: ["docs/drafts", {source: "shared", target: "local"}]},
+        database: {expectedEnvironmentFiles: {dev: "database.env", test: "database.env"},
+            fields: {host: "HOST", port: "PORT", role: "ROLE", database: "DATABASE"}, passwordEnvironment: "DB_PASSWORD", templatePasswordEnvironment: "TEMPLATE_PASSWORD"},
+        templates: {kinds: {dev: {imageComposeFile: "compose.dev.yaml"}, test: {imageComposeFile: "compose.test.yaml"}}}, edge: {enabled: false},
+    });
+
+    it("requires a Compose file only for enabled edge", () => {
+        const data = declaration();
+        expect(validateConfiguration({...data, edge: {}}).errors).toContainEqual(expect.objectContaining({path: "$.edge.composeFile"}));
+        expect(normalizeConfiguration({...data, edge: {enabled: false}}).features.edge).toBe(false);
+        expect(normalizeConfiguration({...data, edge: {composeFile: "edge.yaml"}}).features.edge).toBe(true);
+    });
+
+    it.each([
+        [data => { delete data.templates.kinds.test; }, "$.templates.kinds.test"],
+        [data => { delete data.database; }, "$.database"],
+        [data => { delete data.database.templatePasswordEnvironment; }, "$.database.templatePasswordEnvironment"],
+        [data => { delete data.database.expectedEnvironmentFiles.test; }, "$.database.expectedEnvironmentFiles.test"],
+        [data => { delete data.templates.kinds.test.imageComposeFile; }, "$.templates.kinds.test.imageComposeFile"],
+        [data => { delete data.stack.services.database; }, "$.stack.kinds.test.services.database"],
+    ])("rejects incomplete enabled templates before activation (%s)", (mutate, field) => {
+        const data = declaration(); mutate(data);
+        const result = validateConfiguration(data);
+        expect(result.valid).toBe(false);
+        expect(result.errors).toContainEqual(expect.objectContaining({path: field}));
+        const root = repo(); save(root, data);
+        const run = cli(root, ["prepare", "7"]);
+        expect(run.status).toBe(1); expect(run.stderr).toContain(field);
+        expect(existsSync(path.join(root, ".worktree"))).toBe(false);
+    });
+
+    it("requires a template kind and accepts CI image fallback and disabled templates", () => {
+        expect(validateConfiguration({...minimal(), templates: {}}).errors).toContainEqual(expect.objectContaining({path: "$.templates.kinds"}));
+        const data = declaration();
+        delete data.templates.kinds.test.imageComposeFile;
+        data.stack.kinds.test.composeFiles.ci = ["ci.yaml"];
+        expect(normalizeConfiguration(data).templates.kinds.test.composeFile).toBe("ci.yaml");
+        expect(validateConfiguration({...minimal(), templates: {enabled: false}}).valid).toBe(true);
+    });
+
+    it("requires an image tag for each enabled kind", () => {
+        const data = declaration();
+        delete data.stack.image;
+        expect(() => normalizeConfiguration(data)).toThrow("Enabled stack requires an image tag");
+    });
+
+    it("derives static names, features, addresses and the complete safe port limit without Compose", () => {
+        const data = declaration(), before = JSON.stringify(data), config = normalizeConfiguration(data);
+        expect(config.version).toBe(2);
+        expect(config.maxIssue).toBe(4552);
+        expect(config.portNames).toEqual({dev: ["http", "db", "filer"], test: ["testDb"]});
+        expect(config.ports(4552)).toEqual({http: 65520, db: 65521, testDb: 65522, filer: 65526});
+        expect(() => config.ports(4553)).toThrow("4552");
+        expect(config.projectName(7, "dev")).toBe("example-i7-dev");
+        expect(config.templateVolumeName("test", "key")).toBe("example-tpl-test-key");
+        expect(config.templates).toMatchObject({projectName: "example-tpl-{key}", imageTag: "example-tpl-app:{commit}-{kind}"});
+        expect(config.naming.localAddress(7)).toBe("http://localhost:20070");
+        expect(config.naming.tailnetAddress("node", 7)).toBe("https://node:20070");
+        expect(config.stack.readiness.dev).toBe("http://localhost:{port.http}");
+        expect(config.stack.imageEnvironment).toEqual({dev: "APP_IMAGE", test: "APP_IMAGE"});
+        expect(config.stack.services.test).toEqual({database: "db", application: "test-app", web: "web"});
+        expect(config.capabilities).toMatchObject({dev: true, test: true, templates: true, edge: false, cmm: false, serena: true, phpactor: false, plans: true, indexing: true});
+        expect(config.workspace.links).toEqual([{source: "docs/drafts", target: "docs/drafts"}, {source: "shared", target: "local"}]);
+        expect(Object.isFrozen(config.stack.kinds.dev)).toBe(true);
+        expect(JSON.stringify(data)).toBe(before);
+    });
+
+    it("honors explicit static overrides, lower limits and disabled sections", () => {
+        const data = declaration();
+        data.maxIssue = 100;
+        data.names = {envAlias: "task-{issue}", projectBase: "example-{alias}", localAddress: "http://127.0.0.1:{port.http}", tailnetAddress: "https://{nodeName}.example:{port.http}"};
+        data.stack.kinds.dev.readiness = "http://localhost:{port.http}/health";
+        data.stack.kinds.test.image = {environment: "TEST_IMAGE"};
+        data.templates.enabled = false;
+        const config = normalizeConfiguration(data, {launcherName: "bin/environment"});
+        expect(config.maxIssue).toBe(100);
+        expect(config.projectName(7, "dev")).toBe("example-task-7-dev");
+        expect(config.naming.localAddress(7)).toBe("http://127.0.0.1:20070");
+        expect(config.stack.readiness.dev).toBe("http://localhost:{port.http}/health");
+        expect(config.stack.imageEnvironment.test).toBe("TEST_IMAGE");
+        expect(config.features.templates).toBe(false);
+        expect(config.launcherName).toBe("bin/environment");
+        expect(normalizeConfiguration({...minimal(), stack: {kinds: {dev: {enabled: false}, test: {enabled: false}}}, templates: {enabled: false}, edge: {enabled: false}}).features)
+            .toMatchObject({dev: false, test: false, templates: false, edge: false});
+    });
+
+    it("requires web only for DEV and an address override when the HTTP binding is absent", () => {
+        const data = declaration();
+        delete data.stack.kinds.dev; delete data.stack.services.web;
+        expect(validateConfiguration(data).valid).toBe(true);
+        data.stack.kinds.dev = {composeFiles: {local: ["compose.dev.yaml"]}};
+        expect(validateConfiguration(data).errors).toContainEqual(expect.objectContaining({path: "$.stack.kinds.dev.services.web"}));
+        delete data.stack.kinds.dev;
+        delete data.ports.bindings.http;
+        expect(validateConfiguration(data).valid).toBe(false);
+        data.names = {localAddress: "http://localhost:12345"};
+        expect(validateConfiguration(data).valid).toBe(true);
+    });
+
+    it.each([
+        data => { data.maxIssue = 4553; },
+        data => { data.ports.bindings.http.offset = 11; },
+        data => { data.ports.bindings.http.kinds = []; },
+        data => { data.ports.bindings.http.kinds = ["dev", "dev"]; },
+        data => { data.ports.bindings.http.kinds = ["prod"]; },
+        data => { data.ports.issueStep = 0; },
+        data => { data.ports.base = 65535; },
+        data => { data.ports.bindings.http.extra = true; },
+        data => { data.stack.kinds.dev.extra = true; },
+        data => { data.integrations = ["serena", "serena"]; },
+        data => { data.integrations = ["github"]; },
+        data => { data.features = {dev: true}; },
+        data => { data.launcherName = "bin/env"; },
+        data => { data.workspace.links = ["../outside"]; },
+    ])("rejects unsafe or ambiguous static declarations before a preset executes (%#)", mutate => {
+        const data = declaration(), factory = vi.fn(() => ({mode: "host", args: ["true"]}));
+        data.hooks = {module: "project-hooks.mjs"};
+        data.commands = [{id: "setup", operation: "prepareWorkspace", use: "neutral"}];
+        mutate(data);
+        expect(validateConfiguration(data, {commandPresets: {neutral: factory}}).valid).toBe(false);
+        expect(factory).not.toHaveBeenCalled();
+    });
+
+    it("expands a neutral declaration once after static normalization and rejects recursion", () => {
+        const data = minimal();
+        data.hooks = {module: "project-hooks.mjs"};
+        data.commands = [{id: "setup", operation: "prepareWorkspace", use: "neutral"}];
+        const factory = vi.fn(project => {
+            expect(project.features.dev).toBe(false);
+            expect(Object.isFrozen(project.workspace)).toBe(true);
+            return {mode: "host", args: ["true"]};
+        });
+        expect(normalizeConfiguration(data, {commandPresets: {neutral: factory}}).commands).toEqual([
+            {id: "setup", operation: "prepareWorkspace", mode: "host", args: ["true"]},
+        ]);
+        expect(factory).toHaveBeenCalledTimes(1);
+        expect(validateConfiguration(data, {commandPresets: {neutral: () => ({use: "neutral"})}}).valid).toBe(false);
     });
 });
 
@@ -258,11 +448,12 @@ describe("multienv configuration v1", () => {
         expect(loadConfiguration(path.join(root, "config/named.json")).namespace).toBe("custom");
     });
 
-    it("prepares a worktree from init-config without a stack or Docker tools", async () => {
+    it.each([1, 2])("prepares a v%s worktree without a stack or Docker tools", async version => {
         const root = repo(), remote = repo();
         git(root, "remote", "add", "origin", remote);
         expect(cli(root, ["init-config"]).status).toBe(0);
         const file = path.join(root, ".agents/config/multienv.json");
+        save(root, {...JSON.parse(readFileSync(file, "utf8")), version});
         expect(Object.keys(JSON.parse(readFileSync(file, "utf8"))).sort()).toEqual(["git", "namespace", "version"]);
         const execute = vi.fn(async command => {
             if (command === "docker") { throw new Error("Docker unavailable"); }

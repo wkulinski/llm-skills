@@ -1,4 +1,4 @@
-import {databaseDeclaration} from "./postgresql.mjs";
+import {expectedConnection} from "./postgresql.mjs";
 
 function blockEntries(lines) {
     const entries = lines.flatMap(line => {
@@ -34,7 +34,7 @@ function databaseImage(source, service) {
 
 export function templateIdentityFromGit(git, configuration, root, ref, kind) {
     if (!["dev", "test"].includes(kind) || typeof ref !== "string" || !ref) { throw new Error("Invalid template kind or Git commit."); }
-    const {service, template} = databaseDeclaration(configuration, kind);
+    const {service, template} = expectedConnection(git, configuration, root, kind, ref);
     const declaration = configuration.templates.kinds[kind];
     const commit = git.git(root, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
     const image = databaseImage(git.gitRaw(root, "show", `${commit}:${declaration.composeFile}`), service);
@@ -48,6 +48,6 @@ export function templateIdentityFromGit(git, configuration, root, ref, kind) {
     const seeds = declaration.seedPaths.filter(seed => !seed.optional || entries.has(seed.path))
         .map(seed => [seed.path, entries.get(seed.path) ?? "absent"]);
     const seedHash = git.digest(seeds);
-    const key = git.digest([kind, image, migrations, seedHash]);
-    return {version: 1, key, kind, image, seedHash, migrations, commit, volume: configuration.templateVolumeName(kind, key), database: template.database};
+    const key = git.digest([kind, image, migrations, seedHash, template.database, template.role]);
+    return {version: 1, key, kind, image, seedHash, migrations, commit, volume: configuration.templateVolumeName(kind, key), database: template.database, databaseRole: template.role};
 }
