@@ -137,6 +137,7 @@ export async function checkExecutionEnvironment(plan, {
     attestedWp,
     attestedModel,
     attestedReasoning,
+    harness,
     requiredLabel,
     currentLabel,
     env = process.env,
@@ -189,7 +190,7 @@ export async function checkExecutionEnvironment(plan, {
     }
     const labels = hasRequiredLabel ? {required: requiredLabel.trim(), current: currentLabel.trim()} : null;
 
-    const {model, reasoning, source: profileSource} = hasModelFlag
+    const {model, reasoning, runtime, source: profileSource} = hasModelFlag
         ? {model: currentModel.trim(), reasoning: currentReasoning.trim(), source: "flags"}
         : detectSessionProfile(env);
     const observed = model && reasoning ? {model, reasoning} : null;
@@ -225,7 +226,13 @@ export async function checkExecutionEnvironment(plan, {
         }
     }
     if (!comparison) {
-        return checkExternalEnvironment({required: probe.required, current: observed, labels, profileSource, selection, fetchImpl});
+        const detected = {codex: "Codex CLI", opencode: "OpenCode", "claude-code": "Claude Code"}[runtime];
+        if (detected && harness && harness !== detected) {
+            throw new PlanExecuteError("INVALID_ARGUMENT", "Harness conflicts with the detected session.");
+        }
+        return checkExternalEnvironment({
+            required: probe.required, current: observed, labels, harness: detected ?? harness, profileSource, selection, fetchImpl,
+        });
     }
     return {
         action: comparison.sufficient ? "execute" : "change-environment",
@@ -238,26 +245,12 @@ export async function checkExecutionEnvironment(plan, {
 
 /** A ranked local comparison never fetches; only an unranked current profile
  * reaches the shared fresh boundary, which reads both sides in one fetch.
- * Without agent-supplied ranking labels nothing is fetched: the agent first
- * pairs both profiles with rows printed by `model-leaderboard.mjs entries`.
  */
-async function checkExternalEnvironment({required, current, labels, profileSource, selection, fetchImpl}) {
-    if (!labels) {
-        return {
-            action: "pairing-required",
-            sufficient: false,
-            reason: "ranking-labels-missing",
-            required: {model: required.model, reasoning: required.reasoning},
-            current,
-            selected: selection.selected,
-            source: "leaderboard",
-            profileSource,
-        };
-    }
+async function checkExternalEnvironment({required, current, labels, harness, profileSource, selection, fetchImpl}) {
     const comparison = await compareFreshProfiles(
-        {model: required.model, reasoning: required.reasoning, label: labels.required},
-        {...current, label: labels.current},
-        {fetchImpl},
+        {model: required.model, reasoning: required.reasoning, label: labels?.required},
+        {...current, label: labels?.current},
+        {fetchImpl, harness},
     );
     if (comparison.status === "decision-required") {
         return {
@@ -430,7 +423,7 @@ function usage() {
         "Usage:",
         "  execute.mjs resolve [--path <plan>] [--root <repo>]",
         "  execute.mjs next [--path <plan>] [--root <repo>]",
-        "  execute.mjs check-environment [--current-model <model> --current-reasoning <level>] [--required-label <ranking label> --current-label <ranking label>] [--user-attested --attested-wp <WPn> [--attested-model <model> --attested-reasoning <level>]] [--path <plan>] [--root <repo>]",
+        "  execute.mjs check-environment [--current-model <model> --current-reasoning <level>] [--harness <name>] [--required-label <ranking label> --current-label <ranking label>] [--user-attested --attested-wp <WPn> [--attested-model <model> --attested-reasoning <level>]] [--path <plan>] [--root <repo>]",
         "  execute.mjs complete --path <plan> --wp <WPn> --evidence <text> [--root <repo>]",
     ].join("\n");
 }
@@ -501,6 +494,7 @@ async function main(argv) {
             result = await checkExecutionEnvironment(loadExecutionPlan({planPath: resolved.absolute, repoRoot}), {
                 currentModel: optionalStringArg(args, "current_model"),
                 currentReasoning: optionalStringArg(args, "current_reasoning"),
+                harness: optionalStringArg(args, "harness"),
                 requiredLabel: optionalStringArg(args, "required_label"),
                 currentLabel: optionalStringArg(args, "current_label"),
                 userAttested,

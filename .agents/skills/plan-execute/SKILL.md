@@ -164,8 +164,16 @@ Automatyczna bramka ma dwie rozłączne gałęzie:
   rankingu. Lokalne porównanie zachowuje dopasowanie prefiksów dostawcy, np.
   `commandcode/deepseek/model` do `deepseek/model`; reasoning jest dokładne.
 - **Para spoza lokalnej hierarchii:** helper korzysta ze wspólnego
-  `<skills_root>/_shared/scripts/model-leaderboard.mjs`. Bez etykiet rankingu
-  zwraca `action: "pairing-required"` i niczego nie pobiera. Wtedy wypisz
+  `<skills_root>/_shared/scripts/model-leaderboard.mjs`. Wykryta sesja OpenCode, Codex CLI
+  lub Claude Code pozwala automatycznie dopasować oba profile w jednym odczycie
+  MCP bez instalacji. Przy jawnych flagach profilu możesz podać `--harness "Codex CLI"`
+  lub nazwę innego faktycznego narzędzia. Skrypt porównuje nazwę modelu bez
+  prefiksu dostawcy, zachowuje wersję i wymaga zgodności poziomu rozumowania.
+  Dla każdego profilu osobno preferuje wynik z bieżącego narzędzia. Jeśli brakuje
+  takiego wyniku lub narzędzie jest nieznane, wybiera najwyżej sklasyfikowany
+  wynik tego profilu. Pola `required.harness` i `current.harness` mogą się różnić.
+  Przy braku lub niejednoznaczności dopasowania zwraca `decision-required`.
+  Jeśli potrzebujesz ręcznie rozpoznać nazwę modelu, wypisz
   świeże wiersze rankingu do kontekstu (nie zapisuj ich do pliku):
 
   ```bash
@@ -175,9 +183,7 @@ Automatyczna bramka ma dwie rozłączne gałęzie:
   Wskaż dokładne etykiety wierszy odpowiadających wymaganemu i bieżącemu
   profilowi, z tym samym modelem i reasoning. Etykieta ma postać
   `Model (Reasoning) — Harness`, bo ten sam model występuje osobno dla każdego
-  harnessu z kolumny „Tested with”; wybieraj wiersz harnessu, w którym WP będzie
-  wykonany. Gdy takiego wiersza brak, nie podstawiaj innego harnessu — potraktuj
-  to jak `decision-required`. Następnie powtórz preflight:
+  narzędzia. Przy ręcznym wyborze stosuj tę samą kolejność preferencji. Następnie powtórz preflight:
 
   ```bash
   node <skill_dir>/scripts/execute.mjs check-environment \
@@ -342,8 +348,8 @@ complete — ustaw pointer na jawnie wskazany plan i przekaż ukończenie WP do 
 `--current-reasoning` (`source: "flags"`) lub automatycznie wykrywa profil
 przez `session-profile.mjs`, gdy pominięto obie flagi. Lokalna
 hierarchia jest nadrzędna; wyłącznie profil zewnętrzny korzysta ze świeżego
-rankingu (`source: "leaderboard"`) z etykietami `--required-label` i
-`--current-label` wskazanymi przez agenta. Jawna atestacja `--user-attested` wymaga
+rankingu (`source: "leaderboard"`) z dopasowaniem automatycznym lub jawnymi
+etykietami `--required-label` i `--current-label`. Jawna atestacja `--user-attested` wymaga
 `--attested-wp` i, przy obserwowalnym profilu, obu `--attested-model` oraz
 `--attested-reasoning`; daje odrębne `source: "user-attested"`.
 

@@ -97,7 +97,7 @@ function resolveProfileIndex(hierarchy, profile) {
  * and `deepseek-v4.1-flash` describe the same model, while `gpt-6-sol` and
  * `gpt-6-sol-lite` remain distinct.
  */
-function modelNamesMatch(left, right) {
+export function modelNamesMatch(left, right) {
     const leftSegments = modelSegments(left);
     const rightSegments = modelSegments(right);
     const [shorter, longer] = leftSegments.length <= rightSegments.length

@@ -363,8 +363,19 @@ Trudność nie jest przelicznikiem na model; helper dostarcza dane, nie rekomend
 Przykład odczytu evidence (bez zapisywania wierszy rankingu):
 
 ```bash
-node <skills_root>/_shared/scripts/model-leaderboard.mjs entries
+node <skills_root>/_shared/scripts/model-leaderboard.mjs entries --harness "Codex CLI"
 ```
+
+Podaj nazwę narzędzia docelowego WP (np. `OpenCode`, `Codex CLI` lub `Claude Code`).
+Uruchom polecenie z katalogu projektu lub podaj `--root <projekt>`. Skrypt pobiera
+pełny publiczny ranking przez MCP bez instalacji i lokalnie dopasowuje profile
+z hierarchii według nazwy modelu i poziomu rozumowania. Dla każdej pary preferuje
+wynik ze wskazanego narzędzia. Jeśli go brakuje, wybiera najwyżej sklasyfikowany
+wiersz tej pary spośród pozostałych narzędzi. Pole `harness` przy profilu wskazuje
+narzędzie faktycznie użyte w benchmarku. W `profiles`
+tylko `matched` oznacza jednoznaczne przypisanie. Przy `missing` lub `ambiguous`
+sprawdź `entries` i nie zakładaj zgodności wersji ani wariantu. Bez `--harness`
+otrzymasz same dane rankingu bez dopasowania.
 
 ### 4. Critical review
 

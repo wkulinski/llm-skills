@@ -506,12 +506,22 @@ Decyzję podejmuje agent planujący, nie punktowy selektor:
 Dla nowego doboru odczytaj aktualne dane AICodingDaily przez wspólną granicę:
 
 ```bash
-node <skills_root>/_shared/scripts/model-leaderboard.mjs entries
+node <skills_root>/_shared/scripts/model-leaderboard.mjs entries --harness "Codex CLI"
 ```
 
+Podaj nazwę narzędzia docelowego WP (np. `OpenCode`, `Codex CLI` lub `Claude Code`).
+Uruchom polecenie z katalogu projektu lub podaj `--root <projekt>`. Skrypt pobiera
+pełny publiczny ranking przez MCP bez instalacji i lokalnie dopasowuje profile
+z hierarchii według nazwy modelu i poziomu rozumowania. Dla każdej pary preferuje
+wynik ze wskazanego narzędzia. Jeśli go brakuje, wybiera najwyżej sklasyfikowany
+wiersz tej pary spośród pozostałych narzędzi. Pole `harness` przy profilu wskazuje
+narzędzie faktycznie użyte w benchmarku. W `profiles`
+tylko `matched` oznacza jednoznaczne przypisanie. Przy `missing` lub `ambiguous`
+sprawdź `entries` i nie zakładaj zgodności wersji ani wariantu. Bez `--harness`
+otrzymasz same dane rankingu bez dopasowania.
+
 Etykieta wiersza ma postać `Model (Reasoning) — Harness`: ten sam model jest
-oceniany osobno w każdym harnessie, więc porównuj wiersze harnessu, w którym WP
-będzie wykonany. Wiersze i HTML pozostają wyłącznie w pamięci, bez cache, sidecara, pliku
+oceniany osobno w każdym narzędziu. Wiersze i odpowiedź MCP pozostają wyłącznie w pamięci, bez cache, sidecara, pliku
 tymczasowego ani fixture prawdziwej strony. Nie używaj do tego odczytu narzędzia
 automatycznie zapisującego odpowiedź. Testy odczytu używają danych syntetycznych.
 Jeden odczyt może wspierać dobór kilku WP w tej samej fazie planowania;
