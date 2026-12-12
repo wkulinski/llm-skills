@@ -1,3 +1,4 @@
+import {leaderboardResponse} from "../_shared/leaderboard-fixture.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import crypto from "node:crypto";
@@ -54,18 +55,6 @@ it("publication assessment follows final completion bytes without changing the p
     fs.copyFileSync(planPath, snapshot);
     assert.throws(() => loadExecutionPlan({repoRoot: root, planPath: snapshot}), {code: "NON_CANONICAL_PLAN_PATH"});
 });
-
-function leaderboardResponse(rows) {
-    const body = `<table><thead><tr><th>#</th><th>Model</th><th>Total points (max 70)</th><th>Cost</th><th>Time</th><th>Video</th><th>Tested with</th></tr>
-<tr><th>Other project scores</th></tr></thead><tbody>${rows.map((row, index) =>
-    `<tr><td>${index + 1}</td><td><a href="https://aicodingdaily.com/model/synthetic-${index}">${row.label}</a></td><td>${row.totalPoints}</td>${"<td>other</td>".repeat(3)}<td></td>${"<td>other</td>".repeat(4)}</tr>`).join("")}</tbody></table>`;
-    return {
-        ok: true,
-        status: 200,
-        headers: new Headers({"content-type": "text/html; charset=utf-8"}),
-        text: async () => body,
-    };
-}
 
 function updateToken(saved) {
     return {
@@ -577,23 +566,21 @@ it("rejects a partial explicit override instead of mixing flag and environment s
     );
 });
 
-it("asks the agent to pair an unranked session profile instead of guessing its position", async () => {
+it("uses the highest ranked tool when the harness is unknown", async () => {
     const root = temporaryRepository();
     const {planPath} = makePlan(root, [{id: "WP1", title: "Unranked"}], "user-input:unranked-profile");
-
-    const fetchImpl = vi.fn();
+    const fetchImpl = vi.fn(async () => leaderboardResponse([
+        {label: "GPT 5.6 Sol (Medium) — OpenCode", totalPoints: 35},
+        {label: "Z (Max) — Cursor", totalPoints: 34},
+        {label: "Z (Max) — Codex CLI", totalPoints: 20},
+    ]));
     const result = await checkExecutionEnvironment(loadExecutionPlan({planPath, repoRoot: root}), {
-        env: {
-            OPENCODE_SESSION_MODEL: "openai/gpt-5.6-unknown",
-            OPENCODE_SESSION_VARIANT: "max",
-        },
-        fetchImpl,
+        currentModel: "Z", currentReasoning: "max", fetchImpl,
     });
-    assert.equal(result.action, "pairing-required");
-    assert.equal(result.reason, "ranking-labels-missing");
-    assert.equal(result.sufficient, false);
-    assert.deepEqual(result.current, {model: "openai/gpt-5.6-unknown", reasoning: "max"});
-    assert.equal(fetchImpl.mock.calls.length, 0);
+    assert.equal(result.action, "execute");
+    assert.equal(result.current.harness, "Cursor");
+    assert.equal(result.required.harness, "OpenCode");
+    assert.equal(fetchImpl.mock.calls.length, 1);
     await assert.rejects(() => checkExecutionEnvironment(loadExecutionPlan({planPath, repoRoot: root}), {
         currentModel: "Z", currentReasoning: "max", requiredLabel: "Sol (Medium)", fetchImpl,
     }), {code: "INVALID_ARGUMENT"});
@@ -700,17 +687,41 @@ it("requests an environment change when the current profile ranks below the WP r
     assert.equal(result.action, "change-environment");
 });
 
+it("pairs detected and explicit harnesses in one read and refuses missing variants", async () => {
+    const root = temporaryRepository();
+    const {planPath} = makePlan(root, [{id: "WP1", title: "Automatic"}]);
+    const plan = loadExecutionPlan({planPath, repoRoot: root});
+    const fetchImpl = vi.fn(async () => leaderboardResponse([
+        {label: "GPT 5.6 Sol (Medium) — OpenCode", totalPoints: 35},
+        {label: "Z (Max) — OpenCode", totalPoints: 33},
+        {label: "Z (Max) — Codex CLI", totalPoints: 10},
+    ]));
+    const env = {OPENCODE_SESSION_MODEL: "vendor/z", OPENCODE_SESSION_VARIANT: "max"};
+    const result = await checkExecutionEnvironment(plan, {env, fetchImpl});
+    assert.equal(result.action, "execute");
+    assert.equal(result.current.totalPoints, 33);
+    assert.equal(fetchImpl.mock.calls.length, 1);
+    const flags = {currentModel: "Z", currentReasoning: "max", harness: "OpenCode", fetchImpl};
+    const mixed = await checkExecutionEnvironment(plan, {...flags, harness: "Codex CLI"});
+    assert.equal(mixed.required.harness, "OpenCode");
+    assert.equal(mixed.current.harness, "Codex CLI");
+    assert.equal(mixed.sufficient, false);
+    assert.equal((await checkExecutionEnvironment(plan, flags)).action, "execute");
+    assert.equal((await checkExecutionEnvironment(plan, {...flags, currentReasoning: "high"})).action, "decision-required");
+    await assert.rejects(() => checkExecutionEnvironment(plan, {env, harness: "Codex CLI", fetchImpl}), {code: "INVALID_ARGUMENT"});
+});
+
 it("keeps nonmonotonic local rank authoritative without fetching points", async () => {
     const root = temporaryRepository([{model: "X", reasoning: "low"}, {model: "Y", reasoning: "max"},
         {model: "G", reasoning: "medium"}, {model: "Y", reasoning: "medium"}]);
     const {planPath} = makePlan(root, [{id: "WP1", title: "Local order"}], "user-input:local-order", {defaultModel: "G"});
     const plan = loadExecutionPlan({planPath, repoRoot: root});
     const fetchImpl = vi.fn().mockResolvedValue(leaderboardResponse([
-        {label: "Y (Max)", totalPoints: 25},
-        {label: "G (Medium)", totalPoints: 35},
-        {label: "Y (Medium)", totalPoints: 70},
+        {label: "Y (Max) — OpenCode", totalPoints: 25},
+        {label: "G (Medium) — OpenCode", totalPoints: 35},
+        {label: "Y (Medium) — OpenCode", totalPoints: 70},
     ]));
-    const labels = {requiredLabel: "G (Medium)", currentLabel: "Y (Medium)"};
+    const labels = {requiredLabel: "G (Medium) — OpenCode", currentLabel: "Y (Medium) — OpenCode"};
     const stronger = await checkExecutionEnvironment(plan, {currentModel: "Y", currentReasoning: "max", ...labels, fetchImpl});
     assert.equal(stronger.sufficient, true);
     assert.equal(stronger.source, "flags");
@@ -724,8 +735,8 @@ it("compares external pairs in one fresh read with the two-point boundary", asyn
     const root = temporaryRepository();
     const {planPath} = makePlan(root, [{id: "WP1", title: "External"}]);
     const plan = loadExecutionPlan({planPath, repoRoot: root});
-    const rows = (score) => [{label: "GPT 5.6 Sol (Medium)", totalPoints: 35}, {label: "Z (Max)", totalPoints: score}];
-    const labels = {requiredLabel: "GPT 5.6 Sol (Medium)", currentLabel: "Z (Max)"};
+    const rows = (score) => [{label: "GPT 5.6 Sol (Medium) — OpenCode", totalPoints: 35}, {label: "Z (Max) — OpenCode", totalPoints: score}];
+    const labels = {requiredLabel: "GPT 5.6 Sol (Medium) — OpenCode", currentLabel: "Z (Max) — OpenCode"};
     const fetchImpl = vi.fn().mockResolvedValueOnce(leaderboardResponse(rows(33)))
         .mockResolvedValueOnce(leaderboardResponse(rows(32.99)));
     const first = await checkExecutionEnvironment(plan, {currentModel: "Z", currentReasoning: "max", ...labels, fetchImpl});
@@ -734,7 +745,7 @@ it("compares external pairs in one fresh read with the two-point boundary", asyn
     assert.equal(first.profileSource, "flags");
     assert.equal(first.tolerance, 2);
     assert.equal(first.required.totalPoints, 35);
-    assert.equal(first.current.label, "Z (Max)");
+    assert.equal(first.current.label, "Z (Max) — OpenCode");
     const second = await checkExecutionEnvironment(plan, {env: {OPENCODE_SESSION_MODEL: "Z", OPENCODE_SESSION_VARIANT: "max"}, ...labels, fetchImpl});
     assert.equal(second.sufficient, false);
     assert.equal(second.profileSource, "session-env");
@@ -750,11 +761,11 @@ it("asks rather than guessing on reasoning, unknown or shared labels and network
     const root = temporaryRepository();
     const {planPath} = makePlan(root, [{id: "WP1", title: "Gaps"}]);
     const plan = loadExecutionPlan({planPath, repoRoot: root});
-    const required = {label: "GPT 5.6 Sol (Medium)", totalPoints: 35};
-    const external = {label: "Z (Max)", totalPoints: 40};
+    const required = {label: "GPT 5.6 Sol (Medium) — OpenCode", totalPoints: 35};
+    const external = {label: "Z (Max) — OpenCode", totalPoints: 40};
     const labels = {requiredLabel: required.label, currentLabel: external.label};
     for (const [rows, options] of [[[external], labels], [[required], labels], [[required, {...external, label: "Z"}], labels],
-        [[required, {...external, label: "Z (High)"}], labels], [[required, external], {...labels, currentLabel: required.label}]]) {
+        [[required, {...external, label: "Z (High) — OpenCode"}], labels], [[required, external], {...labels, currentLabel: required.label}]]) {
         const result = await checkExecutionEnvironment(plan, {currentModel: "Z", currentReasoning: "max", ...options,
             fetchImpl: async () => leaderboardResponse(rows)});
         assert.equal(result.action, "decision-required");
