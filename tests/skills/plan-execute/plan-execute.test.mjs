@@ -822,7 +822,7 @@ it("smoke-checks CLI admission sources and the three-option user question contra
     const root = temporaryRepository();
     const {planPath} = makePlan(root, [{id: "WP1", title: "CLI sources"}]);
     const base = [EXECUTE_SCRIPT, "check-environment", "--root", root, "--path", planPath];
-    const env = {...process.env, OPENCODE_SESSION_MODEL: "openai/gpt-5.6-sol", OPENCODE_SESSION_VARIANT: "medium"};
+    const env = {OPENCODE_SESSION_MODEL: "openai/gpt-5.6-sol", OPENCODE_SESSION_VARIANT: "medium"};
     const automatic = spawnSync(process.execPath, base, {env, encoding: "utf8"});
     assert.equal(automatic.status, 0);
     assert.equal(JSON.parse(automatic.stdout).source, "session-env");
@@ -990,4 +990,23 @@ it("does not execute a ready plan withdrawn by an incomplete material revision",
         () => completeWorkPackage({repoRoot: root, planPath: created.planPath, wpId: "WP1", evidence: "passed"}),
         (error) => error instanceof StoreError && error.code === "PLAN_NOT_READY",
     );
+});
+
+it("rechecks the active Codex turn before accepting a WP attestation", async () => {
+    const root = temporaryRepository();
+    const {planPath} = makePlan(root, [{id: "WP1", title: "Runtime"}]);
+    const plan = loadExecutionPlan({planPath, repoRoot: root});
+    const env = {CODEX_HOME: root, CODEX_THREAD_ID: crypto.randomUUID()};
+    const dir = path.join(root, "sessions/2026/12/12");
+    fs.mkdirSync(dir, {recursive: true});
+    const file = path.join(dir, `rollout-today-${env.CODEX_THREAD_ID}.jsonl`);
+    const start = {type: "event_msg", payload: {type: "task_started", turn_id: "a"}};
+    const context = {type: "turn_context", payload: {turn_id: "a", model: "openai/gpt-5.6-sol", effort: "medium"}};
+    fs.writeFileSync(file, [start, context].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    const result = await checkExecutionEnvironment(plan, {env});
+    assert.equal(result.source, "codex-turn-context");
+    assert.equal(result.sufficient, true);
+    fs.appendFileSync(file, JSON.stringify({...context, payload: {...context.payload, effort: "high"}}));
+    await assert.rejects(() => checkExecutionEnvironment(plan, {env, userAttested: true,
+        attestedWp: "WP1", attestedModel: context.payload.model, attestedReasoning: "medium"}), /changed/u);
 });

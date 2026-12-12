@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import {detectSessionProfile} from "../../_shared/scripts/session-profile.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
 import {assertPersistentAgentPath, resolvePersistentAgentRoot} from "../../_shared/scripts/artifact-path.mjs";
 import {compareFreshProfiles} from "../../_shared/scripts/model-leaderboard.mjs";
@@ -121,8 +122,7 @@ export function selectNextWorkPackage(plan) {
     };
 }
 
-export const SESSION_MODEL_ENV = "OPENCODE_SESSION_MODEL";
-export const SESSION_REASONING_ENV = "OPENCODE_SESSION_VARIANT";
+export {SESSION_MODEL_ENV, SESSION_REASONING_ENV} from "../../_shared/scripts/session-profile.mjs";
 
 const DECISION_OPTIONS = Object.freeze(["change-profile", "user-attested", "stop"]);
 
@@ -189,12 +189,10 @@ export async function checkExecutionEnvironment(plan, {
     }
     const labels = hasRequiredLabel ? {required: requiredLabel.trim(), current: currentLabel.trim()} : null;
 
-    const envModel = typeof env?.[SESSION_MODEL_ENV] === "string" ? env[SESSION_MODEL_ENV].trim() : "";
-    const envReasoning = typeof env?.[SESSION_REASONING_ENV] === "string" ? env[SESSION_REASONING_ENV].trim() : "";
-    const model = hasModelFlag ? currentModel.trim() : envModel;
-    const reasoning = hasReasoningFlag ? currentReasoning.trim() : envReasoning;
+    const {model, reasoning, source: profileSource} = hasModelFlag
+        ? {model: currentModel.trim(), reasoning: currentReasoning.trim(), source: "flags"}
+        : detectSessionProfile(env);
     const observed = model && reasoning ? {model, reasoning} : null;
-    const profileSource = hasModelFlag ? "flags" : "session-env";
 
     if (userAttested) {
         return attestExecutionEnvironment(selection, probe, {

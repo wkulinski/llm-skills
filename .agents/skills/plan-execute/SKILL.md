@@ -8,6 +8,7 @@ shared_files:
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-routing-policy.md
   - _shared/references/task-plan-contract.md
+  - _shared/scripts/session-profile.mjs
   - _shared/scripts/model-hierarchy.mjs
   - _shared/scripts/model-leaderboard.mjs
   - _shared/scripts/is-main-module.mjs
@@ -121,20 +122,27 @@ przed wartościami domyślnymi planu. Rozmiar jest informacją dla wykonawcy.
 Przed implementacją uruchom preflight. Profil bieżącej sesji
 ustal w tej kolejności i użyj pierwszej dostępnej metody:
 
-1. **Środowisko sesji (preferowane, OpenCode).** Wywołaj helper bez flag:
+1. **Automatyczne wykrywanie przed każdym WP.** Wywołaj helper bez flag:
 
    ```bash
    node <skill_dir>/scripts/execute.mjs check-environment \
      --path ./docs/plans/<plan-id>.md
    ```
 
-   Helper sam odczytuje `OPENCODE_SESSION_MODEL` i `OPENCODE_SESSION_VARIANT`,
-   które w każdym wywołaniu bash agenta ustawia projektowy plugin
-   `./.opencode/plugins/session-model-env.js`. Wynik ma
-   `source: "session-env"` dla lokalnego porównania.
+   Wspólny helper rozpoznaje OpenCode (plugin, `session-env`), Codex
+   (aktywna tura wątku, `codex-turn-context`) i Claude Code (bieżące
+   wywołanie Bash, `claude-tool-use`). Diagnostykę uruchamiaj bezpośrednio
+   w powłoce agenta:
 
-2. **Jawny override.** Gdy harness nie eksportuje tych zmiennych, ale znasz
-   dokładny profil (np. znasz flagi CLI harnessa albo prowadzisz diagnostykę),
+   ```bash
+   node <skills_root>/_shared/scripts/session-profile.mjs detect
+   ```
+
+   Tylko `detected` oznacza kompletną parę. Przy `partial` lub `unknown`
+   nie uzupełniaj jej ustawieniami domyślnymi ani danymi agenta nadrzędnego.
+
+2. **Jawny override.** Jeśli automatyczny odczyt zawiódł i masz potwierdzenie
+   dokładnego profilu dla bieżącego wywołania,
    podaj obie wartości:
 
    ```bash
@@ -145,7 +153,7 @@ ustal w tej kolejności i użyj pierwszej dostępnej metody:
 
    Wynik lokalnego porównania ma `source: "flags"`.
 
-Nie szukaj tożsamości bieżącego modelu w logach, bazie sesji ani w sieci.
+Tylko helper może odczytywać metadane bieżącej sesji. Nie przeszukuj samodzielnie logów, bazy sesji ani sieci.
 Nie zgaduj reasoning ani pozycji profilu.
 
 Automatyczna bramka ma dwie rozłączne gałęzie:
@@ -179,8 +187,8 @@ Automatyczna bramka ma dwie rozłączne gałęzie:
 
   Helper pobiera ranking ponownie, sprawdza obie etykiety w jednym odczycie,
   bierze z niego punkty i przepuszcza `currentPoints >= requiredPoints - 2`.
-  Wynik ma `source: "leaderboard"` oraz `profileSource: "session-env"` albo
-  `"flags"`. Gdy nie potrafisz jednoznacznie sparować któregoś profilu, nie
+  Wynik ma `source: "leaderboard"` oraz `profileSource` wskazujące źródło
+  wykrytego profilu lub `"flags"`. Gdy nie potrafisz jednoznacznie sparować któregoś profilu, nie
   zgaduj: potraktuj to jak `decision-required` i zapytaj użytkownika.
   Helper nie zapisuje rankingu ani cache.
 
@@ -245,8 +253,7 @@ cp <skill_dir>/model-hierarchy.json.dist .agents/config/model-hierarchy.json
 W OpenCode projekt powinien mieć także plugin
 `./.opencode/plugins/session-model-env.js` (część tego katalogu skills), żeby
 metoda 1 działała bez pytań do użytkownika; plugin wymaga restartu OpenCode po
-dodaniu. Kontrakt zmiennych opisuje nagłówek tego pluginu. W innym harnessie metoda 2 i
-atestacja użytkownika pozostają dostępne bez pluginu.
+dodaniu. Kontrakt zmiennych opisuje nagłówek tego pluginu. Codex i Claude Code nie wymagają tego pluginu.
 
 Szablon pozostaje zwykłym JSON-em i zamiast komentarzy używa pól `_comment`.
 
@@ -331,9 +338,9 @@ check-environment — porównaj bieżący profil z wymaganiem WP
 complete — ustaw pointer na jawnie wskazany plan i przekaż ukończenie WP do task-plan
 ```
 
-`check-environment` przyjmuje profil z pierwszej dostępnej metody:
-`OPENCODE_SESSION_MODEL`/`OPENCODE_SESSION_VARIANT` (`source: "session-env"`),
-flag `--current-model`/`--current-reasoning` (`source: "flags"`). Lokalna
+`check-environment` używa obu jawnych flag `--current-model` i
+`--current-reasoning` (`source: "flags"`) lub automatycznie wykrywa profil
+przez `session-profile.mjs`, gdy pominięto obie flagi. Lokalna
 hierarchia jest nadrzędna; wyłącznie profil zewnętrzny korzysta ze świeżego
 rankingu (`source: "leaderboard"`) z etykietami `--required-label` i
 `--current-label` wskazanymi przez agenta. Jawna atestacja `--user-attested` wymaga

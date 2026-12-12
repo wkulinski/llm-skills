@@ -234,8 +234,8 @@ requiring the plan/execution or QA configuration checked by `verify`.
 - Before executing a plan, validate it through the task-plan validator, then run
   plan-execute `check-environment` for the selected WP and require `action: execute`,
   `sufficient: true` (or the explicit one-WP user attestation).
-- For planning/execution, inspect `OPENCODE_SESSION_MODEL` and
-  `OPENCODE_SESSION_VARIANT` in an agent shell call.
+- For planning/execution, run `node .agents/skills/_shared/scripts/session-profile.mjs detect`
+  in the agent shell and inspect the [session profile](CONFIGURATION.md#session-model-environment).
 - Before QA/commit, validate the project-specific QA matrix through the qa-run
   workflow.
 

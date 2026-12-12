@@ -197,7 +197,24 @@ remain the procedural owners.
 
 ### Session model environment
 
-The delivered `.opencode/plugins/session-model-env.js` exposes the active profile
+Run `node .agents/skills/_shared/scripts/session-profile.mjs detect` directly
+in the agent shell. Before each WP, `plan-execute check-environment` uses the
+same detector unless both current-profile flags are supplied. Detection does
+not rank models. A partial or unknown result still requires a decision.
+
+- Codex uses `CODEX_THREAD_ID` (fallback `CODEX_SESSION_ID`) to locate one
+  rollout under `$CODEX_HOME/sessions` (default `~/.codex/sessions`). The
+  latest turn context must match the open task.
+- Claude Code uses `CLAUDE_CODE_SESSION_ID` under `$CLAUDE_CONFIG_DIR/projects`
+  (default `~/.claude/projects`). On Linux it matches the parent Bash command
+  from procfs to one pending tool call in the session or its subagents.
+  Run Node directly. Wrappers, unavailable transcripts or conflicting effort
+  settings can prevent detection. `CLAUDE_EFFORT` alone supplies only reasoning.
+- Both adapters rely on local runtime formats. They inspect a bounded tail
+  of session files in memory and emit only profile fields. Mixed harness
+  identifiers disable automatic detection. No transcript is sent over the network.
+
+For OpenCode, the delivered `.opencode/plugins/session-model-env.js` exposes the active profile
 to **agent shell calls**:
 
 | Variable | Meaning |
