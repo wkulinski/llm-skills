@@ -34,14 +34,15 @@ Ustawić status issue w GitHub Projects v2 na podstawie bieżącego brancha, num
 3. Uruchom skrypt:
    - `<skill_dir>/scripts/set-status.mjs --status "<STATUS>"`
    - Opcjonalnie: `--issue <ID>`, `--project-number <NUM>`, `--field <NAZWA>`
-4. Jeśli skrypt zwraca błąd, zinterpretuj kod wyjścia i **zawsze** uruchom skrypt ponownie z uzupełnionymi danymi (bez ręcznego “rzeźbienia”). Skrypt rozpoznaje lokalne aliasy statusów, np. `In progress` → `W trakcie`, `Ready` → `Do wzięcia`, `Done` → `Ukończone`.
+4. Jeśli issue nie należy do projektu i nie podano `--project-number`, skrypt sprawdza projekty powiązane z repozytorium. Przy zerowej liczbie projektów zwraca kod 0 i `skipped: true`. Zgłoś pominięcie i kontynuuj workflow bez ponawiania operacji ani pytania o projekt. Błąd odczytu pozostaje błędem.
+5. Jeśli skrypt zwraca błąd, zinterpretuj kod wyjścia i **zawsze** uruchom skrypt ponownie z uzupełnionymi danymi (bez ręcznego “rzeźbienia”). Skrypt rozpoznaje lokalne aliasy statusów, np. `In progress` → `W trakcie`, `Ready` → `Do wzięcia`, `Done` → `Ukończone`.
 
 ## Interpretacja kodów wyjścia i retry
 - `3` brak numeru issue: spróbuj ustalić issue przez MCP (`mcp__github__search_issues` w repo, użyj słów z ostatniego subject). Jeśli 1 wynik → uruchom skrypt z `--issue`. Jeśli wiele/brak → dopytaj użytkownika.
-- `4` issue nie jest w projekcie i brak `--project-number`: ustal projekt (MCP nie obsługuje Projects v2). Użyj `gh project list --owner <OWNER>` i jeśli jest jedna pozycja → wybierz ją, w przeciwnym razie dopytaj. Następnie uruchom skrypt z `--project-number`.
+- `4` repozytorium ma powiązane projekty, ale issue nie należy do żadnego. Sprawdź `gh repo view --json projectsV2`. Jeśli jest jeden powiązany projekt, ponów z jego `--project-number`. Przy wielu dopytaj użytkownika.
 - `5` issue jest w wielu projektach: poproś użytkownika o numer projektu i uruchom skrypt z `--project-number`.
 - `6` issue nie jest w wybranym projekcie i nie udało się dodać: dopytaj o właściwy numer projektu albo upewnij się, że issue istnieje w repo, po czym uruchom skrypt ponownie.
-- `7` brak pola/opcji statusu albo nieprawidłowy numer projektu: sprawdź pola `gh project field-list <PROJECT_NUMBER> --owner <OWNER>` i uruchom skrypt z `--field <NAZWA>` oraz poprawnym `--status`, jeśli potrzeba. Gdy nadal niejasne → dopytaj użytkownika.
+- `7` przy błędzie odczytu projektów sprawdź dostęp i ponów po usunięciu przyczyny. Inne przyczyny to brak pola/opcji statusu albo nieprawidłowy numer projektu: sprawdź pola `gh project field-list <PROJECT_NUMBER> --owner <OWNER>` i uruchom skrypt z `--field <NAZWA>` oraz poprawnym `--status`, jeśli potrzeba. Gdy nadal niejasne → dopytaj użytkownika.
 - `8` brak statusu: ustal oczekiwany status z kontekstu rozmowy albo dopytaj użytkownika i uruchom skrypt z `--status`.
 
 ## Dobór statusu (proste mapowanie)
@@ -62,5 +63,5 @@ Skrypt próbuje kolejno:
 Skrypt sam próbuje ustalić owner/repo, numer issue i projekt. Jeśli danych brakuje lub jest konflikt, wypisze komunikat, na podstawie którego dopytasz użytkownika.
 
 ## Format odpowiedzi
-- Wynik: status ustawiony / brak danych do ustalenia.
+- Wynik: status ustawiony / pominięty z powodu braku projektu / brak danych do ustalenia.
 - Uwagi: czego brakuje lub co wymaga decyzji użytkownika.

@@ -52,6 +52,7 @@ Zautomatyzować start pracy nad issue: ustalenie numeru issue, utworzenie/checko
      - jeśli użyto `--issue-number`, przekaż ten numer,
      - w przeciwnym razie użyj numeru z outputu skryptu (`Issue #<ID> ready on branch ...`).
    - Jeśli nie da się jednoznacznie ustalić numeru issue, pozwól `$gh-issue-status-set` użyć własnych heurystyk i ewentualnie dopytać.
+   - Gdy skrypt zwraca `skipped: true` (CLI wypisuje „Pominięto zmianę statusu” z kodem 0), repozytorium i issue nie mają powiązanych projektów. To sukces kroku statusu. Poinformuj o pominięciu i kontynuuj zgodnie z krokiem 4.
    - Jeśli ustawienie statusu się nie powiedzie: nie ukrywaj błędu, zwróć użytkownikowi jawny komunikat (status nieustawiony + przyczyna), ale pozostaw informację, że branch/issue start zostały wykonane.
 
 4. Dopiero po sukcesie skryptu startowego **i** `$gh-issue-status-set` można
@@ -143,7 +144,7 @@ Jeśli użytkownik podał `--issue-number`, a issue nie istnieje lub jest zamkni
 - `16` wybrano `other` → agent otrzymuje instrukcję użytkownika bez automatycznej operacji.
 
 ## Format odpowiedzi
-- Wynik: issue + branch utworzone/przełączone, status ustawiony.
+- Wynik: issue + branch utworzone/przełączone, status ustawiony lub pominięty z powodu braku projektu.
 - Następny krok: po obu sukcesach pokaż `Czy utworzyć plan wykonawczy?` z
   opcjami `Utwórz plan wykonawczy` i `Nie teraz`; tylko pierwsza uruchamia
   `$task-plan`, a druga kończy workflow bez planu.

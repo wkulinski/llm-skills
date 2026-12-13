@@ -146,6 +146,35 @@ describe("gh-issue-status-set", () => {
         expect(result.stderr).toContain("Nieprawidłowy numer projektu");
     });
 
+    it.each([
+        [0, "0", 0],
+        [0, "1", 4],
+        [0, "", 7],
+        [0, "null", 7],
+        [1, "0", 7],
+    ])("handles repository project lookup (exit %i, count %j) with code %i", (status, stdout, code) => {
+        const execCommand = (command, args) => {
+            expect([command, ...args.slice(0, 2)]).toEqual(["gh", "api", "graphql"]);
+            if (args.some(arg => arg.includes("projectItems"))) {
+                return {status: 0, stdout: ""};
+            }
+            expect(args).toContain(".data.repository.projectsV2.totalCount");
+            return {status, stdout, stderr: status ? "Access denied" : ""};
+        };
+        const result = runIssueStatusSet([
+            "--issue", "12", "--owner", "acme", "--repo", "demo", "--status", "In progress",
+        ], {execCommand});
+
+        expect(result.code).toBe(code);
+        if (code === 0) {
+            expect(result.skipped).toBe(true);
+            expect(result.stdout).toContain("Pominięto zmianę statusu issue #12");
+        }
+        if (status) {
+            expect(result.stderr).toContain("Access denied");
+        }
+    });
+
     it("runs gh outside a repository when owner, repo and issue are explicit", () => {
         const outside = realpathSync(mkdtempSync(path.join(os.tmpdir(), "set-status-outside-")));
         try {
@@ -154,7 +183,7 @@ describe("gh-issue-status-set", () => {
             const workDirectory = path.join(outside, "work");
             mkdirSync(binDirectory);
             mkdirSync(workDirectory);
-            writeFileSync(path.join(binDirectory, "gh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$PWD" "$1" >> ${JSON.stringify(logFile)}\n`, "utf8");
+            writeFileSync(path.join(binDirectory, "gh"), `#!/usr/bin/env bash\nprintf '%s %s\\n' "$PWD" "$1" >> ${JSON.stringify(logFile)}\nif [[ "$*" == *projectsV2* ]]; then echo 1; fi\n`, "utf8");
             chmodSync(path.join(binDirectory, "gh"), 0o755);
 
             const result = spawnSync(process.execPath, [
@@ -167,7 +196,7 @@ describe("gh-issue-status-set", () => {
 
             expect(result.status, result.stderr).toBe(4);
             expect(result.stderr).toContain("nie jest w żadnym ProjectV2");
-            expect(readFileSync(logFile, "utf8")).toBe(`${workDirectory} api\n`);
+            expect(readFileSync(logFile, "utf8")).toBe(`${workDirectory} api\n`.repeat(2));
         } finally {
             rmSync(outside, {force: true, recursive: true});
         }
