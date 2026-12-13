@@ -4,8 +4,8 @@ import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {beforeAll, describe, expect, it} from "vitest";
-import {available, required, reason, fixture, rawDocker, v2Fixture, git} from "../../fixtures/multienv/docker-integration.mjs";
+import {beforeAll, describe, expect, it, vi} from "vitest";
+import {available, required, reason, slowDockerTest, fixture, rawDocker, v2Fixture, git} from "../../fixtures/multienv/docker-integration.mjs";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createCommands} from "../../../.agents/skills/_shared/scripts/multienv/commands.mjs";
 
@@ -37,6 +37,38 @@ describe.skipIf(!available && !required)(`engine Docker integration${reason}`, {
         } finally { rmSync(root, {recursive: true, force: true}); }
     });
 
+    it("checks service env files introduced only by a named variant", async () => {
+        const f = await v2Fixture(), dev = f.v2Data.stack.kinds.dev;
+        f.v2Data.database.templatePasswordEnvironment = "BUILD_ONLY";
+        dev.variants = {extra: {composeFiles: ["extra.yaml"]}};
+        writeFileSync(path.join(f.worktree, "extra.yaml"), "services:\n  database:\n    env_file: [extra.env]\n");
+        writeFileSync(path.join(f.worktree, "extra.env"), "EXTRA=valid\n");
+        const check = () => createEngine(normalizeConfiguration(f.v2Data), {
+            managementRoot: f.root, callerRoot: f.worktree,
+            execute: (command, args, options) => command === "gh" ? Promise.resolve({code: 0}) : f.modules.exec.exec(command, args, options),
+        }).run("checkConfig");
+        await expect(check()).rejects.toThrow("env_file must be declared");
+        dev.environmentFiles = ["extra.env"];
+        await expect(check()).resolves.toMatchObject({status: "ok"});
+    });
+
+    it("lets Compose decode generated issue values even with a shell collision", async () => {
+        const f = await v2Fixture(), title = "C:\\cache";
+        f.v2Data.stack.kinds.dev.environmentFiles = ["generated.env"];
+        const config = normalizeConfiguration(f.v2Data, {projectHooks: {environmentFiles: () => ({"generated.env": {ISSUE_TITLE: title}})}});
+        const {commands, docker} = createEngine(config, {managementRoot: f.root, callerRoot: f.worktree}).modules;
+        const [file] = commands.renderEnvironmentFiles({worktree: f.worktree, issue: 7, images: {}});
+        writeFileSync(file.filename, file.content);
+        writeFileSync(path.join(f.worktree, "compose.yaml"), f.v2Compose.replace("      DB_PASS:", `      ISSUE_TITLE: \${ISSUE_TITLE}\n      DB_PASS:`));
+        try {
+            for (const value of [void 0, "shell"]) {
+                vi.stubEnv("ISSUE_TITLE", value);
+                const model = await docker.composeModel(f.worktree, 7, "dev", false);
+                expect(model.services.database.environment.ISSUE_TITLE).toBe(title);
+            }
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it("labels extra issue services without changing the base and blocks a different database on scale", async () => {
         const f = await v2Fixture();
         f.v2Data.stack.kinds.dev.variants = {extra: {composeFiles: ["extra.yaml"]}};
@@ -60,7 +92,73 @@ describe.skipIf(!available && !required)(`engine Docker integration${reason}`, {
         await expect(engine.run("compose", "dev", ["scale", "database=1"], {variant: "extra"})).rejects.toThrow("committed expectations");
     });
 
-    it("WP4 discovers private storage, refuses conflicting generations and preserves external data on destroy", async () => {
+    it("executes app and node from CI with local caches and a local-only logging service", async () => {
+        const f = await v2Fixture();
+        const services = {};
+        const volumes = {};
+        for (const name of ["app", "node"]) {
+            const cache = f.project + "-" + name;
+            f.volumes.add(cache);
+            rawDocker("volume", "create", cache);
+            volumes[name] = {external: true, name: cache};
+            services[name] = {image: "busybox:1.37.0-musl", command: ["sleep", "600"], init: true};
+        }
+        const ci = f.v2Compose.replace("      - archive_store:/archive", "").replace("  archive_store: {}", "");
+        writeFileSync(path.join(f.worktree, "compose.yaml"), ci);
+        writeFileSync(path.join(f.worktree, "ci.yaml"), JSON.stringify({services: {...services, web: {image: "busybox:1.37.0-musl"}}}));
+        services.app.volumes = ["app:/cache"];
+        services.node.volumes = ["node:/cache"];
+        services.logging = {...services.app, volumes: ["archive_store:/logs"]};
+        writeFileSync(path.join(f.worktree, "local.yaml"), JSON.stringify({services, volumes: {...volumes, archive_store: {}}}));
+        f.v2Data.stack.kinds.dev.composeFiles = {local: ["compose.yaml", "local.yaml"], ci: ["compose.yaml", "ci.yaml"]};
+        const engine = createEngine(normalizeConfiguration(f.v2Data), {managementRoot: f.root, callerRoot: f.worktree, execute: f.modules.exec.exec});
+        await engine.run("up", 7);
+        for (const service of ["app", "node"]) {
+            const result = await engine.run("compose", "dev", ["exec", "-T", service, "test", "-d", "/cache"], {mode: "ci"});
+            expect(result.code).toBe(0);
+        }
+    });
+
+    it("confirms local storage and CI-only services for exec without authorizing changed mounts", async () => {
+        const f = await v2Fixture();
+        const cache = f.project + "-cache", local = path.join(f.worktree, "compose.yaml"), ci = path.join(f.worktree, "ci.yaml");
+        f.volumes.add(cache);
+        rawDocker("volume", "create", cache);
+        const base = f.v2Compose.replace("      - archive_store:/archive", "      - archive_store:/archive\n      - cache:/cache")
+            + "\n  cache: {external: true, name: " + cache + "}\n";
+        writeFileSync(local, base);
+        const selected = f.v2Compose.replace("      - archive_store:/archive", "").replace("  archive_store: {}", "")
+            .replace("services:", "services:\n  web: {image: busybox:1.37.0-musl}");
+        writeFileSync(ci, selected);
+        f.v2Data.stack.kinds.dev.composeFiles.ci = ["ci.yaml"];
+        const effects = [];
+        const engine = createEngine(normalizeConfiguration(f.v2Data), {managementRoot: f.root, callerRoot: f.worktree,
+            execute(command, args, options) {
+                if (options?.stdio === "inherit") { effects.push(args); }
+                return f.modules.exec.exec(command, args, options);
+            }});
+        await engine.run("up", 7);
+        const invoke = (...args) => engine.run("compose", "dev", args, {mode: "ci"});
+        const exec = () => invoke("exec", "-T", "database", "true");
+        await expect(exec()).resolves.toMatchObject({code: 0});
+        const overlay = effects[0].find(arg => arg.includes("multienv-variant-"));
+        expect(overlay).toBeTruthy();
+        expect(existsSync(overlay)).toBe(false);
+        for (const change of [base.replace("cache:/cache", "cache:/other"), base.replace(cache, "unknown-cache")]) {
+            writeFileSync(local, change);
+            await expect(exec()).rejects.toThrow("volume mismatch");
+        }
+        writeFileSync(local, base);
+        writeFileSync(ci, selected.replace("web: {", "web: {labels: {'" + f.configuration.labelPrefix + "installation': 'foreign'}, "));
+        await expect(exec()).rejects.toThrow("ownership labels");
+        writeFileSync(ci, base.replace(cache, f.project + "_pg_store"));
+        await expect(exec()).rejects.toThrow("volume purpose");
+        await expect(invoke("up", "-d")).rejects.toThrow("volume purpose");
+        await expect(invoke("run", "--rm", "database", "true")).rejects.toThrow("volume purpose");
+        expect(effects).toHaveLength(1);
+    });
+
+    slowDockerTest("WP4 discovers private storage, refuses conflicting generations and preserves external data on destroy", async () => {
         const f = await v2Fixture(), engine = f.v2Engine;
         const shared = `${f.project}-external-cache`; f.volumes.add(shared);
         rawDocker("volume", "create", shared);
@@ -115,7 +213,7 @@ describe.skipIf(!available && !required)(`engine Docker integration${reason}`, {
             expect(existsSync(path.join(root, ".worktree"))).toBe(false);
         } finally { rmSync(root, {recursive: true, force: true}); }
     });
-    it("A1/A4/A5 starts the declared database, copies the published template on first up and preserves both volumes on a wrong existing mount", async () => {
+    slowDockerTest("A1/A4/A5 starts the declared database, copies the published template on first up and preserves both volumes on a wrong existing mount", async () => {
         const f = await fixture({templates: true}); const template = await f.engine.run("templateBuild", "HEAD", "dev");
         f.modules.registry.writeConfig(f.paths, {tailscaleEnabled: false, memoryWarnMb: Number.MAX_SAFE_INTEGER});
         const result = await f.engine.run("up", 7);

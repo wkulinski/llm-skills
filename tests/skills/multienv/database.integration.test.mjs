@@ -2,7 +2,7 @@ import {appendFileSync, readdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {beforeAll, describe, expect, it, vi} from "vitest";
-import {available, required, reason, fixture, git, rawDocker, v2Fixture} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, required, reason, slowDockerTest, fixture, git, rawDocker, v2Fixture} from "../../fixtures/multienv/docker-integration.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
@@ -23,7 +23,7 @@ function probe(f, host, password) {
 describe.skipIf(!available && !required)(`engine database integration${reason}`, {timeout: 300_000}, () => {
     beforeAll(() => { if (!available) { throw new Error(`MULTIENV_REQUIRE_DOCKER=1${reason}`); } });
 
-    it("WP4 compares the application against committed v2 expectations and preserves data on mismatch", async () => {
+    slowDockerTest("WP4 compares the application against committed v2 expectations and preserves data on mismatch", async () => {
         const f = await v2Fixture(), engine = f.v2Engine;
         const composeFile = path.join(f.worktree, "compose.yaml"), original = f.v2Compose;
         await engine.run("up", 7);
@@ -40,7 +40,7 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
         expect((await query("SELECT value FROM retained")).stdout).toBe("keep");
     });
 
-    it("A1 resumes an interrupted copy without discarding the completed generation", async () => {
+    slowDockerTest("A1 resumes an interrupted copy without discarding the completed generation", async () => {
         let interrupt = true;
         let imageMissing = true;
         const f = await fixture({templates: true, execute: async (command, args, options) => {
@@ -74,7 +74,7 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
         expect(query.stdout).toBe("copied-row");
     });
 
-    it("A2/A6 verifies TCP passwords even when the local socket trusts the role", async () => {
+    slowDockerTest("A2/A6 verifies TCP passwords even when the local socket trusts the role", async () => {
         const f = await fixture({templates: true});
         await f.engine.run("up", 7);
         const id = (await ownedDatabase(f)).stdout;
@@ -91,7 +91,7 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
         expect(state(f).stage).toBe("credentials-pending");
     });
 
-    it.each([applicationPassword, templatePassword])("A2 rejects a reachable foreign database before authenticating (%s)", async password => {
+    slowDockerTest.each([applicationPassword, templatePassword])("A2 rejects a reachable foreign database before authenticating (%s)", async password => {
         let foreign;
         const f = await fixture({templates: true, host: "foreign-database", execute: async (command, args, options) => {
             if (args.includes("postgresql-client") && !foreign) {
@@ -128,7 +128,7 @@ describe.skipIf(!available && !required)(`engine database integration${reason}`,
         expect((await f.modules.docker.inspectVolume(database(f))).volume).toEqual(before);
     });
 
-    it("A6 recovers a legacy volume with a confirmed copy and refuses an empty volume", async () => {
+    slowDockerTest("A6 recovers a legacy volume with a confirmed copy and refuses an empty volume", async () => {
         const f = await fixture({templates: true});
         const template = await f.engine.run("templateBuild", "HEAD", "dev");
         const labels = {[`${f.configuration.labelPrefix}issue`]: "7", "com.docker.compose.project": f.project, "com.docker.compose.volume": "pg_store"};

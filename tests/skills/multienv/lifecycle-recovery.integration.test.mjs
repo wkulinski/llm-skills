@@ -3,7 +3,7 @@ import {existsSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
-import {available, required, reason, fixture, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, required, reason, slowDockerTest, fixture, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
 
 const children = [];
 afterEach(async () => {
@@ -39,7 +39,7 @@ const database = f => `${f.project}_pg_store`;
 const record = f => f.modules.registry.findEnvironment(f.modules.registry.readRegistry(f.paths), 7);
 
 describe.skipIf(!available && !required)(`lifecycle crash recovery${reason}`, {timeout: 300_000}, () => {
-    it.each(["container", "volume", "network", "registry"])(
+    slowDockerTest.each(["container", "volume", "network", "registry"])(
         "resumes destroy after %s removal and keeps the published source template", async resource => {
             const f = await fixture({templates: true});
             const template = await f.engine.run("templateBuild", "HEAD", "dev");
@@ -58,7 +58,7 @@ describe.skipIf(!available && !required)(`lifecycle crash recovery${reason}`, {t
             expect((await f.modules.docker.inspectVolume(template.volume)).volume).toEqual(source);
         });
 
-    it.each(["copy:before", "copy:after", "marker:after"])(
+    slowDockerTest.each(["copy:before", "copy:after", "marker:after"])(
         "resumes up after SIGKILL at %s and preserves completed database data", async boundary => {
             const f = await fixture({templates: true});
             await f.engine.run("templateBuild", "HEAD", "dev");

@@ -15,6 +15,26 @@ const observe = (id, fail = false) => command(id, "devDependencies", [process.ex
 `, "{managementRoot}"]);
 
 describe("configured project commands", {timeout: 30_000}, () => {
+    it.each([false, true])("protects the external cache binding in seed mode=%s", async seed => {
+        const f = await projectRuntime({hooks: {module: "hook.mjs"},
+            commands: [{id: "cache", operation: "initializeCaches", mode: "hook", hook: "cache"}]});
+        writeFileSync(path.join(f.root, "hook.mjs"), "export async function cache({volumeAt, variables}) { await volumeAt(variables.service, variables.target, {externalCache: true}); }");
+        const binding = f.configuration.database.kinds.dev;
+        const key = seed ? "template-data" : binding.volumeKey;
+        const name = seed ? f.configuration.templateVolumeName("dev", "a".repeat(64)) : f.configuration.projectName(7, "dev") + "_" + key;
+        const model = {services: {app: {volumes: [{type: "volume", source: "cache", target: "/cache"}]},
+            db: {volumes: [{type: "volume", source: key, target: binding.mountPath}]}},
+        volumes: {[key]: {name, external: seed}, cache: {name: "shared-cache", external: true}}};
+        const run = (service = "app", target = "/cache") => f.engine.modules.commands.run("initializeCaches", {variables: {service, target}, paths: f.engine.paths, worktree: f.root, kind: "dev",
+            ...(seed ? {issue: null, templateVolume: name} : {issue: 7}), composeModel: async () => model});
+        await run();
+        if (seed) { await expect(run("db", binding.mountPath)).rejects.toThrow("external cache"); }
+        model.volumes.cache.external = false;
+        await expect(run()).rejects.toThrow("external cache");
+        model.volumes.cache = {name, external: true};
+        await expect(run()).rejects.toThrow("volume purpose");
+    });
+
     it("runs standard Composer before Yarn with the project argv/user and ordinary readiness paths", async () => {
         const {commands} = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"}, installers: {
             yarn: {service: "app", user: "123:456", args: ["yarn", "install", "--immutable"]},

@@ -7,6 +7,22 @@ import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
 
 const operationKind = {devDependencies: "dev", testDependencies: "test", migrateDatabase: "dev"};
 
+async function checkServiceFiles(docker, configuration, root, issue, kind, edgeEnabled, mode, environmentFiles) {
+    const checked = new Set(configuration.stack.environmentFiles[kind].map(file => path.resolve(root, file)));
+    const variants = Object.keys(configuration.stack.kinds?.[kind]?.variants ?? {}).filter(name => name !== "_comment");
+    for (const variant of [undefined, ...variants]) {
+        const raw = await docker.composeModel(root, issue, kind, edgeEnabled,
+            {mode, variant, includeEnvironment: false, includeDatabase: false, environmentFiles, serviceFiles: true});
+        for (const service of Object.values(raw.services)) {
+            for (const file of service.env_file ?? []) {
+                if (!checked.has(path.resolve(root, file.path ?? file))) {
+                    throw new Error(`${kind} ${mode}${variant ? " variant " + variant : ""} Compose service env_file must be declared in environmentFiles.`);
+                }
+            }
+        }
+    }
+}
+
 function checkStack(configuration, model, issue, kind, description) {
     for (const [role, service] of Object.entries(configuration.stack.services[kind])) {
         if (configuration.version === 2 && kind === "test" && role === "web" && !configuration.stack.kinds.test?.services?.web) { continue; }
@@ -82,6 +98,9 @@ export async function checkConfiguration({docker, commands, edge, git, callerRoo
                 const modes = configuration.stack.composeFiles[kind].ci.length ? ["local", "ci"] : ["local"];
                 for (const mode of modes) {
                     const description = `${kind} ${mode}${edgeEnabled ? " with edge" : ""}`;
+                    if (configuration.database?.kinds[kind]?.template) {
+                        await checkServiceFiles(docker, configuration, callerRoot, issue, kind, edgeEnabled, mode, environmentFiles);
+                    }
                     const model = await docker.composeModel(callerRoot, issue, kind, edgeEnabled,
                         {mode, profiles: configuration.stack.profiles[kind], includeEnvironment: false, includeDatabase: false, environmentFiles});
                     checkStack(configuration, model, issue, kind, description);

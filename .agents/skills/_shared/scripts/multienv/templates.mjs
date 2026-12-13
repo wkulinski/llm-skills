@@ -225,7 +225,7 @@ export function createTemplates(dependencies, configuration) {
             await assertBuildStack(ops, composeArgs, commandEnv, worktree, binding, identity, resource);
             await compose(["up", "-d", "--wait", binding.service]);
             await dependencies.commands.run("templateSeed", {
-                paths, issue: null, worktree, kind: identity.kind, image, log, cold: !base,
+                paths, issue: null, worktree, kind: identity.kind, image, log, cold: !base, templateVolume: identity.volume,
                 compose, composeModel: async () => JSON.parse((await compose(["--profile", "*", "config", "--format", "json"], {log: undefined})).stdout),
                 environment: commandEnv, assertActive: assertLocksHeld,
                 variables: {projectName: project, templateAttempt: attempt.id},

@@ -2,6 +2,7 @@ import {cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, sy
 import path from "node:path";
 import process from "node:process";
 import {renderTemplate} from "./config.mjs";
+import {assertVolumePurposes} from "./postgresql.mjs";
 import {createHooks} from "./hooks.mjs";
 import {createEvidence, dependencyUser} from "./evidence.mjs";
 
@@ -66,7 +67,7 @@ export function createCommands(dependencies, configuration) {
         };
         const hookContext = {issue: context.issue ?? null, kind: context.kind ?? null, step: command.id,
             worktree: context.worktree, managementRoot, log: context.log, variables,
-            volumeAt: async (service, target) => {
+            volumeAt: async (service, target, {externalCache = false} = {}) => {
                 ensureActive();
                 const model = context.composeModel ? await context.composeModel()
                     : await dependencies.docker.composeModel(context.worktree, context.issue, context.kind, context.edgeEnabled ?? false,
@@ -76,6 +77,13 @@ export function createCommands(dependencies, configuration) {
                 const mount = mounts[0], definition = model.volumes?.[mount?.source];
                 if (mounts.length !== 1 || mount.type !== "volume" || mount.read_only || !definition?.name) {
                     throw new Error(`Expected one writable named volume for ${service}:${target}.`);
+                }
+                if (externalCache) {
+                    if (!definition.external || context.issue === null && !context.templateVolume) {
+                        throw new Error("Expected an independent external cache.");
+                    }
+                    assertVolumePurposes(configuration, model, context.issue, context.kind, context.templateVolume);
+                    if (definition.name === context.templateVolume) { throw new Error("Template data cannot be used as an external cache."); }
                 }
                 return definition.name;
             },
@@ -152,18 +160,22 @@ export function createCommands(dependencies, configuration) {
     async function prepareFiles(context, step = direct) {
         await run("prepareFiles", context, step);
     }
+    function projectEnvironment(context) {
+        const mapping = configuration.projectEnvironmentFiles(Object.freeze({...values(context), title: context.title ?? "",
+            edgeEnabled: Boolean(context.edgeEnabled), runtimeMode: context.runtimeMode ?? "full"}));
+        if (!mapping || typeof mapping !== "object" || Array.isArray(mapping) || typeof mapping.then === "function") {
+            Promise.resolve(mapping).catch(() => { return; });
+            throw new Error("Adapter environmentFiles must return a synchronous path-to-values mapping.");
+        }
+        return mapping;
+    }
     function* renderEnvironmentFiles(context) {
         const naming = configuration.naming;
         const files = naming.environmentFile({issue: context.issue, edgeEnabled: context.edgeEnabled, appImage: context.images.dev ?? "",
             appImageTest: context.images.test ?? "", defaultUri: context.edgeEnabled && context.nodeName ? naming.tailnetAddress(context.nodeName, context.issue) : naming.localAddress(context.issue),
             title: context.title ?? "", runtimeMode: context.runtimeMode ?? "full"});
         if (configuration.projectEnvironmentFiles) {
-            const mapping = configuration.projectEnvironmentFiles(Object.freeze({...values(context), title: context.title ?? "",
-                edgeEnabled: Boolean(context.edgeEnabled), runtimeMode: context.runtimeMode ?? "full"}));
-            if (!mapping || typeof mapping !== "object" || Array.isArray(mapping) || typeof mapping.then === "function") {
-                Promise.resolve(mapping).catch(() => { return; });
-                throw new Error("Adapter environmentFiles must return a synchronous path-to-values mapping.");
-            }
+            const mapping = projectEnvironment(context);
             for (const [relative, entries] of Object.entries(mapping)) {
                 if (!relative || path.isAbsolute(relative) || /[\\\x00-\x1f]/.test(relative) || relative.split("/").some(part => !part || part === "." || part === "..")
                     || !entries || typeof entries !== "object" || Array.isArray(entries)) { throw new Error("Invalid adapter environment file mapping."); }
@@ -207,5 +219,5 @@ export function createCommands(dependencies, configuration) {
         return commands.length > 0 && commands.every(command => command.evidence?.readyFiles.length > 0
             && command.evidence.readyFiles.every(relative => existsSync(path.join(worktree, relative))));
     }
-    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, renderEnvironmentFiles, readyFiles, invalidateDependencies: evidence.invalidate};
+    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, renderEnvironmentFiles, projectEnvironment, readyFiles, invalidateDependencies: evidence.invalidate};
 }

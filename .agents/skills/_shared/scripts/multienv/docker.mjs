@@ -5,9 +5,9 @@ import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import {parseEnv} from "node:util";
-import {composeOperation, composeSelection, composeInvocation as buildComposeInvocation} from "./compose-invocation.mjs";
+import {templatePasswordKeys, composeOperation, composeSelection, composeInvocation as buildComposeInvocation} from "./compose-invocation.mjs";
 import {renderTemplate} from "./config.mjs";
-import {applicationConnection, applicationNetwork, assertApplicationConnection, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {assertVolumePurposes, applicationConnection, applicationNetwork, assertApplicationConnection, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 import {isComposePortConflict} from "./compose.mjs";
 import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
 
@@ -50,12 +50,40 @@ export function createDocker(dependencies, configuration) {
         includeDatabase = true, ...options} = {}) {
         const selection = composeSelection(configuration, {worktree, issue, kind, edgeEnabled, ...options});
         if (options.envFile !== undefined && !existsSync(path.resolve(worktree, options.envFile))) { throw new Error("Missing explicit Compose env-file."); }
-        selection.environmentFiles = selection.environmentFiles.filter(existsSync);
-        const values = {};
-        for (const filename of selection.environmentFiles) { Object.assign(values, parseEnv(readFileSync(filename, "utf8"))); }
+        // Ownership comes from the adapter. Values must come from the selected
+        // files, including the temporary ones rendered by check-config.
+        const generated = issue !== null && configuration.projectEnvironmentFiles
+            ? dependencies.commands.projectEnvironment({worktree, issue, kind, edgeEnabled}) : {};
+        // A service env_file still reads the original input when --env-file
+        // replaces it for interpolation. Check both sets before even a preview.
+        const reserved = templatePasswordKeys(configuration, kind);
+        if (reserved.size) {
+            const files = configuration.stack.environmentFiles[kind].map(file => path.resolve(worktree, file));
+            for (const filename of new Set([...files, ...selection.environmentFiles])) {
+                if (!existsSync(filename)) { continue; }
+                const source = readFileSync(filename, "utf8");
+                for (const match of source.matchAll(/^\s*(?:export\s+)?([\w]+)\s*(?:[=:]|$)/gm)) {
+                    if (reserved.has(match[1])) { throw new Error("Reserved template password in Compose environment file."); }
+                }
+            }
+        }
+        const values = {}, projectValues = {};
+        const present = [];
+        for (const [index, filename] of selection.environmentFiles.entries()) {
+            if (!existsSync(filename)) { continue; }
+            present.push(filename);
+            const entries = parseEnv(readFileSync(filename, "utf8"));
+            Object.assign(values, entries);
+            if (index === 0 && options.envFile !== undefined) { continue; }
+            const relative = configuration.stack.environmentFiles[kind][index];
+            for (const key of Object.keys(generated[relative] ?? {})) {
+                if (Object.hasOwn(entries, key)) { projectValues[key] = entries[key]; }
+            }
+        }
+        selection.environmentFiles = present;
         const runtime = issue !== null && includeEnvironment ? readEnvironmentOverlay(worktree, issue, kind)?.filename : null;
         const database = issue !== null && includeDatabase ? readDatabaseOverlay(worktree, issue, kind) : null;
-        return buildComposeInvocation(configuration, selection, {environment: process.env, values,
+        return buildComposeInvocation(configuration, selection, {environment: process.env, values, projectValues,
             environmentOverlay: runtime ? options.variantOverlay ?? runtime : null, databaseOverlay: database?.filename, extraEnvironment: env,
             attempt: database ? attemptToken({installationId: database.generation.installationId, id: database.generation.attemptId}) : null,
             uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000});
@@ -112,9 +140,9 @@ export function createDocker(dependencies, configuration) {
     }
 
     async function withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run) {
-        if (!options.variant) { return run(options); }
+        if (!options.variant && options.mode !== "ci") { return run(options); }
         const current = readEnvironmentOverlay(worktree, issue, kind);
-        const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false});
+        const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false, includeDatabase: false});
         // Only the base issue model is prepared and available to teardown.
         const base = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false});
         for (const [type, select] of [["volume", privateComposeVolumes], ["network", privateComposeNetworks]]) {
@@ -125,12 +153,32 @@ export function createDocker(dependencies, configuration) {
         }
         if (!current) { return run(options); }
         const {overlay, identity} = current;
+        const labels = resourceLabels(identity);
+        const assertCompatible = (definition, expected) => {
+            const actual = definition.labels ?? {};
+            if (Object.entries(expected).some(([key, value]) => Object.hasOwn(actual, key) && actual[key] !== value)
+                || actual[configuration.labelPrefix + "template"]) {
+                throw new Error("Conflicting Compose ownership labels.");
+            }
+        };
+        const services = {};
+        for (const [name, service] of Object.entries(source.services)) {
+            const database = name === configuration.stack.services[kind].database && readDatabaseOverlay(worktree, issue, kind);
+            const expected = database ? resourceLabels({...database.generation, role: "database-task"}) : labels;
+            assertCompatible(service, expected);
+            services[name] = overlay.services[name] ?? {labels};
+        }
+        const networks = {};
+        for (const [name, network] of privateComposeNetworks(configuration, source, issue, kind)) {
+            assertCompatible(network, labels);
+            networks[name] = overlay.networks[name] ?? {labels};
+        }
+        const sameKeys = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key));
+        if (sameKeys(services, overlay.services) && sameKeys(networks, overlay.networks)) { return run(options); }
+        Object.assign(overlay, {services, networks});
         const directory = mkdtempSync(path.join(tmpdir(), "multienv-variant-"));
         try {
             const variantOverlay = path.join(directory, "environment.json");
-            for (const name of Object.keys(source.services)) {
-                if (!Object.hasOwn(overlay.services, name)) { overlay.services[name] = {labels: resourceLabels(identity)}; }
-            }
             writeFileSync(variantOverlay, JSON.stringify(overlay), {mode: 0o600});
             return await run({...options, variantOverlay});
         } finally { rmSync(directory, {recursive: true, force: true}); }
@@ -149,10 +197,16 @@ export function createDocker(dependencies, configuration) {
         if (issue === null && starting && configuration.version === 2 && configuration.database) {
             const model = await composeModel(worktree, issue, variantKind, edgeEnabled, modelOptions);
             assertApplicationConnection(dependencies.git, configuration, worktree, model, variantKind);
+            assertVolumePurposes(configuration, model, issue, variantKind);
         }
         if (!help && (mutating || action === "exec") && issue !== null) {
             const teardown = dependencies.teardown;
-            if (action === "exec") { await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions); }
+            if (action === "exec") {
+                if (configuration.version === 2) {
+                    await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {executing: true, ...modelOptions});
+                }
+                await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions);
+            }
             else {
                 const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {starting, ...modelOptions});
                 if (action === "up") {
@@ -231,11 +285,11 @@ export function createDocker(dependencies, configuration) {
 
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
-    async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, ...options} = {}) {
+    async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, serviceFiles = false, ...options} = {}) {
         const invocation = composeInvocation(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options, env});
         let result;
         try {
-            result = await exec("docker", ["compose", ...invocation.args, "config", "--format", "json"], {
+            result = await exec("docker", ["compose", ...invocation.args, "config", "--format", "json", ...(serviceFiles ? ["--no-env-resolution"] : [])], {
                 cwd: worktree, env: invocation.env, allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }

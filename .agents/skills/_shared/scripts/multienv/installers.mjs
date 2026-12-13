@@ -70,11 +70,17 @@ export function qualifyComposer({root, runtime}) {
         && !Object.values(manifest.repositories ?? {}).some(item => item.type === "path");
 }
 
+// Legacy TEST fixtures depend on the autoloader alone. Installer output
+// validation below deliberately requires additional metadata.
+export function composerAutoloadPresent(root) {
+    return regular(root, "vendor/autoload.php");
+}
+
 export function composerReady({root, worktree, runtime}) {
     const lock = json(worktree, "composer.lock");
     const dev = runtime?.environment?.COMPOSER_NO_DEV === "1" ? [] : lock["packages-dev"] ?? [];
     const needsRuntime = [...(lock.packages ?? []), ...dev].some(pkg => pkg.name === "symfony/runtime");
-    return regular(root, "vendor/autoload.php") && regular(root, "vendor/composer/installed.json")
+    return composerAutoloadPresent(root) && regular(root, "vendor/composer/installed.json")
         && (!needsRuntime || regular(root, "vendor/autoload_runtime.php"));
 }
 

@@ -5,7 +5,7 @@ import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {promisify} from "node:util";
-import {afterEach, expect, vi} from "vitest";
+import {afterEach, expect, it, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {exec as executeProcess} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
@@ -13,6 +13,8 @@ import {unusedPortBase} from "./ports.mjs";
 
 const probe = spawnSync("docker", ["compose", "version"], {encoding: "utf8"});
 export const available = probe.status === 0, required = process.env.MULTIENV_REQUIRE_DOCKER === "1";
+// The Docker CI job opts into the slow scenarios. Local runs can use the same flag.
+export const slowDockerTest = required ? it : it.skip;
 export const reason = available ? "" : ` — Docker Compose unavailable: ${probe.error?.message ?? probe.stderr?.trim() ?? probe.status}`;
 const fixtures = [];
 export const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();

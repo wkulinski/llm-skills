@@ -69,6 +69,55 @@ it("selects named variants and explicit env input through the public CLI", () =>
     expect(trace.image).toBe("image:custom");
 });
 
+it("previews only structural arguments without exposing values, including on failure", () => {
+    const f = mainFixture(), marker = "secret-marker";
+    const file = "operator's file.env";
+    writeFileSync(path.join(f.root, file), `SECRET=${marker}\n`);
+    const args = ["exec", "-e", `NAME=${marker}`, "app", "bin/console", "--password", marker, `--password=${marker}`, "two words"];
+    const run = (options, command = args) => spawnSync(process.execPath, [cli, "compose", "--env", "test", ...options, "--", ...command],
+        {cwd: f.root, env: f.env, encoding: "utf8"});
+    const preview = run(["--dry-run", "--env-file", file]);
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain("docker compose -f ");
+    expect(preview.stdout).toContain("--project-name example-main-test exec -e '***' app bin/console --password '***' '--password=***'");
+    expect(preview.stdout).toContain("operator'\\''s file.env");
+    const command = ["run", "--rm", "app", marker];
+    const implicit = run(["--dry-run"], command);
+    expect(implicit.status, implicit.stderr).toBe(0);
+    expect(implicit.stdout).toContain("run --rm app '***'");
+    expect(implicit.stdout + implicit.stderr).not.toContain(marker);
+    const error = run(["--dry-run", "--variant", marker]);
+    expect(error.status).toBe(1);
+    expect(preview.stdout + preview.stderr + error.stdout + error.stderr).not.toContain(marker);
+    expect(existsSync(f.env.TRACE)).toBe(false);
+    expect(existsSync(path.join(f.root, ".worktree"))).toBe(false);
+    expect(run([], command).status).toBe(0);
+    expect(JSON.parse(readFileSync(f.env.TRACE)).args.slice(-command.length)).toEqual(command);
+    const actual = run(["--env-file", file]);
+    expect(actual.status, actual.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(f.env.TRACE)).args.slice(-args.length)).toEqual(args);
+});
+
+it("uses the adapter's own keys and the selected files for issue interpolation", async () => {
+    const f = mainFixture();
+    const data = JSON.parse(readFileSync(f.config));
+    data.stack.kinds.dev.environmentFiles.push(".env.worktree.local");
+    writeFileSync(f.config, JSON.stringify(data));
+    writeFileSync(path.join(f.root, "hooks.mjs"), `export const environmentFiles = v => ({
+        ".env.worktree.local": {WEB_PORT: v["port.http"], ADDRESS: v.defaultUri, HOST_BIND_IP: "127.0.0.1"}
+    });`);
+    const {loadProjectConfiguration} = await import("../../../.agents/skills/_shared/scripts/multienv/config.mjs");
+    const configuration = await loadProjectConfiguration(f.config, {managementRoot: f.root});
+    const engine = createEngine(configuration, {managementRoot: f.root, callerRoot: f.root});
+    writeFileSync(path.join(f.root, ".env.worktree.local"), "WEB_PORT=20070\nADDRESS=https://edge\nHOST_BIND_IP=127.0.0.1\nOTHER=file\nAPP_IMAGE=image:issue\n");
+    try {
+        for (const key of ["WEB_PORT", "ADDRESS", "HOST_BIND_IP", "OTHER", "APP_IMAGE"]) { vi.stubEnv(key, "shell"); }
+        const {env} = engine.modules.docker.composeInvocation(f.root, 7, "dev", true);
+        for (const key of ["WEB_PORT", "ADDRESS", "HOST_BIND_IP"]) { expect(env).not.toHaveProperty(key); }
+        expect(env).toMatchObject({OTHER: "shell", APP_IMAGE: "image:issue"});
+    } finally { vi.unstubAllEnvs(); }
+});
+
 it("streams before exit, passes stdin and stderr, and returns the child's code", async () => {
     const f = mainFixture();
     const child = spawn(process.execPath, parameters(f), {cwd: f.root, env: {...f.env, PROBE: "stream"}, stdio: "pipe"});
@@ -105,6 +154,24 @@ it("rejects Compose model overrides before launching Docker", () => {
     expect(existsSync(f.env.TRACE)).toBe(false);
 });
 
+it.each(["dev", "test"])("guards the %s service file even with explicit interpolation", async kind => {
+    const base = syntheticConfiguration();
+    const files = [".env." + kind, ".env.local"];
+    const f = await projectRuntime({stack: {environmentFiles: {...base.stack.environmentFiles, [kind]: files}}});
+    const key = f.configuration.database.kinds[kind].template.passwordEnvironment;
+    const invocation = options => f.engine.modules.docker.composeInvocation(f.root, null, kind, false, {projectName: "main", ...options});
+    for (const input of [...files, "explicit.env"]) {
+        for (const name of [...files, "explicit.env"]) {
+            writeFileSync(path.join(f.root, name), name === input ? "export " + key + "=sentinel\n" : "OTHER=value\n");
+        }
+        expect(() => invocation({envFile: "explicit.env"})).toThrow("Reserved template password");
+        if (input !== "explicit.env") { expect(() => invocation({})).toThrow("Reserved template password"); }
+        expect(f.execute).not.toHaveBeenCalled();
+    }
+    writeFileSync(path.join(f.root, "explicit.env"), "OTHER=valid");
+    expect(invocation({envFile: "explicit.env"}).args).toContain(path.join(f.root, "explicit.env"));
+});
+
 it("protects public issue execution and refuses overlay/ownership/generation changes before effects", async () => {
     const f = await projectRuntime(); await f.prepare(); await f.engine.run("up", 7);
     const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
@@ -135,6 +202,20 @@ it("protects public issue execution and refuses overlay/ownership/generation cha
             for (const [id, container] of f.fake.containers) { container.Config.Labels = {...originalLabels.get(id)}; }
         }
     }
+});
+
+it("previews stopped TEST without acquiring a runtime lease or preparing dependencies", async () => {
+    const f = await projectRuntime();
+    await f.prepare();
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    const before = f.record();
+    f.execute.mockClear();
+    const result = await engine.run("compose", "test", ["exec", "-T", "app", "tool", "private"], {dryRun: true});
+    expect(result.preview).toContain("exec -T app tool '***'");
+    expect(result.preview).not.toContain("private");
+    expect(f.execute.mock.calls.filter(([cmd]) => cmd === "docker")).toHaveLength(0);
+    expect(f.record()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, "var/agent/environment-test.compose.json"))).toBe(false);
 });
 
 it("shows Compose help without preparing TEST and activates it for program help", async () => {
@@ -257,6 +338,9 @@ it("launches the exact constructor selection for eight issue contexts", async ()
                 f.engine.modules.registry.writeConfig(f.engine.paths, {tailscaleEnabled: edge});
                 f.execute.mockClear();
                 const expected = engine.modules.docker.composeInvocation(f.worktree, 7, kind, edge, {mode});
+                const preview = await engine.run("compose", kind, ["ps"], {mode, dryRun: true});
+                expect(preview.preview).toBe(["docker", "compose", ...expected.args, "ps"].join(" "));
+                expect(f.execute.mock.calls.some(([cmd]) => cmd === "docker")).toBe(false);
                 await engine.run("compose", kind, ["ps"], {mode});
                 const calls = f.execute.mock.calls.filter(([command, , options]) => command === "docker" && options.stdio === "inherit");
                 expect(calls).toHaveLength(1);

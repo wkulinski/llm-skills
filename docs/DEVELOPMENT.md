@@ -42,6 +42,11 @@ Save it under `var/agent/cache/` and run
 Such a result reports `scope=partial` and does not replace the full QA required
 before a commit.
 
+Local runs skip the slowest Multienv Docker scenarios, even when selecting a
+single file. To include them and require Docker as in CI, run
+`MULTIENV_REQUIRE_DOCKER=1 npm run test:integration -- tests/skills/multienv`.
+Replace the directory with a test file to narrow the run.
+
 Instruction-only changes to skill roots, shared references or native role
 adapters select `INSTRUCTIONS_CHANGED` in the catalog matrix, which runs the
 existing description, shared-file, inventory and scout-adapter contracts.
