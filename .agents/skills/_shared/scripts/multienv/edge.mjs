@@ -1,6 +1,7 @@
 import {lstatSync, realpathSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
+import {protectComposeEnvironment} from "./compose-invocation.mjs";
 import {renderTemplate} from "./config.mjs";
 
 export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, configuration) {
@@ -26,11 +27,12 @@ export function createEdge({exec: {exec}, docker, git, naming, lock, registry}, 
         if (!info?.isFile() || realpathSync(file) !== file) {
             throw new Error(`Invalid edge Compose file: ${file}.`);
         }
-        const env = {...process.env, [declaration.configEnvironment]: directory ?? configDirectory(paths)};
+        const env = {...process.env, [declaration.configEnvironment]: directory ?? configDirectory(paths), ...options.env};
+        protectComposeEnvironment(configuration, env);
         delete env.COMPOSE_PROJECT_NAME;
         const topology = !renderModel && configuration.version === 2 ? await validateModel(paths) : declaration;
         const project = renderModel ? [] : ["--project-name", topology.projectName];
-        return exec("docker", ["compose", "-f", file, ...project, ...args], {cwd: paths.main, env, ...options});
+        return exec("docker", ["compose", "-f", file, ...project, ...args], {cwd: paths.main, ...options, env});
     }
 
     async function validateModel(paths, {create = true} = {}) {

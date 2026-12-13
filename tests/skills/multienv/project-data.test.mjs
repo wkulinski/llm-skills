@@ -6,6 +6,7 @@ import {loadProjectConfiguration, normalizeConfiguration} from "../../../.agents
 import {createCommands} from "../../../.agents/skills/_shared/scripts/multienv/commands.mjs";
 import {applicationConnection, databaseBinding, expectedConnection, verifyCredentials} from "../../../.agents/skills/_shared/scripts/multienv/postgresql.mjs";
 import {createTeardown, privateComposeVolumes} from "../../../.agents/skills/_shared/scripts/multienv/teardown.mjs";
+import {createResources} from "../../../.agents/skills/_shared/scripts/multienv/resources.mjs";
 import {createEdge} from "../../../.agents/skills/_shared/scripts/multienv/edge.mjs";
 
 const roots = [];
@@ -134,6 +135,27 @@ it("reads independent committed expectations and refuses a different application
     expect(execute).not.toHaveBeenCalled();
 });
 
+it("removes the template password from edge render and operation", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-edge-")); roots.push(root);
+    writeFileSync(path.join(root, "edge.yaml"), "");
+    const config = databaseConfig();
+    const settings = {...config, database: {kinds: {dev: {template: {passwordEnvironment: "EDGE_TEST_SECRET"}}}},
+        edge: {composeFile: "edge.yaml", configEnvironment: "EDGE_DIRECTORY"}};
+    const edgeModel = {name: "edge", services: {proxy: {volumes: [{type: "bind", source: root}, {type: "volume", source: "state"}],
+        networks: {edge: {}}}}, volumes: {state: {name: "state"}}, networks: {edge: {name: "edge"}}};
+    const exec = vi.fn(async () => ({stdout: JSON.stringify(edgeModel)}));
+    const edge = createEdge({exec: {exec}, git: {safeDirectory: () => root}}, settings);
+    vi.stubEnv("EDGE_TEST_SECRET", "synthetic");
+    try { await edge.stopEdge({main: root}); }
+    finally { vi.unstubAllEnvs(); }
+    expect(exec.mock.calls.at(-1)[1]).toContain("stop");
+    expect(exec.mock.calls[0][1]).toContain("config");
+    for (const [, , {env}] of exec.mock.calls) {
+        expect(env).not.toHaveProperty("EDGE_TEST_SECRET");
+        expect(env.EDGE_DIRECTORY).toBe(root);
+    }
+});
+
 it("derives one edge web alias and target port and refuses ambiguity", () => {
     const config = {...databaseConfig(), edge: {}, features: {edge: true}};
     const edge = createEdge({exec: {}, docker: {}, git: {}, naming: config.naming, lock: {}, registry: {}}, config);
@@ -141,6 +163,40 @@ it("derives one edge web alias and target port and refuses ambiguity", () => {
     expect(edge.webTarget(compose, 7, {network: "shared-edge"})).toBe("http://i7-web:80");
     compose.services.web.ports.push({target: 8080});
     expect(() => edge.webTarget(compose, 7, {network: "shared-edge"})).toThrow("Ambiguous");
+});
+
+it("limits CI reuse of local-only services and volumes to the recorded exec generation", async () => {
+    const config = databaseConfig(), selected = model(), local = model(), project = config.projectName(7, "dev");
+    const identity = {role: "environment", installationId: "owner", attemptId: "runtime", kind: "dev", issue: 7};
+    const resources = createResources({}, config);
+    const volume = project + "_logs";
+    local.services.logs = {volumes: [{type: "volume", target: "/logs", source: "logs"}]};
+    local.volumes.logs = {name: volume};
+    const attempt = {...identity, attemptId: "logs"};
+    const environment = {worktree: "/fixture", runtimeResources: {dev: identity},
+        privateResources: {dev: {version: 1, project, identity, model: {
+            services: {db: local.services.db}, volumes: Object.fromEntries(privateComposeVolumes(config, local, 7, "dev")),
+        }}},
+        attempts: {logs: {identity: attempt, volume, generation: {name: volume, createdAt: "original"}}}};
+    const container = {type: "container", id: "local", created: "start", value: {Name: "logs"},
+        labels: {...resources.resourceLabels(identity), "com.docker.compose.project": project, "com.docker.compose.service": "logs"}};
+    const storage = {type: "volume", id: volume, created: "original", value: {},
+        labels: {...resources.resourceLabels(attempt), "com.docker.compose.project": project}};
+    const teardown = createTeardown({exec: {exec: async (_, args) => ({code: 0, stdout: args[0] === "ps" ? "local" : ""})},
+        resources, naming: config.naming, signals: {assertLocksHeld: vi.fn()}, progress: {}, git: {managementPaths: () => ({})},
+        registry: {readRegistry: () => ({installationId: "owner"}), findEnvironment: () => environment},
+        docker: {composeModel: async () => selected, validateEnvironmentIdentity: async () => local,
+            inspectResource: async (type, id) => type === "container" ? container : id === volume ? storage : null}}, config);
+    const inspect = () => teardown.assertComposeProjectOwned("/fixture", 7, "dev", false, config, {executing: true, mode: "ci"});
+    await expect(inspect()).resolves.toHaveLength(2);
+    storage.created = "changed";
+    await expect(inspect()).rejects.toThrow("generation");
+    storage.created = "original";
+    storage.labels[config.labelPrefix + "installation"] = "foreign";
+    await expect(inspect()).rejects.toThrow("identity");
+    storage.labels[config.labelPrefix + "installation"] = "owner";
+    delete environment.privateResources.dev.model.volumes.logs;
+    await expect(inspect()).rejects.toThrow("Unrecorded");
 });
 
 it("authorizes variant storage from the selected model with separate local generation evidence", async () => {

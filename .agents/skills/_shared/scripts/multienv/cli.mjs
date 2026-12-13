@@ -12,7 +12,7 @@ const HELP = `Usage:
 Commands:
   init-config [--config <file.json>] [--namespace <name>]
   check-config
-  compose --env <dev|test> [--ci] [--variant logging] [--env-file <file>] -- <Compose arguments>
+  compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>
   prepare <issue> [--move-changes] [--branch <name>]
   up <issue> [--move-changes] [--branch <name>]
   down <issue>
@@ -42,7 +42,7 @@ Relative --config paths are resolved from the caller. --help works outside Git.
 
 const COMMANDS = {
     "init-config": {flags: ["namespace"]},
-    compose: {method: "compose", flags: ["env", "ci", "variant", "envFile"]},
+    compose: {method: "compose", flags: ["env", "ci", "variant", "envFile", "dryRun"]},
     "check-config": {method: "checkConfig", flags: []},
     prepare: {method: "prepare", flags: ["moveChanges", "branch"]},
     up: {method: "up", flags: ["moveChanges", "branch"]},
@@ -63,7 +63,7 @@ const COMMANDS = {
     edge: {method: "edgeControl", flags: []},
     "initialization-state": {flags: []},
 };
-const FLAGS = {"--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
+const FLAGS = {"--dry-run": "dryRun", "--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
     "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
 const VALUES = {"--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
 const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
@@ -109,7 +109,7 @@ function parse(args) {
         return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
     }
     if (command === "compose") {
-        if (rest.length || !["dev", "test"].includes(flags.env) || !toolArgs.length) { throw new Error("Use compose --env <dev|test> [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>."); }
+        if (rest.length || !["dev", "test"].includes(flags.env) || !toolArgs.length) { throw new Error("Use compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>."); }
         return {options, flags, command, toolArgs, rest, method: definition.method};
     }
     const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config", "check-config"].includes(command) ? [0] : [1];
@@ -162,6 +162,7 @@ export async function main(args = process.argv.slice(2)) {
         if (command === "compose") {
             const {env, ci, ...selection} = flags;
             const result = await engine.run("compose", env, toolArgs, {...selection, mode: ci ? "ci" : "local"});
+            if (selection.dryRun) { process.stdout.write(result.preview + "\n"); }
             return isAborted() ? abortExitCode() : result.code;
         }
         if (command === "agent-tool") {
@@ -197,6 +198,11 @@ export async function main(args = process.argv.slice(2)) {
         output(value);
         return 0;
     } catch (error) {
+        const separator = args.indexOf("--");
+        if ((separator < 0 ? args : args.slice(0, separator)).includes("--dry-run")) {
+            process.stderr.write("Cannot preview Compose command. Check the selection and arguments.\n");
+            return 1;
+        }
         if (error.gitUpdatePayload) { output(error.gitUpdatePayload); }
         const message = error.gitUpdatePayload?.git_update?.message ?? error.message;
         process.stderr.write(`${error.code === "ERR_MODULE_NOT_FOUND" ? "Multienv dependency or hook module is missing: " : ""}${message}\n`);

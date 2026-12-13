@@ -156,6 +156,21 @@ nazwa jednego zapisywalnego wolumenu z wybranego modelu. Podczas zasiewania
 odczytywany jest model stosu szablonu. Adapter zachowuje własne polecenia,
 obrazy, katalogi, użytkownika i prawa cache. Nie powtarza nazwy wolumenu.
 
+Przed utworzeniem cache lub zmianą praw użyj
+`await volumeAt(service, target, {externalCache: true})`. Ten tryb wymaga
+zewnętrznego montowania i odrzuca aliasy danych prywatnych, bazy i szablonu.
+Zwykły Compose wyklucza hasło szablonu także dla edge. Wpisz wszystkie
+pliki usług `env_file` do `environmentFiles`, także dla nazwanych wariantów.
+`check-config` sprawdza te deklaracje również dla wariantów. Jawny `--env-file` zastępuje
+pierwszy plik interpolacji, ale kontrola hasła nadal obejmuje pliki usług.
+Dodatkowe montowania `run` należy deklarować w modelu Compose.
+
+Po lokalnym starcie wybór CI korzysta z tymczasowych etykiet usług.
+Polecenie `exec` porównuje montowania wolumenów Dockera z jednym modelem.
+Ta kontrola nie obejmuje katalogów hosta montowanych przez `bind`.
+W TEST bez dziennika kroków standardowy Composer zachowuje ocenę na
+podstawie autoloadera i działających usług sprzed naprawy zależności.
+
 Kopia szablonu pomija kroki `cold` nawet po zmianie migracji.
 Dla starszego wolumenu silnik przed wykonaniem kroku potwierdza własność,
 nazwę i czas utworzenia. Uszkodzona mapa kroków zatrzymuje odzyskiwanie bazy.
@@ -433,7 +448,7 @@ w tym samym pliku zmieniają polecenia `edge enable` i `edge disable`.
 
 ## Wspólne uruchomienie Compose
 
-Publiczne wejście `compose --env <dev|test> [--ci] [--variant logging]
+Publiczne wejście `compose --env <dev|test> [--dry-run] [--ci] [--variant <nazwa>]
 [--env-file <plik>] -- <argumenty Compose>` korzysta z tego samego konstruktora
 co inspekcja modelu i operacje silnika. Komenda przekazuje stdin, stdout,
 stderr i terminal procesu wywołującego; wynik jest strumieniowany, a kod
@@ -447,13 +462,29 @@ nakładki tożsamości i generacji bazy. Wersja 1 zachowuje pełne jawne listy.
 Wybór `--env-file` zastępuje pierwszy bazowy plik env; pozostałe lokalne
 nakładki zachowują kolejność i pierwszeństwo. Jawny brakujący plik jest błędem.
 
-Jedyną listą czyszczonych nazw jest `stack.unsetEnvironment`. Obowiązuje
-w issue i głównym TEST. Główny DEV zachowuje zmienne powłoki; również jego
-jawny obraz z powłoki ma pierwszeństwo. Dla TEST konstruktor wybiera
-`<imageEnvironment>_TEST`, gdy taki wpis istnieje w scalonych plikach env,
-a w pozostałych przypadkach `imageEnvironment` danego rodzaju. Wybrany obraz
-trafia do zadeklarowanej nazwy zmiennej. Pozwala to skierować zapisane
-`APP_IMAGE_TEST` do `APP_IMAGE` używanego przez ten sam plik Compose.
+Opcję `--dry-run` podaj przed separatorem, np.
+`compose --env test --dry-run -- exec -T app bin/console about`.
+Na standardowym wyjściu otrzymasz jedno polecenie z dostępnymi plikami,
+projektem i profilami. Wartości opcji i argumenty aplikacji mogą być zastąpione
+przez `***`. Dla `run` podgląd maskuje wszystkie argumenty po nazwie usługi,
+ponieważ obraz może mieć własny `ENTRYPOINT`. Podgląd służy wyłącznie do sprawdzenia wyboru. Nie uruchamia
+Dockera ani TEST, nie tworzy brakujących nakładek i nie potwierdza uprawnień.
+Przy wykonaniu argumenty trafiają do procesu w oryginalnej postaci.
+Podawaj sekrety przez właściwe źródła konfiguracji, ponieważ argumenty
+samego wywołania mogą być widoczne na liście procesów systemu.
+
+W issue i głównym TEST obowiązuje lista `stack.unsetEnvironment`.
+W issue przy interpolacji Compose wartości pól generowanych przez adapter
+`environmentFiles` pochodzą z wybranych plików stosu. Dzięki temu zmienna
+powłoki nie zastępuje np. portu ani adresu środowiska. Lokalnie dodane
+wpisy spoza mapowania zachowują zwykłe reguły Compose.
+
+W głównym checkoucie dla każdej nazwy obrazu konstruktor najpierw sprawdza
+niepustą wartość powłoki, następnie wartość z plików. Dla TEST zmienna
+`<imageEnvironment>_TEST` ma pierwszeństwo przed `imageEnvironment`. Przy
+domyślnych nazwach wybór `APP_IMAGE_TEST` trafia do `APP_IMAGE` w Compose.
+W issue pierwszeństwo ma obraz z plików środowiska danego rodzaju.
+Gdy brak ustawień, obowiązuje wartość domyślna Compose.
 
 Moduł `hooks.module` podaje nazwy projektów głównego checkoutu przez
 `export const mainProjects = {dev: "example-dev", test: "example-test"}`.

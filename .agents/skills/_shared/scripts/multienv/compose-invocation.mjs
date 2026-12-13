@@ -1,16 +1,20 @@
 import path from "node:path";
 
+const takesValue = new Set(["--env", "-e", "--user", "-u", "--workdir", "-w", "--index", "--entrypoint",
+    "--cap-add", "--cap-drop", "--env-from-file", "--label", "-l", "--name", "--publish", "-p", "--pull",
+    "--volume", "-v", "--attach", "--no-attach", "--exit-code-from", "--scale", "--timeout", "-t", "--wait-timeout"]);
+
 // Compose stops parsing run/exec options at the service. In particular,
 // a program's own --help must retain the usual activation and ownership checks.
 function requestsHelp(action, args) {
-    const takesValue = new Set(["--env", "-e", "--user", "-u", "--workdir", "-w", "--index", "--entrypoint",
-        "--cap-add", "--cap-drop", "--env-from-file", "--label", "-l", "--name", "--publish", "-p", "--pull",
-        "--volume", "-v", "--attach", "--no-attach", "--exit-code-from", "--scale", "--timeout", "-t", "--wait-timeout"]);
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === "--") { return false; }
         if (arg === "--help" || arg === "-h") { return true; }
         if (!arg.startsWith("-") && ["exec", "run"].includes(action)) { return false; }
+        if (action === "run" && (/^--(?:volume|mount|volumes-from)(?:=|$)/.test(arg) || /^-[diTtPq]*v/.test(arg))) {
+            throw new Error("Additional Compose run mounts cannot be verified.");
+        }
         if (takesValue.has(arg)) { index++; }
     }
     return false;
@@ -44,6 +48,45 @@ export function composeOperation(args, {allowProfiles = false} = {}) {
     return {...operation, starting, mutating, observing, onDemand: action === "exec" || starting && !["create", "unpause"].includes(action)};
 }
 
+function shellWord(value) {
+    return /^[a-zA-Z0-9_./:@+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+const switches = new Set(["--", "-T", "-d", "-i", "-t", "--rm", "--no-deps", "--no-TTY", "--detach", "--interactive", "--privileged", "--tty"]);
+
+// Only exec guarantees an executable after the service. With run, an
+// image entrypoint can consume every subsequent word as application data.
+export function composePreview(invocation, {action, args}) {
+    if (!/^[a-z][a-z0-9-]*$/.test(action)) { throw new Error("Invalid Compose command."); }
+    const words = ["docker", "compose", ...invocation.args];
+    let index = 0;
+    while (args[index] !== action) {
+        words.push(args[index], "***");
+        index += 2;
+    }
+    words.push(action);
+    let structural = action === "exec" ? 2 : action === "run" ? 1 : 0;
+    for (index++; index < args.length; index++) {
+        const arg = args[index];
+        const flag = arg.split("=", 1)[0];
+        if (action === "run" && !structural) { words.push("***"); continue; }
+        if (takesValue.has(arg) || /^--[\w-]*(?:password|secret|token|key|credential)s?$/i.test(arg)) {
+            words.push(arg);
+            if (++index < args.length) { words.push("***"); }
+        } else if (arg === "--" || /^--[a-z][a-z0-9-]*$/i.test(flag) || /^-[a-z]$/i.test(arg)) {
+            words.push(arg === flag ? flag : flag + "=***");
+            if (arg === flag && !switches.has(arg)) { structural = 0; }
+        } else if (structural && /^[a-zA-Z0-9_./][a-zA-Z0-9_./:-]*$/.test(arg)) {
+            words.push(arg);
+            structural--;
+        } else {
+            words.push("***");
+            structural = 0;
+        }
+    }
+    return words.map(shellWord).join(" ");
+}
+
 // Pure selection shared by model inspection, protected operations and the public
 // launcher. Reading files and proving resource ownership remain with Docker.
 export function composeSelection(configuration, {worktree, kind, issue, edgeEnabled = false,
@@ -71,19 +114,40 @@ export function composeSelection(configuration, {worktree, kind, issue, edgeEnab
         project, main, kind};
 }
 
-export function composeInvocation(configuration, selection, {environment = {}, values = {},
+export function templatePasswordKeys(configuration, kind) {
+    const kinds = configuration.database?.kinds ?? {};
+    return new Set((kind ? [kinds[kind]] : Object.values(kinds)).map(binding => binding?.template?.passwordEnvironment).filter(Boolean));
+}
+
+export function protectComposeEnvironment(configuration, env, kind) {
+    const keys = templatePasswordKeys(configuration, kind);
+    if (!keys.size) { return; }
+    for (const key of keys) { delete env[key]; }
+    delete env.COMPOSE_ENV_FILES;
+    env.COMPOSE_DISABLE_ENV_FILE = "true";
+}
+
+export function composeInvocation(configuration, selection, {environment = {}, values = {}, projectValues = {},
     environmentOverlay, databaseOverlay, extraEnvironment = {}, attempt, uid = 1000, gid = 1000} = {}) {
     const {files, environmentFiles, profiles, project, main, kind} = selection;
     const env = {...environment};
+    // Let Compose decode its own env files without competing shell values.
+    if (!main) {
+        for (const key of Object.keys(projectValues)) { delete env[key]; }
+    }
     delete env.COMPOSE_PROJECT_NAME;
     if (!main || kind === "test") {
         for (const name of configuration.stack.unsetEnvironment) { delete env[name]; }
     }
     const imageKey = configuration.stack.imageEnvironment[kind];
-    const image = kind === "test" ? values[`${imageKey}_TEST`] ?? values[imageKey] : values[imageKey];
-    if (image && (!main || kind === "test" || !env[imageKey])) { env[imageKey] = image; }
+    const imageValue = key => (main ? env[key]?.trim() : projectValues[key]?.trim()) || values[key]?.trim();
+    const testKey = `${imageKey}_TEST`;
+    const image = kind === "test" ? imageValue(testKey) || imageValue(imageKey) : imageValue(imageKey);
+    if (image) { env[imageKey] = image; }
+    else if (!env[imageKey]?.trim()) { delete env[imageKey]; }
     if (attempt) { env[configuration.attemptEnvironment] = attempt; }
     Object.assign(env, {UID: String(uid), GID: String(gid)}, extraEnvironment, {COMPOSE_PROFILES: profiles.join(",")});
+    protectComposeEnvironment(configuration, env, kind);
     return {args: [...[...files, environmentOverlay, databaseOverlay].filter(Boolean).flatMap(file => ["-f", file]),
         ...environmentFiles.flatMap(file => ["--env-file", file]), "--project-name", project,
         ...profiles.flatMap(profile => ["--profile", profile])], env};

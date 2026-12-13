@@ -5,7 +5,7 @@ import {constants, existsSync} from "node:fs";
 import {createHash} from "node:crypto";
 
 import path from "node:path";
-import {databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
+import {assertVolumePurposes, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 
 
 export function privateComposeVolumes(configuration, model, issue, kind, description = kind) {
@@ -416,12 +416,25 @@ export function createTeardown(dependencies, configuration) {
 
     // Exec neither starts dependencies nor removes orphans. Its actual Docker target
     // is the selected existing container and the volumes already mounted by it.
+    // A CI selection may address a running local container. Confirm the whole
+    // set of mounts against one model, never a union of allowed volume names.
+    function matchesVolumes(model, service, actual) {
+        const mounts = model.services[service]?.volumes?.filter(mount => mount.type === "volume") ?? [];
+        return mounts.length === actual.length && new Set(actual.map(mount => mount.Destination)).size === actual.length
+            && actual.every(mount => mounts.filter(expected => expected.target === mount.Destination
+                && model.volumes?.[expected.source]?.name === mount.Name && mount.RW === !expected.read_only).length === 1);
+    }
+
     async function assertComposeExecOwned(worktree, issue, kind, edgeEnabled, args, policy, options = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         if (!state.installationId || !environment) { throw new Error("Compose requires a registered installation and environment."); }
         const service = execService(args);
-        const model = configuration.version === 2 ? await composeModel(worktree, issue, kind, edgeEnabled, options) : null;
+        let model = configuration.version === 2 ? await composeModel(worktree, issue, kind, edgeEnabled, options) : null;
+        if (model) {
+            if (!Object.hasOwn(model.services, service)) { throw new Error("Missing selected Compose exec service."); }
+            assertVolumePurposes(configuration, model, issue, kind, null, environment.privateResources?.[kind]?.model.volumes);
+        }
         const selected = await compose(worktree, issue, kind, edgeEnabled, ["ps", "-q", service], {...options, allowFailure: true, cleanup: true});
         if (selected.code !== 0 || !/^[a-f0-9]{12,64}$/.test(selected.stdout)) { throw new Error(`Cannot confirm Compose exec target: ${service}.`); }
         const container = await inspectResource("container", selected.stdout);
@@ -430,26 +443,43 @@ export function createTeardown(dependencies, configuration) {
         if (container.labels["com.docker.compose.project"] !== projectName(issue, kind)
             || container.labels["com.docker.compose.service"] !== service) { throw new Error("Compose exec target identity mismatch."); }
         if (hasResourceIdentity(container.labels)) { await assertCurrentGeneration(container, issue, state.installationId, environment, kind, model); }
+        const mounts = container.value.Mounts.filter(mount => mount.Type === "volume");
+        if (model && !matchesVolumes(model, service, mounts)) {
+            if (options.mode !== "ci") { throw new Error("Compose exec volume mismatch."); }
+            const local = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind]);
+            assertVolumePurposes(configuration, local, issue, kind, null, recordedResourceModel(configuration, environment, issue, kind).volumes);
+            if (!matchesVolumes(local, service, mounts)) { throw new Error("Compose exec local volume mismatch."); }
+            model = local;
+        }
         const targets = [container];
         const sharedVolumes = configuration.version === 2 ? Object.values(model.volumes ?? {})
             .filter(volume => volume.external).map(volume => volume.name) : policy.sharedVolumes;
-        for (const name of new Set(container.value.Mounts.filter(mount => mount.Type === "volume" && !sharedVolumes.includes(mount.Name)).map(mount => mount.Name))) {
+        for (const name of new Set(mounts.map(mount => mount.Name))) {
+            if (sharedVolumes.includes(name) && !model) { continue; }
             const volume = await inspectResource("volume", name);
             if (!volume) { throw new Error("Compose exec mount disappeared."); }
-            await assertOwnedResource(volume, issue, state.installationId, environment, model);
-            if (hasResourceIdentity(volume.labels)) { assertVolumeGeneration(volume, kind, environment); }
+            if (sharedVolumes.includes(name)) {
+                if (hasResourceIdentity(volume.labels) || volume.labels[configuration.labelPrefix + "issue"]
+                    || volume.labels[configuration.labelPrefix + "template"]) { throw new Error("Unexpected private exec volume."); }
+            } else {
+                await assertOwnedResource(volume, issue, state.installationId, environment, model);
+            }
             targets.push(volume);
         }
         for (const item of targets) {
             const current = await inspectResource(item.type, item.id);
             if (!current || !sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
+            if (item.type === "volume" && sharedVolumes.includes(item.id)) { continue; }
+            if (model && item.type === "container" && !matchesVolumes(model, service, current.value.Mounts.filter(mount => mount.Type === "volume"))) {
+                throw new Error("Compose exec mounts changed.");
+            }
             await assertOwnedResource(current, issue, state.installationId, environment, model);
         }
     }
 
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, ...options} = {}) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, executing = false, ...options} = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         const owner = state.installationId;
@@ -458,13 +488,37 @@ export function createTeardown(dependencies, configuration) {
         const model = starting
             ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, options)
             : await composeModel(worktree, issue, kind, edgeEnabled, options);
-        if (starting) { privateComposeVolumes(configuration, model, issue, kind); }
+        if (starting || executing) {
+            if (configuration.version === 2) {
+                assertVolumePurposes(configuration, model, issue, kind, null, environment.privateResources?.[kind]?.model.volumes);
+            }
+            privateComposeVolumes(configuration, model, issue, kind);
+        }
+        let local;
+        if (executing && options.mode === "ci" && configuration.version === 2 && identity) {
+            const saved = recordedResourceModel(configuration, environment, issue, kind);
+            local = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity);
+            assertVolumePurposes(configuration, local, issue, kind, null, saved.volumes);
+            for (const [name, volume] of privateComposeVolumes(configuration, local, issue, kind)) {
+                if (saved.volumes?.[name]?.name !== volume.name) { throw new Error("Unrecorded private Compose volume."); }
+            }
+        }
+        const proof = item => {
+            if (!local) { return model; }
+            if (item.type === "volume" && !Object.values(model.volumes ?? {}).some(volume => volume.name === item.id)) { return local; }
+            const service = item.labels["com.docker.compose.service"];
+            if (item.type === "container" && !model.services[service]) {
+                if (!local.services[service]) { throw new Error("Unconfirmed local service."); }
+                return local;
+            }
+            return model;
+        };
         const project = projectName(issue, kind), snapshots = new Map();
         for (const item of await issueResources(issue)) {
             if (item.labels["com.docker.compose.project"] === project
                 || item.labels[`${configuration.labelPrefix}kind`] === kind && !item.labels["com.docker.compose.project"]) { snapshots.set(key(item), item); }
         }
-        for (const [type, definitions, shared] of [["volume", model.volumes, policy.sharedVolumes], ["network", model.networks, policy.sharedNetworks]]) {
+        for (const [type, definitions, shared] of [["volume", {...local?.volumes, ...model.volumes}, policy.sharedVolumes], ["network", model.networks, policy.sharedNetworks]]) {
             for (const [name, definition] of Object.entries(definitions ?? {})) {
                 const target = definition.name ?? `${project}_${name}`;
                 if (definition.external && (configuration.version === 2 || shared.includes(target))) { continue; }
@@ -479,13 +533,13 @@ export function createTeardown(dependencies, configuration) {
             if (item) { snapshots.set(key(item), item); }
         }
         for (const item of snapshots.values()) {
-            await assertCurrentResource(item, issue, owner, environment, model);
+            await assertCurrentResource(item, issue, owner, environment, proof(item));
         }
         // Reinspect the complete approved set immediately before Compose's effect.
         for (const item of snapshots.values()) {
             const current = await inspectResource(item.type, item.id);
             if (!current) { continue; }
-            await assertCurrentResource(current, issue, owner, environment, model);
+            await assertCurrentResource(current, issue, owner, environment, proof(current));
             if (!sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
         }
         return [...snapshots.values()];

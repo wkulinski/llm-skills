@@ -6,7 +6,7 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {promisify} from "node:util";
 import {afterEach, beforeAll, describe, expect, it, vi} from "vitest";
-import {available, required, reason, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, required, reason, slowDockerTest, rawDocker} from "../../fixtures/multienv/docker-integration.mjs";
 import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
 import {unusedPortBase} from "../../fixtures/multienv/ports.mjs";
 
@@ -204,7 +204,7 @@ function registeredGeneration(f, issue, kind) {
 describe.skipIf(!available && !required)(`installed multienv lifecycle${reason}`, {timeout: 300_000}, () => {
     beforeAll(() => { if (!available) { throw new Error(`MULTIENV_REQUIRE_DOCKER=1${reason}`); } });
 
-    it("starts TEST alone with its declared profile and returns process output to the template hook", async () => {
+    slowDockerTest("starts TEST alone with its declared profile and returns process output to the template hook", async () => {
         const f = await fixture({configure(root, config) {
             config.features = {test: true, templates: true};
             delete config.database.kinds.dev;
@@ -254,7 +254,7 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         await f.ok("destroy", "7");
     });
 
-    it("validates checkout-relative Compose and runs two isolated issues through the installed CLI", {timeout: 480_000}, async () => {
+    slowDockerTest("validates checkout-relative Compose and runs two isolated issues through the installed CLI", {timeout: 480_000}, async () => {
         const f = await fixture({cliOverlay: true});
         const expected = {status: "ok", stacks: ["dev local", "dev ci", "test local", "test ci"]};
         expect(await f.json("check-config")).toMatchObject(expected);
@@ -360,7 +360,7 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         for (const item of publications) { expect(inspect("volume", item.volume).CreatedAt).toBe(item.generation.createdAt); }
     });
 
-    it("validates optional branch volumes and rejects incomplete Compose inputs", async () => {
+    slowDockerTest("validates optional branch volumes and rejects incomplete Compose inputs", async () => {
         const f = await fixture({configure(root, config) {
             config.features.templates = false;
             config.stack.composeFiles.test.ci = [];
@@ -433,7 +433,7 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         expect(ownedResources(f, "volume")).toEqual([]);
     });
 
-    it("starts an existing TEST database without an optional journal or rebuilding its data", async () => {
+    slowDockerTest("starts an existing TEST database without an optional journal or rebuilding its data", async () => {
         const f = await fixture({configure(_root, config) {
             config.features.templates = false;
             config.commands.push({id: "seed-test", operation: "testDependencies", when: "cold", mode: "service", service: "database",
@@ -454,7 +454,45 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         expect(query(f, 7, "test", "SELECT value FROM seeded ORDER BY value")).toBe("existing data\npreserve me");
     });
 
-    it("checkpoints cold TEST steps on an empty generation before a later step fails", async () => {
+    it("preserves live TEST tenant data while repairing missing installer outputs without a journal", async () => {
+        const f = await fixture({configure(_root, config) {
+            config.features.templates = false;
+            config.commands.push({id: "tenant", operation: "testDependencies", when: "cold", mode: "service", service: "database",
+                args: [...psql, "CREATE TABLE tenant_marker (id int); INSERT INTO tenant_marker VALUES (885)"]});
+        }});
+        write(path.join(f.state, "installation-id"), f.installationId);
+        await f.ok("prepare", "7");
+        await f.ok("test-start", "7");
+        const generation = registeredGeneration(f, 7, "test");
+        const root = f.worktree(7), migration = "migrations/001-example-message.sql";
+        const git = (...args) => execute("git", ["-C", root, ...args]);
+        write(path.join(root, migration), readFileSync(path.join(root, migration), "utf8") + "\n-- changed\n");
+        await git("add", migration);
+        await git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "changed migration");
+        const registry = f.registry();
+        delete registry.environments.find(item => item.issue === 7).databases.test.initializationSteps;
+        write(path.join(f.state, "environments.json"), registry);
+        f.config.features.templates = true;
+        const outputs = ["vendor/autoload.php", "vendor/composer/installed.json", ".yarn/install-state.gz"];
+        for (const file of outputs) { write(path.join(root, file), ""); }
+        write(path.join(root, "composer.lock"), {packages: [], "packages-dev": []});
+        for (const [installer, readyFiles] of [["composer", outputs.slice(0, 2)], ["yarn", outputs.slice(2)]]) {
+            f.config.commands.unshift({id: installer, operation: "testDependencies", mode: "host",
+                args: ["node", "-e", "for(const file of process.argv.slice(1))require('node:fs').writeFileSync(file,'done')", ...readyFiles],
+                evidence: {installer, readyFiles, inputs: [], sharedDirectories: [], allowedSymlinkTargets: [], environmentPrefixes: [], ownershipDirectories: [], wrappers: []}});
+        }
+        write(path.join(f.root, configFile), f.config);
+        for (const missing of outputs.slice(1).reverse()) {
+            rmSync(path.join(root, missing));
+            await f.ok("test-start", "7");
+            expect(readFileSync(path.join(root, missing), "utf8")).toBe("done");
+            expect(registeredGeneration(f, 7, "test")).toEqual(generation);
+            expect(query(f, 7, "test", "SELECT id FROM tenant_marker")).toBe("885");
+            expect(f.registry().environments.find(item => item.issue === 7).databases.test.initializationSteps).toBeUndefined();
+        }
+    });
+
+    slowDockerTest("checkpoints cold TEST steps on an empty generation before a later step fails", async () => {
         const f = await fixture({configure(root, config) {
             config.features.templates = false;
             write(path.join(root, "interrupt.mjs"), `import {existsSync} from "node:fs";
@@ -478,7 +516,7 @@ if (!existsSync("var/allow-test")) { throw new Error("fixture interruption"); }`
         expect(query(f, 7, "test", "SELECT value FROM seeded ORDER BY value")).toBe("after failure\npreserve me");
     });
 
-    it("reuses a manually authored registry, template publication and protocol 1 volume", async () => {
+    slowDockerTest("reuses a manually authored registry, template publication and protocol 1 volume", async () => {
         const f = await fixture();
         const installedModule = name => import(pathToFileURL(path.join(f.installed, ".agents/skills/_shared/scripts/multienv", `${name}.mjs`)).href);
         const {normalizeConfiguration} = await installedModule("config");

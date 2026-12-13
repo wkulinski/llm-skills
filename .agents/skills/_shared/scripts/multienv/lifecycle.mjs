@@ -1,5 +1,6 @@
+import {composerAutoloadPresent} from "./installers.mjs";
 import {validateInitializationSteps} from "./database.mjs";
-import {composeOperation} from "./compose-invocation.mjs";
+import {composeOperation, composePreview} from "./compose-invocation.mjs";
 import {privateComposeVolumes, recordedResourceModel} from "./teardown.mjs";
 import {databaseBinding} from "./postgresql.mjs";
 import {prepareAgentDirectories, removeExternalCmmRuntime} from "./agent-runtime.mjs";
@@ -1239,8 +1240,11 @@ export function createLifecycle(dependencies, configuration) {
         await step("test-ownership", () => assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue)));
         await step("identity-test", () => docker.prepareEnvironmentIdentity(paths, worktree, issue, "test", config.tailscaleEnabled));
         const project = naming.projectName(issue, "test");
-        const fast = commands.readyFiles(worktree, "testDependencies", "test")
-            && await docker.containerRunning(project, configuration.stack.services.test.application) && await docker.containerRunning(project, configuration.stack.services.test.database);
+        // Snapshot database reuse before dependency repair. Evidence still validates every installer output.
+        const composer = commands.selected("testDependencies", "test").some(command => command.evidence?.installer === "composer");
+        const initialized = composer ? composerAutoloadPresent(worktree) : commands.readyFiles(worktree, "testDependencies", "test");
+        const running = initialized && await docker.containerRunning(project, configuration.stack.services.test.application)
+            && await docker.containerRunning(project, configuration.stack.services.test.database);
         await step("image-test", () => ensureProjectImage(stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log}), step));
         await step("dependency-caches", () => withLock(registry.cacheLock(paths), "shared", async () => {
             await commands.run("initializeCaches", stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log}), step);
@@ -1248,7 +1252,7 @@ export function createLifecycle(dependencies, configuration) {
         const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
         let changes;
         let present = false;
-        if (fast && capabilities.templates) {
+        if (running && capabilities.templates) {
             const current = await step("database-test-volumes", () => withDatabasePreparation(paths, async () => reconcileDatabaseLocked(paths, worktree, issue, "test", {
                 lease: heldLock(registry.issueLock(paths, issue)), image: databaseState(paths, issue, "test")?.databaseImage ?? await docker.databaseImage(worktree, "test", issue, config.tailscaleEnabled),
                 templateKey: environment.templates?.test,
@@ -1264,7 +1268,7 @@ export function createLifecycle(dependencies, configuration) {
         await docker.validateEnvironmentIdentity(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
         await assertTestProjectOwned(issue, registry.readRegistry(paths).installationId, registry.findEnvironment(registry.readRegistry(paths), issue));
         const fingerprint = await docker.environmentFingerprint(worktree, issue, "test", config.tailscaleEnabled, registry.findEnvironment(registry.readRegistry(paths), issue).runtimeResources?.test);
-        const cold = changes.changed && (!capabilities.templates || !fast || !previousReady);
+        const cold = changes.changed && (!capabilities.templates || !running || !previousReady);
         await commands.run("testDependencies", databaseInitialization(stackContext(paths, worktree, issue, "test", config.tailscaleEnabled, {image, log, cold})), step);
         return {...changes, fingerprint};
     }
@@ -1316,21 +1320,29 @@ export function createLifecycle(dependencies, configuration) {
         }
     }
 
-    async function compose(paths, kind, args, options = {}) {
+    async function compose(paths, kind, args, {dryRun = false, ...options} = {}) {
         if (Object.keys(options).some(name => !["mode", "variant", "envFile"].includes(name))) { throw new Error("Unknown public Compose selection option."); }
         if (!["dev", "test"].includes(kind) || !capabilities[kind]) { throw new Error(`Disabled or invalid Compose kind: ${kind}.`); }
         // Only presentation flags may precede the command. Model-changing flags
         // must use the launcher options so inspection and execution agree.
-        const {mutating, observing, onDemand, help} = composeOperation(args);
+        const operation = composeOperation(args);
+        const {mutating, observing, onDemand, help} = operation;
         const main = dependencies.callerRoot === paths.main;
+        const worktree = dependencies.callerRoot;
+        const issue = main ? null : callerIssue(paths);
+        const edgeEnabled = !main && runtimeConfig(paths).tailscaleEnabled;
         if (main) {
             const hooks = await configurationHooks.load(paths.main);
-            const projectName = hooks?.mainProjects?.[kind];
-            // Construct before launching; the main checkout has no issue state.
-            return docker.compose(paths.main, null, kind, false, args, {...options, projectName, stdio: "inherit", allowFailure: true});
+            options.projectName = hooks?.mainProjects?.[kind];
         }
-        const issue = callerIssue(paths), worktree = dependencies.callerRoot;
-        const edgeEnabled = runtimeConfig(paths).tailscaleEnabled;
+        // Preview the current selection before taking any lease or starting TEST.
+        if (dryRun) {
+            const invocation = docker.composeInvocation(worktree, issue, kind, edgeEnabled, options);
+            return {code: 0, preview: composePreview(invocation, operation)};
+        }
+        if (main) {
+            return docker.compose(worktree, issue, kind, edgeEnabled, args, {...options, stdio: "inherit", allowFailure: true});
+        }
         // Validate selection/overlay paths before any on-demand activation.
         docker.composeInvocation(worktree, issue, kind, edgeEnabled, options);
         if (help) {
@@ -1350,7 +1362,7 @@ export function createLifecycle(dependencies, configuration) {
             if (!resumePendingTest || docker.readEnvironmentIdentity(worktree, issue, kind)) {
                 await docker.validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind], null, selection);
             }
-            await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, selection);
+            await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, {...selection, executing: operation.action === "exec", starting: operation.starting && !resumePendingTest});
         }
         if (kind === "test" && onDemand) {
             const inspectTest = () => selected(selection => inspect(selection, true));

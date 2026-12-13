@@ -52,7 +52,7 @@ function covers(target, dataPath) {
 
 // Compose's rendered model is the authority for the physical volume name. Both
 // the logical key and target must identify exactly one mount, without aliases.
-export function databaseBinding(configuration, model, issue, kind) {
+export function databaseBinding(configuration, model, issue, kind, project = configuration.projectName(issue, kind)) {
     const binding = databaseDeclaration(configuration, kind);
     const mounts = model.services?.[binding.service]?.volumes ?? [];
     const raw = model.services?.[binding.service]?.environment?.PGDATA ?? binding.mountPath;
@@ -66,15 +66,53 @@ export function databaseBinding(configuration, model, issue, kind) {
     const matching = explicit ? candidates.filter(mount => mount.target.length === deepest) : candidates;
     const volumeKey = binding.volumeKey ?? matching[0]?.source, mountPath = configuration.version === 2 ? matching[0]?.target : binding.mountPath;
     const definition = model.volumes?.[volumeKey];
-    const name = definition?.name ?? `${configuration.projectName(issue, kind)}_${volumeKey}`;
+    const name = definition?.name ?? `${project}_${volumeKey}`;
     if (matching.length !== 1 || matching[0].type !== "volume" || matching[0].source !== volumeKey
         || matching[0].target !== mountPath || matching[0].read_only || !definition || definition.external
         || mounts.some(mount => mount !== matching[0] && (mount.source === volumeKey || covers(dataPath, mount.target ?? "")))
         || configuration.database.kinds[kind].mountPath && mountPath !== binding.mountPath
-        || name !== `${configuration.projectName(issue, kind)}_${volumeKey}`) {
+        || name !== `${project}_${volumeKey}`) {
         throw new Error(`Invalid ${kind} PostgreSQL volume binding for ${binding.service}.`);
     }
     return {...binding, name, volumeKey, mountPath, dataPath};
+}
+
+// Compare physical storage before projecting private resources. Different
+// Compose keys can name the same database or template generation.
+export function assertVolumePurposes(configuration, model, issue, kind, templateVolume = null, recorded = {}) {
+    const project = issue === null ? model.name : configuration.projectName(issue, kind);
+    const binding = templateVolume ? {...databaseDeclaration(configuration, kind), name: templateVolume, volumeKey: "template-data"}
+        : configuration.database?.kinds[kind] && databaseBinding(configuration, model, issue, kind, project);
+    const reserved = new Set(Object.values(recorded).map(volume => volume.name));
+    for (const volume of Object.values(model.volumes ?? {})) {
+        if (!volume.external) { reserved.add(volume.name); }
+    }
+    for (const [key, volume] of Object.entries(model.volumes ?? {})) {
+        const name = volume.name;
+        if (!name) { throw new Error("Missing physical Compose volume name."); }
+        if (key === binding?.volumeKey) {
+            if (name !== binding.name || Boolean(templateVolume) !== Boolean(volume.external)) {
+                throw new Error("Conflicting database volume identity.");
+            }
+            continue;
+        }
+        const template = [...name.matchAll(/[a-f0-9]{64}/g)].some(([hash]) =>
+            ["dev", "test"].some(type => configuration.templateVolumeName(type, hash) === name));
+        if (name === binding?.name || template || volume.external && (reserved.has(name) || project && name.startsWith(project + "_"))) {
+            throw new Error("Conflicting Compose volume purpose. Data preserved.");
+        }
+    }
+    if (!binding) { return; }
+    let count = 0;
+    for (const [service, definition] of Object.entries(model.services)) {
+        for (const mount of definition.volumes ?? []) {
+            if (mount.type !== "volume" || model.volumes?.[mount.source]?.name !== binding.name) { continue; }
+            if (service !== binding.service || mount.target !== binding.mountPath || mount.read_only || ++count > 1) {
+                throw new Error("Conflicting PostgreSQL data mount.");
+            }
+        }
+    }
+    if (count !== 1) { throw new Error("Missing PostgreSQL data mount."); }
 }
 
 export function databaseMountMatches(configuration, mounts, kind, name, binding = databaseDeclaration(configuration, kind)) {

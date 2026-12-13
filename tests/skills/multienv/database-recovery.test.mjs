@@ -1,4 +1,7 @@
+import {mkdirSync, writeFileSync} from "node:fs";
+import path from "node:path";
 import {describe, expect, it, vi} from "vitest";
+import {createLifecycle} from "../../../.agents/skills/_shared/scripts/multienv/lifecycle.mjs";
 import {projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
 
 async function generation({kind = "dev", role = "database-copy", stage, exposed = false, commands} = {}) {
@@ -83,6 +86,29 @@ describe("engine database recovery", {timeout: 30_000}, () => {
         await f.engine.run(kind === "dev" ? "up" : "testStart", 7);
         expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(0);
         expect(f.record().databases[kind].initializationSteps).toBeUndefined();
+    });
+
+    it.each([".yarn/install-state.gz", "vendor/composer/installed.json"].flatMap(missing =>
+        [true, false].map(running => ({missing, running}))))("keeps fixture policy without $missing, running=$running", async ({missing, running}) => {
+        const f = await optionalSteps();
+        if (running) { await f.engine.run("testStart", 7); }
+        const {commands, git} = f.engine.modules;
+        const outputs = ["vendor/autoload.php", "vendor/composer/installed.json", ".yarn/install-state.gz"];
+        for (const file of outputs.filter(output => output !== missing)) {
+            mkdirSync(path.dirname(path.join(f.worktree, file)), {recursive: true});
+            writeFileSync(path.join(f.worktree, file), "");
+        }
+        vi.spyOn(commands, "selected").mockReturnValue([{evidence: {installer: "composer"}}]);
+        const buildTemplate = vi.fn(async () => ({key: f.templateKey, image: f.image}));
+        const lifecycle = createLifecycle({...f.engine.modules, templates: {...f.engine.modules.templates, buildTemplate}},
+            {...f.configuration, capabilities: {...f.configuration.capabilities, templates: true}});
+        vi.spyOn(f.docker, "containerRunning").mockResolvedValue(running);
+        vi.spyOn(git, "diffNameStatus").mockReturnValue("M\tmigrations/schema.sql");
+        f.engine.modules.lifecycle.testStart = lifecycle.testStart;
+        await f.engine.run("testStart", 7);
+        expect(buildTemplate).toHaveBeenCalledTimes(running ? 0 : 1);
+        expect(f.execute.mock.calls.filter(([binary]) => binary === "true")).toHaveLength(running ? 0 : 1);
+        expect((await f.docker.inspectVolume(f.name)).volume).toEqual(f.volume);
     });
 
     async function legacyDatabase(checkpoint) {

@@ -158,9 +158,11 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
 
 ## Dostęp do DEV i TEST
 
-Publiczne `compose --env <dev|test> [--ci] [--variant logging]
+Publiczne `compose --env <dev|test> [--dry-run] [--ci] [--variant <nazwa>]
 [--env-file <plik>] -- <argumenty>` samodzielnie kontroluje dostęp i obsługuje TEST
-na żądanie. Utrzymuje dzierżawę issue do zakończenia procesu i przekazuje
+na żądanie. Opcja `--dry-run` przed `--` pokazuje wybór plików, projektu
+i profili z zamaskowanymi wartościami, bez uruchamiania Dockera ani TEST.
+Przy wykonaniu narzędzie utrzymuje dzierżawę issue do zakończenia procesu i przekazuje
 strumienie, terminal, sygnały oraz kod zakończenia. Szczegóły wyboru modelu
 i nazw głównego projektu: `<skill_dir>/references/configuration.md`, sekcja
 „Wspólne uruchomienie Compose”.
