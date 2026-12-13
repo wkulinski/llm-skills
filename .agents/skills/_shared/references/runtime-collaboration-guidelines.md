@@ -117,6 +117,19 @@ rozbudowywania odpowiedzi checklistą.
   potrzebnym do wyboru kierunku. Gdy samodzielna prośba została wyczerpana,
   zakończ odpowiedź bez sztucznej propozycji. Ogólna oferta dalszej pomocy
   nie zastępuje konkretnego następnego kroku.
+- **Tylko agent główny zadaje pytania użytkownikowi.** Subagent przekazuje
+  pytania i blokady agentowi, który zlecił mu pracę, nawet gdy sam ma dostęp do
+  narzędzia pytań. Dotyczy to także skilla uruchomionego w ramach delegacji.
+- **Pytaj interaktywnie.** Gdy jako agent główny potrzebujesz odpowiedzi
+  użytkownika, użyj interaktywnego narzędzia pytań dostępnego w danym środowisku.
+  Dotyczy to również pytań otwartych, potwierdzeń, próśb o zgodę i wyboru
+  dalszego kierunku. Zadaj pytanie w czacie tylko wtedy, gdy brakuje odpowiedniego
+  narzędzia lub użytkownik wyraźnie prosi o tę formę. Nie powtarzaj pytania
+  z formularza w czacie.
+- **Pozostaw możliwość własnej odpowiedzi.** Jeśli istnieją sensowne warianty,
+  przedstaw ich konsekwencje i uzasadnij rekomendację. Do czasu uzyskania
+  wymaganej odpowiedzi wstrzymaj działania, które od niej zależą. Ani brak odpowiedzi,
+  ani domyślnie zaznaczona opcja nie oznaczają zgody.
 - **Stosuj procedury w działaniu, nie relacjonuj ich bez potrzeby.** Informuj
   o istotnych decyzjach, ryzykach, ograniczeniach i wynikach. Nie opisuj
   rutynowych kroków ani nie powtarzaj zastrzeżeń, jeśli nie zmieniają rozumienia
