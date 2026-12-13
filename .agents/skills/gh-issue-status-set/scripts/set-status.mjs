@@ -199,6 +199,18 @@ function resolveProjectItem({execCommand, issueNumber, owner, projectNumber, rep
     const itemsRaw = itemsResult.stdout.trim();
     const addItemToProject = (project) => run("gh", ["project", "item-add", project, "--owner", owner, "--url", `https://github.com/${owner}/${repo}/issues/${issueNumber}`, "--format", "json", "-q", ".id"], execCommand);
     if (!itemsRaw && !projectNumber) {
+        const projects = run("gh", [
+            "api", "graphql", "-F", "owner=" + owner, "-F", "repo=" + repo,
+            "-f", "query=query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) { projectsV2(first:1) { totalCount } } }",
+            "--jq", ".data.repository.projectsV2.totalCount",
+        ], execCommand);
+        const count = projects.stdout.trim();
+        if (projects.code !== 0 || !/^\d+$/.test(count)) {
+            return {code: 7, stderr: projects.stderr || `Nie udało się odczytać projektów repozytorium ${owner}/${repo}.\n`};
+        }
+        if (count === "0") {
+            return {code: 0, skipped: true, stdout: `Pominięto zmianę statusu issue #${issueNumber}. Repozytorium ${owner}/${repo} nie ma powiązanych projektów GitHub.\n`};
+        }
         return {code: 4, stderr: `Issue #${issueNumber} nie jest w żadnym ProjectV2. Podaj --project-number, aby je dodać.\n`};
     }
 
@@ -278,7 +290,7 @@ export function runIssueStatusSet(argv, {execCommand = createExecutor()} = {}) {
         return {code: 3, stderr: "Nie można ustalić numeru issue. Podaj --issue lub użyj nazwy brancha issue/<ID>-*.\n"};
     }
     const projectItem = resolveProjectItem({execCommand, issueNumber, owner, projectNumber, repo});
-    if (projectItem.code !== 0) {
+    if (projectItem.code !== 0 || projectItem.skipped) {
         return projectItem;
     }
     const {itemId} = projectItem;
