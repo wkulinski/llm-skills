@@ -289,7 +289,8 @@ export function createDocker(dependencies, configuration) {
         const invocation = composeInvocation(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options, env});
         let result;
         try {
-            result = await exec("docker", ["compose", ...invocation.args, "config", "--format", "json", ...(serviceFiles ? ["--no-env-resolution"] : [])], {
+            // Compose 2.38 expands env_file despite --no-env-resolution in interpolated JSON.
+            result = await exec("docker", ["compose", ...invocation.args, "config", "--format", "json", ...(serviceFiles ? ["--no-env-resolution", "--no-interpolate"] : [])], {
                 cwd: worktree, env: invocation.env, allowFailure: true, cleanup: true,
             });
         } catch { throw new Error(`Cannot read ${kind} Compose model.`); }
