@@ -7,6 +7,21 @@ subagentem opisuje `repository-context.md`, sekcja
 „Harness-independent delegation”. Nazwa narzędzia nie określa dostępności
 workflow; granice roli, izolacja wejść i walidacja raportu pozostają obowiązkowe.
 
+## Pytania i blokady podczas delegacji
+
+1. Subagent zgłasza agentowi zlecającemu, jakiej informacji lub decyzji brakuje
+   i które działania są przez to zablokowane. Jeśli ma do wyboru kilka rozwiązań,
+   opisuje ich skutki i uzasadnia rekomendację. Wykonuje niezależną część
+   zlecenia i zwraca wynik z blokadą bez czekania na odpowiedź użytkownika.
+2. Agent zlecający sprawdza, czy odpowiedź wynika z dostępnych danych lub
+   wcześniejszych ustaleń. Rozstrzyga sprawę w granicach swoich uprawnień.
+   Jeśli sam działa jako subagent, przekazuje nierozstrzygnięte pytanie dalej
+   do swojego zleceniodawcy.
+3. Tylko agent główny pyta użytkownika zgodnie z sekcją 2.1
+   `runtime-collaboration-guidelines.md`. Może połączyć niezależne pytania
+   od kilku subagentów w jedną rundę. Po rozstrzygnięciu przekazuje odpowiedź
+   zainteresowanym subagentom, jeśli dalsza praca wymaga ich udziału.
+
 ## Role
 
 ### Agent główny

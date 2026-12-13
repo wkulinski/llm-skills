@@ -632,15 +632,17 @@ zapytaj, czy punkt utrzymać, przeformułować czy wykluczyć.
 
 #### Obowiązkowy kanał interakcji
 
-Pytania bieżącej rundy, także przed pierwszym zapisem planu, agent MUSI zadać
-przez interaktywne narzędzie pytań dostępne w harnessie (niezależnie od jego
-nazwy). W istniejącym planie zachowaj wszystkie znane pytania `[open]`, również
-zależne; po zapisie zadaj pytania z rozstrzygniętymi przesłankami. Gdy harness
-takiego narzędzia nie ma, agent zadaje pytania w rozmowie i zatrzymuje się do
-odpowiedzi użytkownika; nie
-kontynuuje workflow ani nie zakłada odpowiedzi. Samo pozostawienie pytań
-wyłącznie w Markdownie nie spełnia tego kontraktu. Gdy dostępne jest narzędzie
-interaktywne, odpowiedź tekstowa nie może poprzedzać jego wywołania.
+W każdej rundzie, także przed pierwszym zapisem planu, stosuj sekcję 2.1
+`<skills_root>/_shared/references/runtime-collaboration-guidelines.md`.
+Gdy wykonujesz skill jako subagent, przekaż rundę agentowi zlecającemu zgodnie
+z sekcją „Pytania i blokady podczas delegacji” w
+`<skills_root>/_shared/references/context-subagent-contract.md`.
+
+W istniejącym planie zachowaj wszystkie znane pytania `[open]`, również zależne.
+Po zapisie agent główny zadaje pytania z rozstrzygniętymi przesłankami.
+Sam zapis w Markdownie nie wystarcza. Gdy runda jest interaktywna, agent główny
+wywołuje narzędzie przed wysłaniem odpowiedzi tekstowej. Do czasu uzyskania
+odpowiedzi użytkownika wstrzymaj dalsze planowanie.
 
 Format rundy i zapis odpowiedzi stosuj według
 `<skill_dir>/references/decision-clarification.md`.
