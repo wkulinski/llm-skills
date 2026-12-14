@@ -1,5 +1,5 @@
 import {execFileSync} from "node:child_process";
-import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from "node:fs";
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {expect, it} from "vitest";
@@ -97,4 +97,43 @@ it("uses one v2 migration directory declaration and ordered common seeds for his
         writeFileSync(path.join(root, "compose.json"), JSON.stringify({services: {db: {image: "postgres:19"}}}));
         expect(read(first, "dev")).toEqual(before.dev);
     } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it("shares exact adapter bytes across checkouts but excludes different and historical seeds from reuse", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "multienv-adapter-"));
+    const root = path.join(directory, "first"), other = path.join(directory, "second");
+    const git = (...args) => execFileSync("git", args, {cwd: directory, stdio: "pipe"});
+    const declaration = JSON.parse(readFileSync(new URL("../../../.agents/skills/multienv/examples/project/.agents/config/multienv-v2.json", import.meta.url)));
+    const modules = (checkout, file) => {
+        const input = structuredClone(declaration);
+        if (file) {
+            input.templates.kinds.dev.seedComposeFile = {source: "adapter", path: file};
+            input.templates.kinds.test.seedComposeFile = {source: "adapter", path: "test.yaml"};
+        }
+        return createEngine(normalizeConfiguration(input), {managementRoot: checkout, callerRoot: checkout}).modules;
+    };
+    try {
+        git("init", "-q", root);
+        writeFileSync(path.join(root, "compose.yaml"), "services:\n  database:\n    image: postgres:18.6\n");
+        writeFileSync(path.join(root, "database.env"), "DB_HOST=db\nDB_PORT=5432\nDB_USER=user\nDB_NAME=example\n");
+        git("-C", root, "add", ".");
+        git("-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+        git("clone", "-q", root, other);
+        const yaml = "services: {}\n";
+        writeFileSync(path.join(root, "dev.yaml"), yaml);
+        writeFileSync(path.join(other, "another.yaml"), yaml);
+        for (const checkout of [root, other]) { writeFileSync(path.join(checkout, "test.yaml"), yaml); }
+        const {templates, git: {chooseBase}} = modules(root, "dev.yaml");
+        const read = kind => templates.templateIdentity(root, "HEAD", kind);
+        const a = read("dev"), test = read("test");
+        expect(modules(other, "another.yaml").templates.templateIdentity(other, "HEAD", "dev")).toEqual(a);
+        const legacy = modules(root).templates.templateIdentity(root, "HEAD", "dev");
+        writeFileSync(path.join(root, "dev.yaml"), "services: {}\r\n");
+        const b = read("dev");
+        expect(b.seedHash).not.toBe(a.seedHash);
+        expect(b.key).not.toBe(a.key);
+        expect(b.key).not.toBe(legacy.key);
+        expect(read("test")).toEqual(test);
+        expect(chooseBase(b, [a, legacy], () => true)).toBeNull();
+    } finally { rmSync(directory, {recursive: true, force: true}); }
 });

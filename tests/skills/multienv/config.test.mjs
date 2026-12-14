@@ -209,6 +209,35 @@ describe("multienv configuration v2", () => {
         templates: {kinds: {dev: {imageComposeFile: "compose.dev.yaml"}, test: {imageComposeFile: "compose.test.yaml"}}}, edge: {enabled: false},
     });
 
+    it("accepts adapter seed paths only in v2 and preserves historical paths", () => {
+        const data = declaration();
+        const seed = {source: "adapter", path: "templates/dev.yaml"};
+        data.templates.kinds.dev.seedComposeFile = seed;
+        data.templates.kinds.test.seedComposeFile = "legacy.yaml";
+        const {kinds} = normalizeConfiguration(data).templates;
+        expect(kinds.dev.seedComposeFile).toEqual(seed);
+        expect(kinds.test.seedComposeFile).toBe("legacy.yaml");
+        const legacy = raw();
+        legacy.templates = {projectName: "example", imageTag: "example", kinds: {
+            dev: {composeFile: "compose.yaml", seedComposeFile: seed, migrationPaths: [], seedPaths: []},
+        }};
+        expect(validateConfiguration(legacy).errors).toContainEqual(expect.objectContaining({path: "$.templates.kinds.dev.seedComposeFile"}));
+    });
+
+    it.each([
+        {source: "git", path: "seed.yaml"}, {source: "adapter"}, {path: "seed.yaml"},
+        {source: "adapter", path: "seed.yaml", extra: true},
+        ...["", "/seed.yaml", "dir/../seed.yaml", "dir//seed.yaml", "dir\\seed.yaml"].map(file => ({source: "adapter", path: file})),
+    ])("rejects malformed seed %j before importing hooks", async seed => {
+        const data = declaration(), root = repo();
+        data.templates.kinds.dev.seedComposeFile = seed;
+        data.hooks = {module: "hooks.mjs"};
+        writeFileSync(path.join(root, "hooks.mjs"), 'throw new Error("unexpected import");');
+        save(root, data);
+        await expect(loadProjectConfiguration(path.join(root, ".agents/config/multienv.json"), {managementRoot: root}))
+            .rejects.toThrow("$.templates.kinds.dev.seedComposeFile");
+    });
+
     it("requires a Compose file only for enabled edge", () => {
         const data = declaration();
         expect(validateConfiguration({...data, edge: {}}).errors).toContainEqual(expect.objectContaining({path: "$.edge.composeFile"}));

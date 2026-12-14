@@ -1,6 +1,6 @@
 import {execFile} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
@@ -110,6 +110,48 @@ if (unexpected) {
         worktree: issue => path.join(root, ".worktree", `issue-${issue}`),
         registry: () => readJson(path.join(state, "environments.json")),
     });
+}
+
+function seedModel(origin, extra = {}) {
+    return {services: {helper: {profiles: ["tools"], image: "busybox:1.37.0-musl",
+        environment: {ORIGIN: origin}, volumes: ["./seeds:/data:ro"], ...extra}}};
+}
+
+async function seedFixture() {
+    const f = await fixture({configure(root) {
+        for (const kind of ["dev", "test"]) { write(path.join(root, "adapter", kind + ".json"), seedModel("git")); }
+    }});
+    write(path.join(f.state, "installation-id"), f.installationId);
+    await f.git("branch", "issue/7-seed");
+    const config = readJson(path.join(f.root, ".agents/config/multienv-v2.json"));
+    config.namespace = `seed-${f.token}`;
+    config.labelPrefix = f.labelPrefix;
+    config.hooks.module = "observe.mjs";
+    write(path.join(f.root, "observe.mjs"), `
+import {writeFileSync} from "node:fs";
+import path from "node:path";
+import {seed, lifecycle as base} from "./project-hooks.mjs";
+export * from "./project-hooks.mjs";
+export async function observe(ctx) {
+    const {worktree, managementRoot, kind, compose} = ctx;
+    // A replacement after startup must not change later Compose calls.
+    writeFileSync(path.join(managementRoot, "adapter", kind + ".json"), "invalid");
+    const model = await compose(["--profile", "*", "config", "--format", "json"], {log: undefined});
+    const {helper} = JSON.parse(model.stdout).services;
+    await seed(ctx);
+    const {stdout: value} = await compose(["exec", "-T", "database", "psql", "-U", "example", "-Atc", "select message from example_message"]);
+    writeFileSync(path.join(managementRoot, ".worktree/state", kind + ".json"), JSON.stringify({worktree, helper, value}));
+}
+export const lifecycle = {...base, templateSeed: [observe]};
+`);
+    for (const file of ["compose.yaml", "database.env", "seeds/example-message.sql"]) {
+        write(path.join(f.root, file), "invalid");
+    }
+    const filename = path.join(f.root, ".git/adapter-config.json");
+    return {f, config, publications: () => f.json("--config", filename, "template", "ls"), build() {
+        write(filename, config);
+        return f.cli("--config", filename, "template", "build", "7");
+    }};
 }
 
 function ownedResources(f, type, issue) {
@@ -431,6 +473,52 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         });
         expect(ownedResources(f, "container")).toEqual([]);
         expect(ownedResources(f, "volume")).toEqual([]);
+    });
+
+    it("uses v2 adapter seed snapshots for both kinds with historical mounts and data", async () => {
+        const {f, config, build, publications} = await seedFixture();
+        for (const kind of ["dev", "test"]) {
+            const file = `adapter/${kind}.json`;
+            config.templates.kinds[kind].seedComposeFile = {source: "adapter", path: file};
+            write(path.join(f.root, file), seedModel(kind));
+        }
+        await build();
+        const templates = await publications();
+        expect(templates.map(item => item.kind).sort()).toEqual(["dev", "test"]);
+        for (const {kind, commit, image, databaseRole} of templates) {
+            expect({commit, image, databaseRole}).toEqual({commit: f.commit, image: postgres, databaseRole: "example"});
+            const {worktree, helper, value} = readJson(path.join(f.state, kind + ".json"));
+            expect(helper.environment.ORIGIN).toBe(kind);
+            expect(helper.volumes).toContainEqual(expect.objectContaining({type: "bind", source: path.join(worktree, "seeds"), target: "/data"}));
+            expect(value).toBe("seed");
+            expect(existsSync(worktree)).toBe(false);
+        }
+        // A published template must not mask a missing adapter file.
+        write(path.join(f.root, "adapter/dev.json"), seedModel("dev"));
+        rmSync(path.join(f.root, "adapter/test.json"));
+        await expect(build()).rejects.toMatchObject({stderr: expect.stringContaining('TEST adapter seed Compose file "adapter/test.json"')});
+    });
+
+    it("checks v2 adapter seed files and ports and keeps text and omitted sources historical", async () => {
+        const {f, config, build} = await seedFixture();
+        const dev = config.templates.kinds.dev;
+        symlinkSync("dev.json", path.join(f.root, "adapter/link"));
+        symlinkSync("adapter", path.join(f.root, "alias"));
+        for (const file of ["adapter", "adapter/link", "alias/dev.json"]) {
+            dev.seedComposeFile = {source: "adapter", path: file};
+            await expect(build()).rejects.toMatchObject({stderr: expect.stringContaining(`DEV adapter seed Compose file "${file}"`)});
+        }
+        dev.seedComposeFile = {source: "adapter", path: "adapter/dev.json"};
+        write(path.join(f.root, "adapter/dev.json"), seedModel("invalid", {ports: ["80"]}));
+        await expect(build()).rejects.toMatchObject({stderr: expect.stringContaining("Template Compose stack does not match the confirmed attempt")});
+        for (const type of ["container", "network", "volume"]) { expect(ownedResources(f, type)).toEqual([]); }
+        expect(readdirSync(path.join(f.state, "template-builds"))).toEqual([]);
+        expect(readdirSync(path.join(f.state, "template-logs")).filter(file => file.endsWith(".attempt.json"))).toEqual([]);
+        expect(existsSync(path.join(f.state, "dev.json"))).toBe(false);
+        dev.seedComposeFile = "adapter/dev.json";
+        await build();
+        expect(readJson(path.join(f.state, "dev.json")).helper.environment.ORIGIN).toBe("git");
+        expect(readJson(path.join(f.state, "test.json")).helper).toBeUndefined();
     });
 
     slowDockerTest("starts an existing TEST database without an optional journal or rebuilding its data", async () => {

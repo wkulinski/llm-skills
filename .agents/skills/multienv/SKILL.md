@@ -183,8 +183,14 @@ jeszcze jawnego `up` lub `test-start`. W trybie dry-run proxy pomija start.
 
 `template build <issue>` wybiera commit dla gałęzi issue i publikuje szablony
 zadeklarowanych rodzajów. Przy kilku pasujących gałęziach użyj
-`template build <issue> --branch <name>`. Budowa odczytuje model seed ze wspólnego
-przodka wybranej gałęzi i bazy. `template ls` odczytuje metadane. `template gc` usuwa przestarzałe
+`template build <issue> --branch <name>`. Obraz PostgreSQL, kod i dane pochodzą
+ze wspólnego przodka wybranej gałęzi i bazy. Bez `seedComposeFile` Compose
+używa tylko generowanego modelu bazy. Ścieżka tekstowa wskazuje dodatkowy plik
+w tym historycznym drzewie. W v2 obiekt z `source: "adapter"` wskazuje przez
+`path` plik względem katalogu zarządzającego. Montowania względne nadal
+odnoszą się do historycznego drzewa.
+
+`template ls` odczytuje metadane. `template gc` usuwa przestarzałe
 szablony według retencji i zachowuje zasoby issue.
 
 ## Zatrzymanie i usuwanie

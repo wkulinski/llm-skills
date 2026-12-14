@@ -5,7 +5,7 @@ import process from "node:process";
 import path from "node:path";
 import {renderTemplate} from "./config.mjs";
 import {expectedConnection} from "./postgresql.mjs";
-import {templateIdentityFromGit} from "./template-key.mjs";
+import {templateIdentityFromGit, templateInputsFromGit} from "./template-key.mjs";
 
 export function createTemplates(dependencies, configuration) {
     const {docker} = dependencies;
@@ -59,7 +59,6 @@ export function createTemplates(dependencies, configuration) {
 
     function templateOperations() {
         return {
-            identity: templateIdentity,
             inspect: name => docker.inspectVolume(name, {cleanup: true}),
             attachments: name => docker.volumeAttachments(name, {cleanup: true}),
             create: docker.ensureVolume,
@@ -144,11 +143,11 @@ export function createTemplates(dependencies, configuration) {
 
     async function buildTemplate(paths, commit, kind, notify = () => { /* No-op by default. */ }, {observe = async () => { /* Test checkpoint. */ }, preparationLease = null} = {}) {
         const ops = templateOperations();
-        const identity = await ops.identity(paths.main, commit, kind);
+        const {identity, adapterSeed} = templateInputsFromGit(dependencies.git, configuration, paths.main, commit, kind);
         const installationId = await getInstallationId(paths);
         return withDatabasePreparation(paths, async () => {
             const result = await withLock(path.join(paths.locks, `template-${identity.key}.lock`), "exclusive", () =>
-                buildTemplateLocked(paths, identity, kind, installationId, ops, observe, notify));
+                buildTemplateLocked(paths, identity, kind, installationId, ops, observe, notify, adapterSeed));
             // A published source can be attached by a legitimate reader. Wait for
             // its copy lease only after releasing this key's builder lease.
             return withTemplateCopy(paths, identity.key, async () => {
@@ -169,7 +168,7 @@ export function createTemplates(dependencies, configuration) {
         return {commit, templates};
     }
 
-    async function performBuild(paths, identity, base, installationId, ops, observe, notify) {
+    async function performBuild(paths, identity, base, installationId, ops, observe, notify, adapterSeed) {
         const started = Date.now();
         const binding = expectedConnection(dependencies.git, configuration, paths.main, identity.kind, identity.commit);
         const password = process.env[binding.template.passwordEnvironment];
@@ -186,7 +185,8 @@ export function createTemplates(dependencies, configuration) {
         writeFileSync(log, "", { mode: 0o600, flag: "wx" });
         saveAttempt(paths, attempt);
         const composeFile = path.join(buildRoot, "compose.json");
-        const declaration = configuration.templates.kinds[identity.kind];
+        const seed = configuration.templates.kinds[identity.kind].seedComposeFile;
+        const seedFile = adapterSeed ? path.join(buildRoot, "seed.yaml") : seed && path.join(worktree, seed);
         const image = renderTemplate(configuration.templates.imageTag, identity);
         const commandEnv = {...process.env, [ATTEMPT_ENV]: attemptToken(attempt),
             MULTIENV_TEMPLATE_PASSWORD: password, [configuration.stack.imageEnvironment[identity.kind]]: image};
@@ -202,12 +202,13 @@ export function createTemplates(dependencies, configuration) {
             return ops.command("docker", args, {cwd: paths.main, log, env: commandEnv, ...options});
         };
         const composeArgs = ["compose", "--project-directory", worktree, "-p", project,
-            ...(declaration.seedComposeFile ? ["-f", path.join(worktree, declaration.seedComposeFile)] : []), "-f", composeFile];
+            ...(seedFile ? ["-f", seedFile] : []), "-f", composeFile];
         const compose = (args, options = {}) => command([...composeArgs, ...args], {...options, env: {...options.env, ...commandEnv}});
         let failure = null;
         try {
             await ops.git(paths.main, ["worktree", "add", "--detach", worktree, identity.commit], {env: commandEnv, log});
             assertLocksHeld();
+            if (adapterSeed) { writeFileSync(seedFile, adapterSeed, {mode: 0o600, flag: "wx"}); }
             writeFileSync(composeFile, JSON.stringify(composeDefinition(binding, identity, resource)), {mode: 0o600, flag: "wx"});
             await checkpointedEffect("template-create", async () => {
                 await ops.create(identity.volume, resourceLabels(resource));
@@ -217,7 +218,7 @@ export function createTemplates(dependencies, configuration) {
                 saveAttempt(paths, attempt);
             }, observe);
             if (base) { await copyTemplateBase(paths, base, identity, installationId, resource, attempt, ops, command); }
-            if (declaration.seedComposeFile) {
+            if (seedFile) {
                 const names = (await compose(["--profile", "*", "config", "--services"], {log: undefined})).stdout.split(/\s+/).filter(Boolean);
                 const definition = composeDefinition(binding, identity, resource, names);
                 writeFileSync(composeFile, JSON.stringify(definition), {mode: 0o600});
@@ -310,7 +311,7 @@ export function createTemplates(dependencies, configuration) {
         return null;
     }
 
-    async function buildTemplateLocked(paths, identity, kind, installationId, ops, observe, notify) {
+    async function buildTemplateLocked(paths, identity, kind, installationId, ops, observe, notify, adapterSeed) {
         const templates = readTemplates(paths);
         const existing = templates.find(item => item.key === identity.key);
         const attempts = readAttempts(paths, identity.key, installationId);
@@ -327,7 +328,7 @@ export function createTemplates(dependencies, configuration) {
         }
         if (existing && volume) { return reusePublishedTemplate(paths, identity, kind, installationId, ops, existing, volume, attempts, warn, warnings, notify); }
         const seed = configuration.templates.kinds[kind].seedComposeFile;
-        if (seed && dependencies.git.gitOptional(paths.main, "cat-file", "-t", `${identity.commit}:${seed}`) !== "blob") {
+        if (typeof seed === "string" && dependencies.git.gitOptional(paths.main, "cat-file", "-t", `${identity.commit}:${seed}`) !== "blob") {
             throw new Error(`Missing ${kind.toUpperCase()} seed Compose file "${seed}" at template commit ${identity.commit}. Publish from a compatible base or update the issue branch to a base containing this file.`);
         }
         if (existing) {
@@ -355,7 +356,7 @@ export function createTemplates(dependencies, configuration) {
         }
         const base = chooseBase(identity, bases, ancestor => ancestors.has(ancestor));
         notify({ kind, key: identity.key, status: base ? "incremental" : "cold" });
-        return performBuild(paths, identity, base, installationId, ops, observe, notify);
+        return performBuild(paths, identity, base, installationId, ops, observe, notify, adapterSeed);
     }
 
     async function reusePublishedTemplate(paths, identity, kind, installationId, ops, existing, volume, attempts, warn, warnings, notify) {

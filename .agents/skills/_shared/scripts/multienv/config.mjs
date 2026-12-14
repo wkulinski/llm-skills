@@ -80,7 +80,9 @@ const schemaV2 = {
     templates: optional({projectName: optional("string"), imageTag: optional("string"), enabled: optional("boolean"),
         seedInputs: optional({common: optional(array({oneOf: ["path", {path: "path", optional: optional("boolean")}]})),
             ...kinds(optional(array({oneOf: ["path", {path: "path", optional: optional("boolean")}]})))}),
-        kinds: optional(kinds(optional({imageComposeFile: optional("path"), seedComposeFile: optional("path")})))}),
+        kinds: optional(kinds(optional({imageComposeFile: optional("path"),
+            seedComposeFile: optional({oneOf: ["path", {source: choice("adapter"), path: "path"}],
+                message: 'Expected a relative path or {source: "adapter", path: relative path}.'})})))}),
     edge: optional({...partial(schema.edge.optional), enabled: optional("boolean")}),
 };
 // Derived v1 fields are not legal choices in the v2 public declaration.
@@ -145,7 +147,7 @@ function inspect(value, definition, field, errors) {
     if (definition.optional && Object.keys(definition).length === 1) { if (value !== undefined) { inspect(value, definition.optional, field, errors); } return; }
     if (typeof definition === "string") { if (!predicates[definition](value)) { fail(`Expected ${definition}.`); } return; }
     if (definition.oneOf) {
-        if (!definition.oneOf.some(rule => { const alternative = []; inspect(value, rule, field, alternative); return !alternative.length; })) { fail("Expected a path or a source/target link object."); }
+        if (!definition.oneOf.some(rule => { const alternative = []; inspect(value, rule, field, alternative); return !alternative.length; })) { fail(definition.message ?? "Expected a path or a source/target link object."); }
         return;
     }
     if (definition.choice) { if (!definition.choice.includes(value)) { fail(`Expected ${definition.choice.join(" or ")}.`); } return; }
