@@ -111,8 +111,16 @@ describe.skipIf(!available && !required)(`engine Docker integration${reason}`, {
         services.logging = {...services.app, volumes: ["archive_store:/logs"]};
         writeFileSync(path.join(f.worktree, "local.yaml"), JSON.stringify({services, volumes: {...volumes, archive_store: {}}}));
         f.v2Data.stack.kinds.dev.composeFiles = {local: ["compose.yaml", "local.yaml"], ci: ["compose.yaml", "ci.yaml"]};
-        const engine = createEngine(normalizeConfiguration(f.v2Data), {managementRoot: f.root, callerRoot: f.worktree, execute: f.modules.exec.exec});
+        const engine = createEngine(normalizeConfiguration(f.v2Data), {managementRoot: f.root, callerRoot: f.worktree,
+            execute(command, args, options) {
+                return f.modules.exec.exec(command, args, args.includes("--services") ? {...options, stdio: "capture"} : options);
+            }});
         await engine.run("up", 7);
+        const config = await engine.run("compose", "dev", ["config", "--services"], {mode: "ci"});
+        expect(config.code).toBe(0);
+        const selected = config.stdout.trim().split("\n");
+        expect(selected).toContain("web");
+        expect(selected).not.toContain("logging");
         for (const service of ["app", "node"]) {
             const result = await engine.run("compose", "dev", ["exec", "-T", service, "test", "-d", "/cache"], {mode: "ci"});
             expect(result.code).toBe(0);
