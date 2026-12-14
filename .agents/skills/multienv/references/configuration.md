@@ -103,6 +103,42 @@ Minimalny manifest bez stosu obsługuje `prepare` i `resolve` bez Dockera.
 | `templates.kinds.<kind>` | Przy włączonych szablonach każdy aktywny stos wymaga konfiguracji rodzaju. `imageComposeFile` wskazuje historyczne źródło obrazu, domyślnie pierwszy plik CI rodzaju; jedno z tych źródeł jest wymagane. Wymagane są też rola usługi bazy, `database.expectedEnvironmentFiles.<kind>` i `database.templatePasswordEnvironment`. `seedComposeFile` opisuje aplikacyjne zasiewanie. Obraz i drzewa zawsze pochodzą z żądanego commita. |
 | `edge` | Włączona funkcja wymaga ścieżki `edge.composeFile`. Z wybranego osobnego modelu biblioteka wyprowadza projekt, usługę z montowaniem katalogu konfiguracji, wolumen stanu i sieć. Z modelu DEV wyprowadza alias WWW i port celu. Wiele dopasowań wymaga jawnego `service`, `stateVolume`, `network`, `webAlias` lub `webPort`. |
 
+W `templates.kinds.<kind>.seedComposeFile` wybierasz źródło dodatkowych
+usług Compose dla `templateSeed`. Wybór jest osobny dla DEV i TEST.
+
+- Bez pola silnik używa wyłącznie generowanego modelu bazy.
+- Tekst `"templates/seed.yaml"` wskazuje plik względem korzenia historycznego
+  drzewa Git wybranego do budowy. Tak samo działa konfiguracja v1.
+- Obiekt `{"source":"adapter","path":"templates/seed.yaml"}` w v2 wskazuje plik
+  względem katalogu zarządzającego, tak jak `hooks.module`. Opcja `--config`
+  nie zmienia tej podstawy. Silnik przed wyborem publikacji odczytuje zwykły
+  plik bez dowiązań w ścieżce. Brak pliku lub niedozwolona ścieżka zatrzymuje
+  operację. Podczas budowy wszystkie wywołania Compose korzystają z tych samych
+  bajtów zapisanych w prywatnym pliku próby.
+
+Dla obiektu `source: "adapter"` silnik włącza do `seedHash` znacznik
+`adapter-compose-v1` i SHA-256 dokładnych bajtów pliku. DEV i TEST liczy osobno.
+Zmiana nawet komentarza lub końca linii wyklucza zarówno ponowne użycie
+starego szablonu, jak i budowę przyrostową na jego podstawie. Dotyczy to też
+publikacji bez skrótu adaptera. Identyczna treść przy tych samych wejściach
+pozwala współdzielić szablon między checkoutami. Lokalna ścieżka, numer issue,
+sekrety środowiska i pełny SHA commita nie wchodzą do klucza. Plik powinien
+odwoływać się do sekretów przez zmienne środowiskowe.
+
+Edycja pliku w trakcie budowy obowiązuje od następnego wywołania. Po przerwaniu
+próby zachowaj pierwotne bajty i commit. Budowa z innym kluczem nie posprząta
+tej próby. Aby ją odzyskać, odtwórz pierwotną treść oraz pozostałe wejścia
+i ponów `template build` dla tej samej podstawy Git. Silnik pod blokadą
+pierwotnego klucza sprawdza własność, generację i aktywność zasobów. Przy
+niepewnej tożsamości pozostaw zasoby do wyjaśnienia. Metadane publikacji
+i prób pozostają w wersji 1.
+
+W każdym wariancie obraz PostgreSQL, kod, migracje i dane pochodzą z wybranego
+commita. Względne montowania, np. `./seeds:/data:ro`, Compose rozwiązuje
+w historycznym katalogu roboczym ustawionym przez `--project-directory`.
+Model zasiewania nie może publikować portów ani dodawać obcych sieci lub
+lokalnych wolumenów.
+
 Model Compose określa wykaz prywatnych wolumenów, sieci i fizyczne nazwy cache.
 Prywatne sieci używają nazw `<projekt>_<klucz>` i otrzymują etykiety własności
 środowiska; sieć `default` musi być prywatna. Dodatkowe prywatne sieci są

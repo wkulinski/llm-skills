@@ -3,6 +3,7 @@ import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdi
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {expect, it, vi} from "vitest";
+import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
@@ -115,3 +116,55 @@ it("chooses the newest compatible ancestor and excludes sibling, kind, seed and 
     expect(f.engine.modules.git.chooseBase(target, candidates, ancestorOf)).toEqual(matching);
     expect(f.engine.modules.git.chooseBase(target, candidates.slice(1, -1), ancestorOf)).toBeNull();
 });
+
+it("binds the key, attempt and Compose bytes to one read and reuses only a compatible ancestor", async () => {
+    const f = await projectRuntime();
+    const input = JSON.parse(readFileSync(new URL("../../../.agents/skills/multienv/examples/project/.agents/config/multienv-v2.json", import.meta.url)));
+    delete input.hooks;
+    input.templates.kinds.dev.seedComposeFile = {source: "adapter", path: "seed.yaml"};
+    const config = normalizeConfiguration(input);
+    const seed = path.join(f.root, "seed.yaml");
+    const a = "services: {}\n", b = "# changed\n" + a;
+    writeFileSync(seed, a);
+    writeFileSync(path.join(f.root, "compose.yaml"), "services:\n  database:\n    image: postgres:18.6\n");
+    writeFileSync(path.join(f.root, "database.env"), "DB_HOST=db\nDB_PORT=5432\nDB_USER=user\nDB_NAME=example\n");
+    projectGit(f.root, "add", "compose.yaml", "database.env");
+    projectGit(f.root, "commit", "-qm", "base");
+    const docker = dockerProcess(config);
+    const observed = [];
+    const execute = (command, args, options) => {
+        if (command !== "docker") { return f.execute(command, args, options); }
+        if (args[0] !== "compose") { return docker.exec(command, args, options); }
+        observed.push(readFileSync(args[args.indexOf("-f") + 1], "utf8"));
+        const stdout = args.includes("--services") ? "database" : readFileSync(args[args.lastIndexOf("-f") + 1], "utf8");
+        return {code: 0, stdout, stderr: ""};
+    };
+    const engine = createEngine(config, {managementRoot: f.root, callerRoot: f.root, execute});
+    const {templates} = engine.modules;
+    const identity = () => templates.templateIdentity(f.root, "HEAD", "dev");
+    vi.stubEnv(input.database.templatePasswordEnvironment, "test-password");
+    try {
+        const initial = identity();
+        const first = await engine.run("templateBuild", "HEAD", "dev", event => {
+            if (event.status === "cold") { writeFileSync(seed, b); }
+        });
+        expect(first).toMatchObject({...initial, version: 1, baseKey: null});
+        expect(observed.length).toBeGreaterThanOrEqual(4);
+        expect(new Set(observed)).toEqual(new Set([a]));
+        expect(templates.readTemplates(engine.paths)).toEqual([first]);
+        expect(Object.keys(first).sort()).toEqual([...Object.keys(initial), "generation", "createdAt", "baseKey", "durationMs"].sort());
+        observed.length = 0;
+        const next = identity();
+        expect(next.key).not.toBe(initial.key);
+        const second = await engine.run("templateBuild", "HEAD", "dev");
+        expect(second).toMatchObject({...next, baseKey: null});
+        expect(new Set(observed)).toEqual(new Set([b]));
+        mkdirSync(path.join(f.root, "migrations"));
+        writeFileSync(path.join(f.root, "migrations/next.sql"), "select 1;");
+        projectGit(f.root, "add", "migrations");
+        projectGit(f.root, "commit", "-qm", "add migration");
+        const third = await engine.run("templateBuild", "HEAD", "dev");
+        expect(third.baseKey).toBe(second.key);
+        expect(third.seedHash).toBe(second.seedHash);
+    } finally { vi.unstubAllEnvs(); }
+}, 30_000);

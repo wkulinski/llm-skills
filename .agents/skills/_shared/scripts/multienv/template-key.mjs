@@ -1,3 +1,6 @@
+import {createHash} from "node:crypto";
+import {closeSync, constants, fstatSync, lstatSync, openSync, readFileSync} from "node:fs";
+import path from "node:path";
 import {expectedConnection} from "./postgresql.mjs";
 
 function blockEntries(lines) {
@@ -32,7 +35,37 @@ function databaseImage(source, service) {
     return image;
 }
 
+// The schema admits only relative paths without traversal. Pin each directory
+// while opening its child so a concurrent replacement cannot redirect the read.
+function readAdapterSeed(root, kind, file) {
+    const descriptors = [];
+    try {
+        const parts = file.split("/");
+        let directory = root;
+        for (const part of parts.slice(0, -1)) {
+            const fd = openSync(path.join(directory, part), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+            descriptors.push(fd);
+            directory = `/proc/self/fd/${fd}`;
+        }
+        const filename = path.join(directory, parts.at(-1));
+        if (!lstatSync(filename).isFile()) { throw new Error("Expected a regular file."); }
+        const fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        descriptors.push(fd);
+        if (!fstatSync(fd).isFile()) { throw new Error("Expected a regular file."); }
+        return readFileSync(fd);
+    } catch (cause) {
+        throw new Error(`Cannot read ${kind.toUpperCase()} adapter seed Compose file "${file}": expected a regular file without symlinks.`, {cause});
+    } finally {
+        for (const fd of descriptors.reverse()) { closeSync(fd); }
+    }
+}
+
 export function templateIdentityFromGit(git, configuration, root, ref, kind) {
+    return templateInputsFromGit(git, configuration, root, ref, kind).identity;
+}
+
+// Only the identity is persisted. The build consumes the exact bytes hashed here.
+export function templateInputsFromGit(git, configuration, root, ref, kind) {
     if (!["dev", "test"].includes(kind) || typeof ref !== "string" || !ref) { throw new Error("Invalid template kind or Git commit."); }
     const {service, template} = expectedConnection(git, configuration, root, kind, ref);
     const declaration = configuration.templates.kinds[kind];
@@ -47,7 +80,11 @@ export function templateIdentityFromGit(git, configuration, root, ref, kind) {
         .sort(([left], [right]) => left.localeCompare(right));
     const seeds = declaration.seedPaths.filter(seed => !seed.optional || entries.has(seed.path))
         .map(seed => [seed.path, entries.get(seed.path) ?? "absent"]);
-    const seedHash = git.digest(seeds);
+    const seed = declaration.seedComposeFile;
+    const adapterSeed = seed?.source === "adapter" ? readAdapterSeed(root, kind, seed.path) : null;
+    const seedHash = adapterSeed === null ? git.digest(seeds)
+        : git.digest(["adapter-compose-v1", seeds, createHash("sha256").update(adapterSeed).digest("hex")]);
     const key = git.digest([kind, image, migrations, seedHash, template.database, template.role]);
-    return {version: 1, key, kind, image, seedHash, migrations, commit, volume: configuration.templateVolumeName(kind, key), database: template.database, databaseRole: template.role};
+    const identity = {version: 1, key, kind, image, seedHash, migrations, commit, volume: configuration.templateVolumeName(kind, key), database: template.database, databaseRole: template.role};
+    return {identity, adapterSeed};
 }
