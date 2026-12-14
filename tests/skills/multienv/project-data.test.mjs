@@ -165,7 +165,7 @@ it("derives one edge web alias and target port and refuses ambiguity", () => {
     expect(() => edge.webTarget(compose, 7, {network: "shared-edge"})).toThrow("Ambiguous");
 });
 
-it("limits CI reuse of local-only services and volumes to the recorded exec generation", async () => {
+it.each(["exec", "config"])("limits CI %s to the recorded generation of local-only services and volumes", async action => {
     const config = databaseConfig(), selected = model(), local = model(), project = config.projectName(7, "dev");
     const identity = {role: "environment", installationId: "owner", attemptId: "runtime", kind: "dev", issue: 7};
     const resources = createResources({}, config);
@@ -187,7 +187,7 @@ it("limits CI reuse of local-only services and volumes to the recorded exec gene
         registry: {readRegistry: () => ({installationId: "owner"}), findEnvironment: () => environment},
         docker: {composeModel: async () => selected, validateEnvironmentIdentity: async () => local,
             inspectResource: async (type, id) => type === "container" ? container : id === volume ? storage : null}}, config);
-    const inspect = () => teardown.assertComposeProjectOwned("/fixture", 7, "dev", false, config, {executing: true, mode: "ci"});
+    const inspect = () => teardown.assertComposeProjectOwned("/fixture", 7, "dev", false, config, {action, mode: "ci"});
     await expect(inspect()).resolves.toHaveLength(2);
     storage.created = "changed";
     await expect(inspect()).rejects.toThrow("generation");

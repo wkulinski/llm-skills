@@ -203,7 +203,7 @@ export function createDocker(dependencies, configuration) {
             const teardown = dependencies.teardown;
             if (action === "exec") {
                 if (configuration.version === 2) {
-                    await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {executing: true, ...modelOptions});
+                    await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {...modelOptions, action});
                 }
                 await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions);
             }

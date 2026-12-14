@@ -1362,7 +1362,7 @@ export function createLifecycle(dependencies, configuration) {
             if (!resumePendingTest || docker.readEnvironmentIdentity(worktree, issue, kind)) {
                 await docker.validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind], null, selection);
             }
-            await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, {...selection, executing: operation.action === "exec", starting: operation.starting && !resumePendingTest});
+            await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, {...selection, action: operation.action, starting: operation.starting && !resumePendingTest});
         }
         if (kind === "test" && onDemand) {
             const inspectTest = () => selected(selection => inspect(selection, true));

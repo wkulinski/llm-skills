@@ -479,7 +479,7 @@ export function createTeardown(dependencies, configuration) {
 
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, executing = false, ...options} = {}) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, ...options} = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         const owner = state.installationId;
@@ -488,14 +488,14 @@ export function createTeardown(dependencies, configuration) {
         const model = starting
             ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, options)
             : await composeModel(worktree, issue, kind, edgeEnabled, options);
-        if (starting || executing) {
+        if (starting || action === "exec") {
             if (configuration.version === 2) {
                 assertVolumePurposes(configuration, model, issue, kind, null, environment.privateResources?.[kind]?.model.volumes);
             }
             privateComposeVolumes(configuration, model, issue, kind);
         }
         let local;
-        if (executing && options.mode === "ci" && configuration.version === 2 && identity) {
+        if ((action === "exec" || action === "config") && options.mode === "ci" && configuration.version === 2 && identity) {
             const saved = recordedResourceModel(configuration, environment, issue, kind);
             local = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity);
             assertVolumePurposes(configuration, local, issue, kind, null, saved.volumes);
