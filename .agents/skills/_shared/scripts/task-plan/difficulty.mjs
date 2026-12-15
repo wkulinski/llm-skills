@@ -18,7 +18,7 @@ const RISK_FLOORS = Object.freeze({
     "concurrent-financial": "very-hard",
 });
 const LEVEL_ORDERS = Object.freeze({simple: 0, moderate: 1, hard: 2, "very-hard": 3});
-const PLACEHOLDER_RATIONALE = /^(?:none|n\/a|not applicable|unknown|unspecified|tbd|todo|placeholder)$/i;
+const PLACEHOLDER_VALUE = /^(?:none|n\/a|not applicable|unknown|unspecified|tbd|todo|placeholder)$/i;
 const DIFFICULTY_MARKER = /^-\s+Difficulty:/;
 const DIFFICULTY_MARKER_VALUE = /^-\s+Difficulty:\s*(.*)$/;
 
@@ -63,7 +63,7 @@ export function assessDifficulty(input) {
  * @returns {{present: boolean, errors: string[], assessment: {score?: number, level: string, rationale: string}|null, version?: string}}
  */
 export function parsePackageDifficulty(body) {
-    const lines = nonFencedLines(String(body ?? ""));
+    const lines = nonFencedLines(String(body ?? "").split("\n"));
     const markerIndexes = lines
         .map((line, index) => (DIFFICULTY_MARKER.test(line.text) ? index : -1))
         .filter((index) => index >= 0);
@@ -83,16 +83,9 @@ export function parsePackageDifficulty(body) {
 
     const children = new Map();
     let lastLabel;
-    for (let cursor = markerIndex + 1; cursor < lines.length; cursor += 1) {
-        const text = lines[cursor].text;
-        if (text.trim() === "") {
-            continue;
-        }
+    for (const {text} of difficultyChildren(lines, markerIndex)) {
         const child = text.match(/^\s+-\s+([^:]+):\s*(.*)$/);
         if (!child) {
-            if (!/^\s/.test(text)) {
-                break;
-            }
             if (lastLabel === "Rationale" && !/^\s*[-*+]\s/.test(text)) {
                 children.set(lastLabel, (children.get(lastLabel) + " " + text.trim()).trim());
             } else if (version === "v2") {
@@ -114,7 +107,7 @@ export function parsePackageDifficulty(body) {
 
     const level = children.get("Level")?.toLowerCase() ?? "";
     const rationale = children.get("Rationale");
-    if (!isConcreteRationale(rationale)) {
+    if (!isConcreteValue(rationale)) {
         errors.push("Difficulty requires a concrete Rationale.");
     }
     if (version === "v2") {
@@ -198,7 +191,7 @@ function normalizeDimension(value, label) {
     if (!isValidScore(value.score)) {
         throw new DifficultyError("INVALID_DIFFICULTY_SCORE", `Difficulty ${label} score must be an integer from 0 to 2.`);
     }
-    if (!isConcreteRationale(value.rationale)) {
+    if (!isConcreteValue(value.rationale)) {
         throw new DifficultyError("INVALID_DIFFICULTY_RATIONALE", `Difficulty ${label} requires a concrete non-empty rationale.`);
     }
     return {score: value.score, rationale: value.rationale.trim()};
@@ -222,7 +215,7 @@ function parseDimensionValue(label, value) {
         return {error: `Difficulty ${label} score must be an integer from 0 to 2.`};
     }
     const rationale = match[2].trim();
-    if (!isConcreteRationale(rationale)) {
+    if (!isConcreteValue(rationale)) {
         return {error: `Difficulty ${label} requires a concrete rationale.`};
     }
     return {score, rationale};
@@ -232,12 +225,12 @@ function isValidScore(score) {
     return Number.isInteger(score) && score >= 0 && score <= 2;
 }
 
-function isConcreteRationale(value) {
+export function isConcreteValue(value) {
     if (typeof value !== "string" || value.trim() === "") {
         return false;
     }
     const text = value.trim().replace(/[.!;…\s]+$/, "");
-    return text.length > 0 && !PLACEHOLDER_RATIONALE.test(text);
+    return text.length > 0 && !PLACEHOLDER_VALUE.test(text);
 }
 
 function levelForScore(score) {
@@ -260,20 +253,48 @@ function maxLevel(left, right) {
     return LEVEL_ORDERS[left] >= LEVEL_ORDERS[right] ? left : right;
 }
 
+// A blank line can separate paragraphs of the same indented rationale.
+function* difficultyChildren(lines, markerIndex) {
+    for (let i = markerIndex + 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (line.text.trim() === "") {
+            continue;
+        }
+        if (!/^\s/.test(line.text)) {
+            break;
+        }
+        yield line;
+    }
+}
+
+export function withoutPackageDifficulty(body) {
+    const source = body.split("\n");
+    const lines = nonFencedLines(source);
+    for (const [index, line] of lines.entries()) {
+        if (DIFFICULTY_MARKER.test(line.text)) {
+            source[line.index] = null;
+            for (const child of difficultyChildren(lines, index)) {
+                source[child.index] = null;
+            }
+        }
+    }
+    return source.filter(line => line !== null).join("\n");
+}
+
 /**
  * Lines outside fenced code blocks (backticks or tildes), with the same fence
  * rules as task-plan validation. A single pass also keeps detection bounded.
  */
-function nonFencedLines(text) {
+function nonFencedLines(source) {
     const lines = [];
     let open = null;
-    for (const line of text.split("\n")) {
+    for (const [index, line] of source.entries()) {
         if (open === null) {
             const opening = line.match(/^\s*(`{3,}|~{3,})/);
             if (opening) {
                 open = {character: opening[1][0], length: opening[1].length};
             } else {
-                lines.push({text: line});
+                lines.push({text: line, index});
             }
         } else if (new RegExp(`^\\s*${open.character}{${open.length},}\\s*$`).test(line)) {
             open = null;

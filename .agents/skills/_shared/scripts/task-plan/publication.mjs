@@ -9,12 +9,13 @@ import {assertPersistentAgentPath, assertRepositoryFilePath, resolvePersistentAg
 import {isMainModule} from "../is-main-module.mjs";
 import {detectSecrets} from "../secret-detector.mjs";
 import {writeFileAtomic} from "./atomic-file.mjs";
+import {withoutPackageDifficulty} from "./difficulty.mjs";
 import {resolvePlanPaths, StoreError} from "./store.mjs";
 import {buildPlanId, loadPersistedSource} from "./source.mjs";
 import {parseExecutionContract, parsePlanDocument} from "./validate.mjs";
 
 export const PUBLICATION_SCHEMA_VERSION = 1;
-export const PUBLICATION_RULES_VERSION = 3;
+export const PUBLICATION_RULES_VERSION = 4;
 const statuses = ["current", "historical", "requires-reassessment"];
 const hash = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -405,9 +406,8 @@ export function renderPublication({markdown, record, sourceContents = {}, projec
             return chunk.replace(/\u0000PUB([0-9]+)\u0000/g, (_, index) => protectedParts[Number(index)]);
         });
     }
-    let body = outsideFences(parsed.body, (chunk) => chunk
+    let body = outsideFences(withoutPackageDifficulty(parsed.body), (chunk) => chunk
         .replace(/^## Execution environment\s*\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "")
-        .replace(/^- Difficulty:[^\n]*\n(?:^[ \t]+[^\n]*\n)*/gm, "")
         .replace(/^- (?:Estimated size|Profile rationale|Default model|Default reasoning|WP overrides):[^\n]*(?:\n|$)/gm, ""));
     body = transformLinks(body, record.plan.plan_path);
     for (const summary of selection.summaries) {
