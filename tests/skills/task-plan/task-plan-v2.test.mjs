@@ -52,21 +52,7 @@ function temporaryRepository() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "task-plan-v2-"));
     fs.mkdirSync(path.join(root, ".git"));
     fs.mkdirSync(path.join(root, "docs", "plans"), {recursive: true});
-    writeModelHierarchy(root);
     return root;
-}
-
-function writeModelHierarchy(root) {
-    const configDir = path.join(root, ".agents", "config");
-    fs.mkdirSync(configDir, {recursive: true});
-    fs.writeFileSync(path.join(configDir, "model-hierarchy.json"), `${JSON.stringify({
-        version: 1,
-        order: "strongest-to-weakest",
-        profiles: [
-            {model: "deepseek/deepseek-v4", reasoning: "high"},
-            {model: "openai/gpt-5.6-sol", reasoning: "medium"},
-        ],
-    }, null, 2)}\n`, "utf8");
 }
 
 function source(body = "Implement point one.") {
@@ -131,7 +117,12 @@ The requested behavior is in scope. Unrelated refactors are out of scope.
 - Discovery required: ${discovery}
 - Estimated size: medium
 - Acceptance criteria: Existing flow exposes the requested behavior.
-- Verification: Run the focused unit test and inspect the resulting behavior.
+- Difficulty: v2
+  - Level: moderate
+  - Rationale: Adapt the existing flow to the new input.
+- Verification: v1
+  - Durable tests: none
+  - One-off checks: Run the focused unit test and inspect the resulting behavior.
 
 ## Order
 
@@ -151,9 +142,7 @@ Run the focused unit test for WP1.
 
 ## Execution environment
 
-- Default model: openai/gpt-5.6-sol
-- Default reasoning: medium
-- WP overrides: none
+- Runtime: Node.js and Git.
 `;
 }
 
@@ -332,52 +321,49 @@ it("requires one execution checkbox per work package", () => {
     }
 });
 
-it("requires concrete size, model and reasoning recommendations", () => {
+it("rejects an invalid size", () => {
     const root = temporaryRepository();
     prepareSource(root);
     const invalidSize = completePlanBody().replace("- Estimated size: medium", "- Estimated size: huge");
-    const invalidModel = completePlanBody().replace("- Default model: openai/gpt-5.6-sol", "- Default model: other/unranked");
-    const emptyModel = completePlanBody().replace("- Default model: openai/gpt-5.6-sol", "- Default model: none");
-    const invalidReasoning = completePlanBody().replace("- Default reasoning: medium", "- Default reasoning: none");
+    assert.throws(() => savePlan(saveInput(root, {markdown_body: invalidSize}), {now: NOW}), /Estimated size/);
+});
 
-    for (const body of [invalidSize, invalidModel, emptyModel, invalidReasoning]) {
-        assert.throws(
-            () => savePlan(saveInput(root, {markdown_body: body}), {now: NOW}),
-            (error) => error instanceof StoreError && error.code === "INVALID_PLAN",
-        );
+it("requires descriptive new packages and a concrete runtime on creation", () => {
+    const root = temporaryRepository();
+    prepareSource(root);
+    for (const body of [
+        completePlanBody().replace(/- Difficulty: v2[\s\S]*?- Verification:/, "- Verification:"),
+        completePlanBody().replace("- Runtime: Node.js and Git.", "- Default model: retired"),
+        completePlanBody().replace("Node.js and Git.", "none"),
+    ]) {
+        assert.throws(() => savePlan(saveInput(root, {markdown_body: body})), /Difficulty: v2|Runtime/);
     }
 });
 
-it("accepts the same model profile with or without the provider prefix", () => {
+it("adds a v2 WP to a legacy plan without rewriting the inline check or accepting downgrades", () => {
     const root = temporaryRepository();
     prepareSource(root);
-
-    const providerless = completePlanBody().replace(
-        "- Default model: openai/gpt-5.6-sol",
-        "- Default model: gpt-5.6-sol",
-    );
-    const saved = savePlan(saveInput(root, {markdown_body: providerless}), {now: NOW, verbose: true});
-    assert.equal(saved.validation.valid, true);
-
-    const prefixed = completePlanBody().replace(
-        "- Default model: openai/gpt-5.6-sol",
-        "- Default model: commandcode/openai/gpt-5.6-sol",
-    );
-    const updated = savePlan(saveInput(root, {markdown_body: prefixed, ...updateToken(saved)}), {now: NOW, verbose: true});
-    assert.equal(updated.validation.valid, true);
-});
-
-it("requires the project-local model hierarchy", () => {
-    const root = temporaryRepository();
-    fs.unlinkSync(path.join(root, ".agents", "config", "model-hierarchy.json"));
-    prepareSource(root);
-
-    assert.throws(
-        () => savePlan(saveInput(root), {now: NOW}),
-        (error) => error instanceof StoreError
-            && error.code === "INVALID_PLAN"
-            && error.details.errors.some((message) => message.includes("Model hierarchy does not exist")),
-    );
+    const saved = savePlan(saveInput(root), {now: NOW, verbose: true});
+    const old = saved.markdown.replace(/- Difficulty: v2[\s\S]*?\n\n## Order/, "- Verification: Check the result.\n\n## Order")
+        .replace("- Runtime: Node.js and Git.", "- Default model: retired");
+    const file = path.join(root, saved.paths.draft_path);
+    fs.writeFileSync(file, old);
+    const original = parsePlanDocument(old).body;
+    const second = extractPackages(completePlanBody())[0].body.trim().replace("WP1", "WP2");
+    const mixed = original.replace("- [ ] WP1", "- [ ] WP1\n- [ ] WP2")
+        .replace("## Source and objective", "- WP2 — Implement point one: Check a second result.\n\n## Source and objective")
+        .replace("Point 1: WP1", "Point 1: WP1, WP2")
+        .replace("## Order", second + "\n\n## Order");
+    const revise = (markdown, base) => savePlan(saveInput(root, {markdown_body: markdown, ...updateToken(base)}), {verbose: true});
+    const base = {revision: saved.revision, content_sha256: contentHash(old)};
+    const noRating = mixed.replace(/- Difficulty: v2[\s\S]*?- Verification:/, "- Verification:");
+    assert.throws(() => revise(noRating, base), /WP2 requires Difficulty/);
+    const updated = revise(mixed, base);
+    assert.ok(updated.markdown.includes(extractPackages(original)[0].body));
+    assert.throws(() => revise(noRating, updated), /WP2 requires Difficulty/);
+    assert.throws(() => revise(mixed.replace("  - Durable tests: none\n", ""), updated), /Durable tests/);
+    assert.throws(() => revise(mixed.replace(/- Verification: v1[\s\S]*?\n\n## Order/, "- Verification: Inline.\n\n## Order"), updated), /cannot downgrade/);
+    assert.equal(fs.readFileSync(file, "utf8"), updated.markdown);
 });
 
 it("completes a work package through the task-plan store", () => {

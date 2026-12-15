@@ -34,7 +34,6 @@ const CATALOG_REPORT_JSON = "catalog-report.json";
 const CATALOG_REPORT_MD = "catalog-report.md";
 const BUILTIN_AGENT_KEYS = new Set(["build", "plan", "general", "title", "summary"]);
 const MODEL_NAME_PATTERN = /(?<![\w-])(?:openai|anthropic|google|deepseek|commandcode|openrouter|mistralai|mistral|xai|groq|cohere|qwen|meta-llama|z-ai)\/[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*(?![\w-])/gu;
-const MODEL_HIERARCHY_FILE = path.join(".agents", "config", "model-hierarchy.json");
 const README_INSTRUCTION_START = "## Using These Skills in Another Project";
 const README_INSTRUCTION_END = "## Runtime Setup for Consumer Projects";
 const RUNTIME_BLOCK_MARKERS = ["STOP_CODES", "Priorytet zasad", "Reguły rozwiązywania ścieżek"];
@@ -981,47 +980,21 @@ function collectImportSpecifiers(source) {
     return specifiers;
 }
 
-function collectModelProfileNames(value, names = new Set()) {
-    if (typeof value === "string") {
-        if (/^[a-z0-9._-]+(?:\/[a-z0-9._-]+)+$/i.test(value) && !value.startsWith("http")) {
-            names.add(value);
-        }
-        return names;
-    }
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            collectModelProfileNames(item, names);
-        }
-        return names;
-    }
-    if (value !== null && typeof value === "object") {
-        for (const item of Object.values(value)) {
-            collectModelProfileNames(item, names);
-        }
-    }
-    return names;
-}
-
-function collectLineModelNames(line, profileNames) {
+function collectLineModelNames(line) {
     const matched = new Set();
     for (const match of line.matchAll(MODEL_NAME_PATTERN)) {
         matched.add(match[0].replace(/[.,;:]+$/, ""));
     }
-    for (const profile of profileNames) {
-        if (line.includes(profile)) {
-            matched.add(profile);
-        }
-    }
     return matched;
 }
 
-function collectModelNameSignals({artifacts, profileNames}) {
+function collectModelNameSignals({artifacts}) {
     const signals = [];
     for (const artifact of artifacts) {
         const offset = artifact.offset ?? 0;
         for (let index = 0; index < artifact.lines.length; index += 1) {
             const line = artifact.lines[index];
-            const matched = collectLineModelNames(line, profileNames);
+            const matched = collectLineModelNames(line);
             for (const name of matched) {
                 signals.push({
                     id: "model-name-in-normative-text",
@@ -1693,18 +1666,7 @@ function buildCatalogReport({root, runMode, previousPath = null, reviewPath = nu
     signals.push(...collectIndexSignals({index, skillDirs}));
     signals.push(...collectRoutingSignals({routing, routingSource, skillDirs, agentNames}));
 
-    const modelProfiles = new Set();
-    const modelHierarchyPath = path.join(root, MODEL_HIERARCHY_FILE);
-    if (existsSync(modelHierarchyPath)) {
-        const source = readText(modelHierarchyPath);
-        try {
-            collectModelProfileNames(JSON.parse(source), modelProfiles);
-        } catch {
-            modelProfiles.clear();
-        }
-    }
-    const profileNames = [...modelProfiles].sort(compareStrings);
-    const modelSignals = collectModelNameSignals({artifacts: textArtifacts, profileNames});
+    const modelSignals = collectModelNameSignals({artifacts: textArtifacts});
     signals.push(...modelSignals);
 
     const descriptionBudget = summarizeDescriptionBudget(skills);
@@ -1804,7 +1766,7 @@ function buildCatalogReport({root, runMode, previousPath = null, reviewPath = nu
                 agent_descriptions: countLanguages(agents, (agent) => agent.description.language),
                 rules: rulesFiles.map((file) => ({file: file.file, language: file.language ?? null})),
             },
-            model_names: {profiles: profileNames, matches: modelSignals.length},
+            model_names: {profiles: [], matches: modelSignals.length},
         },
         signals: signals.sort((left, right) => compareStrings(left.id, right.id) || compareStrings(left.evidence, right.evidence)),
         delta,

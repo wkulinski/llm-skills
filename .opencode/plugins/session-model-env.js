@@ -3,7 +3,7 @@
 // asking the user or scraping logs.
 //
 // Contract (this header is the source of truth for consumers):
-//   OPENCODE_SESSION_MODEL   - "provider/model" exactly as used by model-hierarchy.json
+//   OPENCODE_SESSION_MODEL   - "provider/model" as reported by OpenCode
 //   OPENCODE_SESSION_VARIANT - resolved reasoning variant, e.g. "high" / "max"
 //   OPENCODE_SESSION_AGENT   - agent name, e.g. "build"
 //   OPENCODE_SESSION_ID      - session id, useful for diagnostics

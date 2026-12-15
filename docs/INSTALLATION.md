@@ -20,7 +20,7 @@ not just the selector names. The delivered set contains:
   `frontend-ui-consistency`, `php-structure-refactor`), for 15 skills total;
 - the `context-refresher` and `context-scout` role adapters;
 - `.opencode/plugins/session-model-env.js` (automatically loaded project plugin);
-- hierarchy, OpenCode and env **templates** plus the license, placed under
+- OpenCode and env **templates** plus the license, placed under
   `.agents/skills-templates/`, not over the consumer's active configuration.
 
 The catalog's `.claude/skills` symlink, other plugins and machine-specific MCP
@@ -28,7 +28,7 @@ wrapper are **not** copied. A symlink in the source or target paths, a missing
 declared shared file, a missing skill definition or a non-regular payload stops
 the copy with a concrete error.
 
-Consumer-owned files (`AGENTS.md`, documentation, QA matrix, model hierarchy,
+Consumer-owned files (`AGENTS.md`, documentation, QA matrix,
 OpenCode/MCP/provider config, permissions and secrets) are never copied. On first
 installation even an existing byte-identical payload file is a conflict, because
 its ownership cannot be inferred; this includes an existing role adapter or plugin.
@@ -201,7 +201,7 @@ Compare the delivered templates and merge local values using
 - [AGENTS and docs_map](CONFIGURATION.md#ownership-and-skill-paths), including
   [additional workflow keys and path exceptions](CONFIGURATION.md#expand-docs_map-only-for-the-workflows-you-use);
 - [stack migration and tool entrypoints](CONFIGURATION.md#stack-profile-and-tool-entrypoints);
-- [OpenCode roles, hierarchy, MCP and session metadata](CONFIGURATION.md#opencode-agent-runtime-model--thinking);
+- [OpenCode roles, MCP and session metadata](CONFIGURATION.md#opencode-agent-runtime-model--thinking);
 - [consumer QA configuration](CONFIGURATION.md#qa-and-further-configuration).
 
 ## 4. Preflight before invoking a workflow
@@ -231,11 +231,11 @@ requiring the plan/execution or QA configuration checked by `verify`.
 
 ### Additional workflow checks
 
-- Before executing a plan, validate it through the task-plan validator, then run
-  plan-execute `check-environment` for the selected WP and require `action: execute`,
-  `sufficient: true` (or the explicit one-WP user attestation).
-- For planning/execution, run `node .agents/skills/_shared/scripts/session-profile.mjs detect`
-  in the agent shell and inspect the [session profile](CONFIGURATION.md#session-model-environment).
+- For execution, validate the plan and inspect the first unfinished work package
+  with `node .agents/skills/plan-execute/scripts/execute.mjs next --path <plan>`.
+  This updates the local plan pointer. Ask for advice separately to keep it unchanged.
+- See [session metadata](CONFIGURATION.md#session-model-environment) for optional
+  detection and migration from the retired profile check.
 - Before QA/commit, validate the project-specific QA matrix through the qa-run
   workflow.
 

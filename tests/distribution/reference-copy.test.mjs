@@ -26,7 +26,7 @@ const consumer = () => {
     fs.cpSync(path.join(ROOT, "tests/fixtures/delivery/consumer"), root, {recursive: true});
     write(root, "opencode.jsonc", "{\"consumer\": true}\n");
     write(root, ".env.local", "CONSUMER_PRIVATE_VALUE=preserve-this-fixture\n");
-    write(root, ".agents/config/model-hierarchy.json", "{\"consumer\": true}\n");
+    write(root, ".agents/config/consumer-settings.json", "{\"consumer\": true}\n");
     write(root, ".agents/qa-run.matrix.json", "{\"consumer\": true}\n");
     return root;
 };
@@ -48,7 +48,7 @@ describe("Linux/OpenCode reference delivery", () => {
 
     it("materializes the real 15-skill closure, shared dependencies, roles and templates as regular files", () => {
         const target = consumer();
-        const before = ["AGENTS.md", "opencode.jsonc", ".env.local", ".agents/config/model-hierarchy.json", ".agents/qa-run.matrix.json"]
+        const before = ["AGENTS.md", "opencode.jsonc", ".env.local", ".agents/config/consumer-settings.json", ".agents/qa-run.matrix.json"]
             .map(relative => [relative, read(target, relative)]);
         const plan = copy(ROOT, target);
         expect(plan.files.map(entry => entry.path)).toEqual(plan.files.map(entry => entry.path).sort());
@@ -148,7 +148,7 @@ describe("Linux/OpenCode reference delivery", () => {
     it("reports missing consumer-owned configuration without creating it", () => {
         const target = temp();
         copy(ROOT, target, {apply: true});
-        expect(() => verify(ROOT, target)).toThrow("Missing dependency: .agents/config/model-hierarchy.json");
+        expect(() => verify(ROOT, target)).toThrow("Missing dependency: .agents/qa-run.matrix.json");
         expect(fs.existsSync(path.join(target, "opencode.jsonc"))).toBe(false);
     });
 

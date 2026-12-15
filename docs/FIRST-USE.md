@@ -31,7 +31,7 @@ not need to be a PHP application: this example uses the generic core.
 3. Complete the [OpenCode role/MCP configuration](CONFIGURATION.md#opencode-agent-runtime-model--thinking),
    replacing all template placeholders with local values. Restart OpenCode.
 4. Run the [context preflight](INSTALLATION.md#context-preflight).
-   This context-only run needs no plan, model hierarchy or QA matrix.
+   This context-only run needs no plan or QA matrix.
 
 ## Check the installed generic profile locally
 

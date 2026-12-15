@@ -11,9 +11,9 @@ import {
     assessDifficulty,
     parsePackageDifficulty,
 } from "../../../.agents/skills/_shared/scripts/task-plan/difficulty.mjs";
-import {parseExecutionEnvironment, validatePlanDocument} from "../../../.agents/skills/_shared/scripts/task-plan/validate.mjs";
+import {validatePlanDocument} from "../../../.agents/skills/_shared/scripts/task-plan/validate.mjs";
 import {normalizeUserInput, persistSource} from "../../../.agents/skills/task-plan/scripts/source.mjs";
-import {savePlan, StoreError} from "../../../.agents/skills/task-plan/scripts/store.mjs";
+import {savePlan} from "../../../.agents/skills/task-plan/scripts/store.mjs";
 
 const CLI_SCRIPT = fileURLToPath(new URL("../../../.agents/skills/_shared/scripts/task-plan/difficulty.mjs", import.meta.url));
 const NOW = "2026-08-24T12:00:00.000Z";
@@ -42,23 +42,10 @@ function isDifficultyError(code) {
     return (error) => error instanceof DifficultyError && error.code === code;
 }
 
-function isInvalidPlanWith(message) {
-    return (error) => error instanceof StoreError
-        && error.code === "INVALID_PLAN"
-        && error.details.errors.some((entry) => entry.includes(message));
-}
-
 function temporaryRepository() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "task-plan-difficulty-"));
     fs.mkdirSync(path.join(root, ".git"));
     fs.mkdirSync(path.join(root, "docs", "plans"), {recursive: true});
-    const configDir = path.join(root, ".agents", "config");
-    fs.mkdirSync(configDir, {recursive: true});
-    fs.writeFileSync(path.join(configDir, "model-hierarchy.json"), `${JSON.stringify({
-        version: 1,
-        order: "strongest-to-weakest",
-        profiles: [{model: "openai/gpt-5.6-sol", reasoning: "medium"}],
-    }, null, 2)}\n`, "utf8");
     return root;
 }
 
@@ -77,13 +64,14 @@ function prepareSource(root) {
     return persistSource(source, {repoRoot: root});
 }
 
-function saveBody(root, markdownBody) {
-    return savePlan({
-        repo_root: root,
-        source_identity: SOURCE_IDENTITY,
-        markdown_body: markdownBody,
-        context: null,
-    }, {now: NOW, verbose: true});
+// Legacy documents are read from disk, never submitted as new plans.
+function validateLegacyBody(root, body) {
+    const current = planBody({difficulty: descriptive})
+        .replace("- Verification: Run the focused unit test.", "- Verification: v1\n  - Durable tests: none\n  - One-off checks: Replay writes.")
+        .replace(/## Execution environment[\s\S]+$/, "## Execution environment\n\n- Runtime: Node.js\n");
+    const saved = savePlan({repo_root: root, source_identity: SOURCE_IDENTITY, markdown_body: current}, {now: NOW, verbose: true});
+    const markdown = saved.markdown.slice(0, saved.markdown.indexOf("# Example implementation plan")) + body;
+    return {markdown, validation: validatePlanDocument(markdown, {repoRoot: root})};
 }
 
 function planBody({difficulty = "", second = false, secondDifficulty = ""} = {}) {
@@ -243,7 +231,7 @@ it("rejects invalid rubric values and placeholder rationales", () => {
     }
 });
 
-it("prints only score and level through assess even with a legacy root argument and obsolete policy", () => {
+it("prints legacy score, level and rationale through assess even with a legacy root argument and obsolete policy", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "task-plan-difficulty-cli-"));
     try {
         writeObsoleteDifficultyPolicy(root, "{not json");
@@ -255,7 +243,7 @@ it("prints only score and level through assess even with a legacy root argument 
 
         const assessed = assess(`### WP1 — Example\n\n- Verification: Run the focused unit test.\n${CANONICAL_DIFFICULTY}\n`);
         assert.equal(assessed.status, 0, assessed.stderr);
-        assert.deepEqual(JSON.parse(assessed.stdout), {score: 4, level: "moderate"});
+        assert.deepEqual(JSON.parse(assessed.stdout), {score: 4, level: "moderate", rationale: "Suma 4 wynika z integracji znanych mechanizmów i gałęzi."});
 
         const missing = assess("### WP1 — Example\n\n- Verification: Run the focused unit test.\n");
         assert.equal(missing.status, 1);
@@ -274,8 +262,9 @@ it("parses the canonical block and ignores absent or fenced markers", () => {
     const parsed = parsePackageDifficulty(`### WP1 — Example\n\n- Source: Point 1\n- Verification: Run the focused unit test.\n${CANONICAL_DIFFICULTY}\n`);
     assert.deepEqual(parsed, {
         present: true,
+        version: "v1",
         errors: [],
-        assessment: {score: 4, level: "moderate"},
+        assessment: {score: 4, level: "moderate", rationale: "Suma 4 wynika z integracji znanych mechanizmów i gałęzi."},
     });
 
     const legacy = parsePackageDifficulty("### WP1 — Example\n\n- Source: Point 1\n- Verification: Run the focused unit test.\n");
@@ -290,7 +279,7 @@ it("parses the canonical block and ignores absent or fenced markers", () => {
 
 it("reports malformed difficulty markers, fields and levels", () => {
     const cases = [
-        [CANONICAL_DIFFICULTY.replace("Difficulty: v1", "Difficulty: v2"), /version must be v1/],
+        [CANONICAL_DIFFICULTY.replace("Difficulty: v1", "Difficulty: v3"), /version must be v1/],
         [CANONICAL_DIFFICULTY.replace("Difficulty: v1", "Difficulty:"), /version must be v1/],
         [`${CANONICAL_DIFFICULTY}\n${CANONICAL_DIFFICULTY}`, /duplicate markers/],
         [`${CANONICAL_DIFFICULTY}\n  - Logic: 0 — Duplicate.`, /duplicate Logic/],
@@ -314,7 +303,7 @@ it("reports malformed difficulty markers, fields and levels", () => {
     }
 });
 
-it("accepts a new-format plan with a consistent difficulty assessment", () => {
+it("reads legacy plans with a consistent v1 difficulty assessment", () => {
     const body = planBody({difficulty: CANONICAL_DIFFICULTY});
     const folded = body.split(/(?=^## )/m).map((section) => {
         const heading = section.match(/^## (.+)\n/);
@@ -326,15 +315,13 @@ it("accepts a new-format plan with a consistent difficulty assessment", () => {
     for (const markdown of [body, folded]) {
         const root = temporaryRepository();
         prepareSource(root);
-        const saved = saveBody(root, markdown);
+        const saved = validateLegacyBody(root, markdown);
         assert.equal(saved.validation.valid, true, saved.validation.errors.join("\n"));
         assert.match(saved.markdown, /- Difficulty: v1/);
     }
 });
 
 it("rejects inconsistent or incomplete new-format difficulty blocks", () => {
-    const root = temporaryRepository();
-    prepareSource(root);
     const cases = [
         CANONICAL_DIFFICULTY.replace("Dependencies: 0", "Dependencies: 3"),
         CANONICAL_DIFFICULTY.replace("  - Verification: 1 — Test integracyjny kontraktu.\n", ""),
@@ -345,94 +332,50 @@ it("rejects inconsistent or incomplete new-format difficulty blocks", () => {
         CANONICAL_DIFFICULTY.replace("Difficulty: v1", "Difficulty: v2"),
     ];
     for (const difficulty of cases) {
-        assert.throws(() => saveBody(root, planBody({difficulty})), isInvalidPlanWith("Difficulty"), difficulty);
+        assert.ok(parsePackageDifficulty(difficulty).errors.length, difficulty);
     }
 });
 
-it("requires a complete block in every WP once any WP declares difficulty", () => {
+const descriptive = "- Difficulty: v2\n  - Level: hard\n  - Rationale: Concurrent updates\n    require ordered writes.";
+
+it("parses descriptive levels, folded rationale and rejects malformed blocks", () => {
+    for (const level of ["simple", "moderate", "hard", "very-hard"]) {
+        const {assessment} = parsePackageDifficulty(descriptive.replace("hard", level));
+        assert.deepEqual(assessment, {level, rationale: "Concurrent updates require ordered writes."});
+    }
+    for (const body of [descriptive.replace("hard", "extreme"), descriptive.replace("hard", ""),
+        descriptive.split("Concurrent")[0] + "...", descriptive.split("Concurrent")[0] + "unknown", descriptive + "\n  - Level: hard", descriptive + "\n  - Logic: 1"]) {
+        assert.ok(parsePackageDifficulty(body).errors.length, body);
+    }
+    assert.equal(parsePackageDifficulty("~~~\n" + descriptive + "\n~~~").present, false);
+});
+
+it("reads legacy and descriptive WPs together and validates each verification independently", () => {
     const root = temporaryRepository();
     prepareSource(root);
-    assert.throws(
-        () => saveBody(root, planBody({difficulty: CANONICAL_DIFFICULTY, second: true})),
-        isInvalidPlanWith("WP2 must contain a complete Difficulty: v1 block."),
-    );
-
-    const saved = saveBody(root, planBody({
-        difficulty: CANONICAL_DIFFICULTY,
-        second: true,
-        secondDifficulty: CANONICAL_DIFFICULTY,
-    }));
-    assert.equal(saved.validation.valid, true, saved.validation.errors.join("\n"));
+    const saved = validateLegacyBody(root, planBody({second: true}));
+    for (const difficulty of ["", CANONICAL_DIFFICULTY]) {
+        const mixed = saved.markdown.replace("- Estimated size: medium", "- Estimated size: medium\n" + difficulty)
+            .replace("- Verification: Run the second focused unit test.", descriptive + "\n- Verification: v1\n  - Durable tests: none\n  - One-off checks: Replay writes.");
+        assert.deepEqual(validatePlanDocument(mixed, {repoRoot: root}).errors, []);
+        for (const invalid of ["inline", "v2", "v1\n  - One-off checks: none"]) {
+            assert.equal(validatePlanDocument(mixed.replace("Verification: v1", "Verification: " + invalid), {repoRoot: root}).valid, false);
+        }
+    }
 });
 
 it("keeps the difficulty Verification score separate from the WP verification requirement", () => {
     const root = temporaryRepository();
     prepareSource(root);
     const body = planBody({difficulty: CANONICAL_DIFFICULTY});
-    assert.throws(
-        () => saveBody(root, body.replace("- Verification: Run the focused unit test.\n", "")),
-        isInvalidPlanWith("missing non-empty field: Verification"),
-    );
-    assert.throws(
-        () => saveBody(root, body.replace("- Verification: Run the focused unit test.", "- Verification: none")),
-        isInvalidPlanWith("essential field Verification cannot be none"),
-    );
-    const reordered = body.replace(CANONICAL_DIFFICULTY, "").replace(
+    const {markdown} = validateLegacyBody(root, body);
+    for (const replacement of ["", "- Verification: none\n"]) {
+        const changed = markdown.replace("- Verification: Run the focused unit test.\n", replacement);
+        assert.equal(validatePlanDocument(changed, {repoRoot: root}).valid, false);
+    }
+    const reordered = markdown.replace(CANONICAL_DIFFICULTY, "").replace(
         "- Verification: Run the focused unit test.",
         `${CANONICAL_DIFFICULTY}\n- Verification: none`,
     );
-    assert.throws(() => saveBody(root, reordered), isInvalidPlanWith("essential field Verification cannot be none"));
-});
-
-it("validates legacy and current plan bodies independently of obsolete threshold configuration", () => {
-    const rationales = [
-        "",
-        "- Profile rationale: Najniższy profil wystarcza do lokalnej zmiany według istniejącego wzorca.",
-        "- Profile rationale: openai/gpt-5.6-sol z reasoning medium.\n  - Threshold: moderate, minimum 40 Total points.\n  - Total points: 53.31",
-    ];
-    for (const difficulty of ["", CANONICAL_DIFFICULTY]) {
-        for (const rationale of rationales) {
-            const root = temporaryRepository();
-            try {
-                prepareSource(root);
-                writeObsoleteDifficultyPolicy(root, "{not json");
-                const body = planBody({difficulty: `${difficulty}\n${rationale}`});
-                const saved = saveBody(root, body);
-                assert.equal(saved.validation.valid, true, saved.validation.errors.join("\n"));
-                const invalidEnvironment = validatePlanDocument(
-                    saved.markdown.replace("Default reasoning: medium", "Default reasoning: high"),
-                    {repoRoot: root},
-                );
-                assert.equal(invalidEnvironment.valid, false);
-                assert.equal(invalidEnvironment.errors.includes("Execution environment default model/reasoning profile is not present in the project hierarchy."), true,
-                    invalidEnvironment.errors.join("\n"));
-            } finally {
-                fs.rmSync(root, {recursive: true, force: true});
-            }
-        }
-    }
-});
-
-it("accepts independent hierarchy choices for equally difficult WPs with shared profile evidence", () => {
-    const root = temporaryRepository();
-    try {
-        prepareSource(root);
-        fs.writeFileSync(path.join(root, ".agents", "config", "model-hierarchy.json"), JSON.stringify({
-            version: 1,
-            order: "strongest-to-weakest",
-            profiles: [{model: "provider/strong", reasoning: "high"}, {model: "provider/economy", reasoning: "medium"}],
-        }));
-        const body = planBody({difficulty: CANONICAL_DIFFICULTY, second: true, secondDifficulty: CANONICAL_DIFFICULTY})
-            .replaceAll(CANONICAL_DIFFICULTY, `${CANONICAL_DIFFICULTY}\n- Profile rationale: Profil przypisany w środowisku obejmuje wymagania tego pakietu.`)
-            .replace("Default model: openai/gpt-5.6-sol", "Default model: provider/economy")
-            .replace("- WP overrides: none", "- WP overrides: configured\n  - WP2: model=provider/strong; reasoning=high; justification=Koordynacja niezależnych kontraktów.\n- Profile evidence: Syntetyczne dane testowe; bez odczytu rankingu z sieci.");
-        const saved = saveBody(root, body);
-        assert.equal(saved.validation.valid, true, saved.validation.errors.join("\n"));
-        const environment = parseExecutionEnvironment(saved.markdown);
-        assert.equal(environment.defaultModel, "provider/economy");
-        assert.deepEqual(environment.overrides, [{id: "WP2", model: "provider/strong", reasoning: "high", justification: "Koordynacja niezależnych kontraktów."}]);
-        assert.equal(saved.markdown.match(/^- Profile evidence:/gm).length, 1);
-    } finally {
-        fs.rmSync(root, {recursive: true, force: true});
-    }
+    assert.equal(validatePlanDocument(reordered, {repoRoot: root}).valid, false);
 });

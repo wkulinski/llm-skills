@@ -9,7 +9,7 @@ provider settings and permissions instead of replacing them with catalog files.
 | Owner | Content |
 | --- | --- |
 | Catalog | Skill instructions, shared runtime rules and helper scripts, role adapters, session plugin, configuration templates |
-| Consumer | `AGENTS.md`, documentation paths, active env, tool entrypoints, model hierarchy, QA matrix, OpenCode/MCP config and trust |
+| Consumer | `AGENTS.md`, documentation paths, active env, tool entrypoints, QA matrix, OpenCode/MCP config and trust |
 
 In your `AGENTS.md`, point the agent at the delivered path contract. A minimal
 starting block is:
@@ -198,9 +198,8 @@ remain the procedural owners.
 ### Session model environment
 
 Run `node .agents/skills/_shared/scripts/session-profile.mjs detect` directly
-in the agent shell. Before each WP, `plan-execute check-environment` uses the
-same detector unless both current-profile flags are supplied. Detection does
-not rank models. A partial or unknown result still requires a decision.
+in the agent shell for optional diagnostics. Partial or unknown metadata alone
+does not block a work package.
 
 - Codex uses `CODEX_THREAD_ID` (fallback `CODEX_SESSION_ID`) to locate one
   rollout under `$CODEX_HOME/sessions` (default `~/.codex/sessions`). The
@@ -227,11 +226,10 @@ to **agent shell calls**:
 Terminal `!`/PTY commands may not receive these values; inspect them in an agent
 shell call.
 
-Planning/execution also requires a consumer-owned
-`.agents/config/model-hierarchy.json` with real model/reasoning pairs ordered
-strongest first; start from the delivered `.dist` template. The
-[plan-execute skill](../.agents/skills/plan-execute/SKILL.md) defines the model
-gate, explicit-profile fallback and one-WP user attestation.
+Planning and execution require no model list. For execution, `next` supplies `selected.difficulty`
+with `level` and `rationale`, or `null` for unrated work. For advice only, ask
+[plan-execute](../.agents/skills/plan-execute/SKILL.md) which economical
+profiles could handle the remaining work. This leaves the active plan unchanged.
 
 ### External plan review
 

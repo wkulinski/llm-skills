@@ -3,14 +3,12 @@ name: plan-execute
 description: >-
   Wykonuje gotowy plan task-plan sekwencyjnie: wybiera pierwszy niezakończony
   work package, zleca implementację i zapis ukończenia z dowodem. Użyj, gdy
-  chcesz zrealizować lub wznowić istniejący plan.
+  chcesz zrealizować lub wznowić plan albo uzyskać poradę o doborze wykonawcy WP.
 shared_files:
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-routing-policy.md
   - _shared/references/task-plan-contract.md
   - _shared/scripts/session-profile.mjs
-  - _shared/scripts/model-hierarchy.mjs
-  - _shared/scripts/model-leaderboard.mjs
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
@@ -41,6 +39,22 @@ Odpowiedzialności są rozdzielone jednoznacznie:
 - `$plan-execute` rozwiązuje ścieżkę i wybiera pierwszy niezakończony WP;
 - `$code-implement` implementuje i weryfikuje dokładnie jeden WP;
 - `$plan-execute` nie edytuje Markdowna samodzielnie, tylko wywołuje operację `complete-wp` należącą do task-plan.
+
+## Porada o wykonawcy bez realizacji
+
+Gdy użytkownik pyta np. „Które WP mogę wykonać tańszym modelem?” albo
+„Czy wystarczy obecny profil?”, odpowiedz tylko na pytanie. Przeczytaj wskazany
+plan lub ścieżkę z lokalnego wskaźnika i dokument, bez zapisu. Pomiń poniższy
+workflow wykonania, w tym komendy zapisujące wskaźnik. Nie zmieniaj planu,
+nie rozpoczynaj WP i nie deleguj pracy.
+
+Dla wskazanego pakietu lub pozostałych WP uwzględnij opis trudności, zakres,
+kryteria i dostępne kontrole. Wskaż możliwie ekonomiczny wystarczający profil
+lub kilka porównywalnych wariantów, także niższy poziom rozumowania. Uzasadnij
+wybór najtrudniejszym wymaganiem. Uwzględnij ograniczenia użytkownika.
+Gdy porównanie wymaga aktualnych informacji, sprawdź odpowiednie źródła i podaj
+ograniczenia porównania. Bez danych o cenie, dostępności albo obsłudze wariantu
+nie zgaduj ich i nie obiecuj najniższego kosztu.
 
 ## Kontrakt wykonania
 
@@ -79,7 +93,7 @@ stan `$code-implement` służą do wznowienia implementacji, ale nie są drugim
    `docs/plans/*.md`.
 4. Każde rozwiązanie planu — jawne (z podanej ścieżki) lub pośrednie (z
    pointera) — odświeża plik `last-plan.txt` bieżącą ścieżką, co pozwala na
-   wznowienie w następnej sesji. Komendy `resolve`, `next` i `check-environment`
+   wznowienie w następnej sesji. Komendy `resolve` i `next`
    zapisują pointer przed walidacją planu, więc po wskazaniu planu niepoprawnego
    albo niegotowego pointer i tak wskazuje właśnie ten plan, mimo że komenda
    kończy się błędem.
@@ -90,8 +104,7 @@ ani kopii work packages.
 **Uwaga — plan musi być kanonicznym plikiem task-plan.** `execute.mjs` odczytuje
 plan przez API task-plan, które wiąże ścieżkę pliku z `source_identity` z
 frontmatteru. Jeśli wskażesz plik skopiowany lub przemianowany (o innej nazwie niż
-kanoniczna `docs/plans/<plan-id>.md` wynikająca z `source_identity`), kroki `next`
-i `check-environment` zakończą się błędem `NON_CANONICAL_PLAN_PATH`, mimo że samo
+kanoniczna `docs/plans/<plan-id>.md` wynikająca z `source_identity`), krok `next` zakończy się błędem `NON_CANONICAL_PLAN_PATH`, mimo że samo
 rozwiązanie ścieżki się powiedzie. Używaj ścieżki zwróconej przez task-plan lub
 zapisanej w pointerze.
 
@@ -113,155 +126,28 @@ node <skill_dir>/scripts/execute.mjs next --path ./docs/plans/<plan-id>.md
 
 Wynik zawiera `selected.body` — pełną treść wybranego WP z sekcji
 `Work packages`, nie jego wpis z `Work package summaries` — oraz
-`Estimated size`, rekomendowane `model` i `reasoning` oraz
-ograniczenia dla wykonawcy: `decisions` (wszystkie wpisy decyzji planu: `D`, `Q`
-z odpowiedzią i źródłem, `N`) i `risks` (ryzyka dotyczące wybranego WP albo całego
-planu; ryzyko bez ID WP jest globalne). Override przypisany do WP ma pierwszeństwo
-przed wartościami domyślnymi planu. Rozmiar jest informacją dla wykonawcy.
+`estimatedSize`, `difficulty` (poziom `level` i uzasadnienie `rationale` albo
+`null` dla WP bez oceny), wszystkie decyzje `decisions` i właściwe dla WP
+oraz globalne ryzyka `risks`. Przekaż je razem z treścią do implementacji.
 
-Przed implementacją uruchom preflight. Profil bieżącej sesji
-ustal w tej kolejności i użyj pierwszej dostępnej metody:
+### Ocena możliwości przed każdym WP i w trakcie pracy
 
-1. **Automatyczne wykrywanie przed każdym WP.** Wywołaj helper bez flag:
+Oceń, czy bieżący wykonawca może samodzielnie zrealizować cały zakres wraz
+z weryfikacją. Uwzględnij gotowe wzorce, trudne decyzje i błędy, które mogą
+umknąć testom. Jeśli brakuje oceny, oprzyj się na treści WP. Pomiń historyczne
+przypisania i punktację. Do rozpoznania sesji służy wyłącznie
+`node <skills_root>/_shared/scripts/session-profile.mjs detect`. Brak lub
+częściowy odczyt sam nie blokuje pracy. Nie uzupełniaj braków domysłami.
 
-   ```bash
-   node <skill_dir>/scripts/execute.mjs check-environment \
-     --path ./docs/plans/<plan-id>.md
-   ```
-
-   Wspólny helper rozpoznaje OpenCode (plugin, `session-env`), Codex
-   (aktywna tura wątku, `codex-turn-context`) i Claude Code (bieżące
-   wywołanie Bash, `claude-tool-use`). Diagnostykę uruchamiaj bezpośrednio
-   w powłoce agenta:
-
-   ```bash
-   node <skills_root>/_shared/scripts/session-profile.mjs detect
-   ```
-
-   Tylko `detected` oznacza kompletną parę. Przy `partial` lub `unknown`
-   nie uzupełniaj jej ustawieniami domyślnymi ani danymi agenta nadrzędnego.
-
-2. **Jawny override.** Jeśli automatyczny odczyt zawiódł i masz potwierdzenie
-   dokładnego profilu dla bieżącego wywołania,
-   podaj obie wartości:
-
-   ```bash
-   node <skill_dir>/scripts/execute.mjs check-environment \
-     --path ./docs/plans/<plan-id>.md \
-     --current-model provider/model-b --current-reasoning medium
-   ```
-
-   Wynik lokalnego porównania ma `source: "flags"`.
-
-Tylko helper może odczytywać metadane bieżącej sesji. Nie przeszukuj samodzielnie logów, bazy sesji ani sieci.
-Nie zgaduj reasoning ani pozycji profilu.
-
-Automatyczna bramka ma dwie rozłączne gałęzie:
-
-- **Lokalna dokładna para:** `.agents/config/model-hierarchy.json` jest
-  nadrzędna; `sufficient` wynika wyłącznie z `currentIndex <= requiredIndex`.
-  Lokalnie niższy profil nie ma obejścia przez punkty. Helper nie pobiera wtedy
-  rankingu. Lokalne porównanie zachowuje dopasowanie prefiksów dostawcy, np.
-  `commandcode/deepseek/model` do `deepseek/model`; reasoning jest dokładne.
-- **Para spoza lokalnej hierarchii:** helper korzysta ze wspólnego
-  `<skills_root>/_shared/scripts/model-leaderboard.mjs`. Wykryta sesja OpenCode, Codex CLI
-  lub Claude Code pozwala automatycznie dopasować oba profile w jednym odczycie
-  MCP bez instalacji. Przy jawnych flagach profilu możesz podać `--harness "Codex CLI"`
-  lub nazwę innego faktycznego narzędzia. Skrypt porównuje nazwę modelu bez
-  prefiksu dostawcy, zachowuje wersję i wymaga zgodności poziomu rozumowania.
-  Dla każdego profilu osobno preferuje wynik z bieżącego narzędzia. Jeśli brakuje
-  takiego wyniku lub narzędzie jest nieznane, wybiera najwyżej sklasyfikowany
-  wynik tego profilu. Pola `required.harness` i `current.harness` mogą się różnić.
-  Przy braku lub niejednoznaczności dopasowania zwraca `decision-required`.
-  Jeśli potrzebujesz ręcznie rozpoznać nazwę modelu, wypisz
-  świeże wiersze rankingu do kontekstu (nie zapisuj ich do pliku):
-
-  ```bash
-  node <skills_root>/_shared/scripts/model-leaderboard.mjs entries
-  ```
-
-  Wskaż dokładne etykiety wierszy odpowiadających wymaganemu i bieżącemu
-  profilowi, z tym samym modelem i reasoning. Etykieta ma postać
-  `Model (Reasoning) — Harness`, bo ten sam model występuje osobno dla każdego
-  narzędzia. Przy ręcznym wyborze stosuj tę samą kolejność preferencji. Następnie powtórz preflight:
-
-  ```bash
-  node <skill_dir>/scripts/execute.mjs check-environment \
-    --path ./docs/plans/<plan-id>.md \
-    --required-label "Model A (Medium) — OpenCode" --current-label "Model B (Max) — OpenCode"
-  ```
-
-  Helper pobiera ranking ponownie, sprawdza obie etykiety w jednym odczycie,
-  bierze z niego punkty i przepuszcza `currentPoints >= requiredPoints - 2`.
-  Wynik ma `source: "leaderboard"` oraz `profileSource` wskazujące źródło
-  wykrytego profilu lub `"flags"`. Gdy nie potrafisz jednoznacznie sparować któregoś profilu, nie
-  zgaduj: potraktuj to jak `decision-required` i zapytaj użytkownika.
-  Helper nie zapisuje rankingu ani cache.
-
-Brak profilu/reasoning, etykieta nieobecna w odczycie, ta sama etykieta dla obu
-stron albo awaria sieci zwraca `action: "decision-required"`, nie wymyśloną
-ocenę zero.
-Automatycznie zbyt słaby profil zwraca `action: "change-environment"`.
-Oba wyniki zawierają `options: ["change-profile", "user-attested", "stop"]`;
-przed implementacją zapytaj użytkownika, którą opcję wybiera. Sam kod wyjścia
-komendy nie oznacza dopuszczenia — wymagaj `action: "execute"` i
-`sufficient: true`. Usunięcie wymaganej pary z hierarchii wymaga rewizji
-rekomendacji planu, nie atestacji.
-
-**Atestacja użytkownika (jawny wyjątek dla jednego WP).** Atestacja nie jest
-źródłem profilu, tylko wyjątkiem od wyniku bramki. Gdy bramka modelowa
-zatrzymuje wykonanie, przedstaw trzy opcje: zmiana profilu,
-ręczna atestacja obecnego profilu dla wskazanego WP albo stop. Zapytaj wprost:
-„WP4 wymaga modelu X z reasoning Y; bieżący profil to Z (albo jest
-nieobserwowalny). Czy zmieniasz profil, potwierdzasz wystarczalność obecnego
-profilu wyłącznie dla WP4, czy zatrzymujemy wykonanie?”. Nie traktuj ogólnego
-„kontynuuj” jako atestacji. Dopiero po jawnym potwierdzeniu, przy
-nieobserwowalnym profilu, użyj:
-
-```bash
-node <skill_dir>/scripts/execute.mjs check-environment \
-  --path ./docs/plans/<plan-id>.md --user-attested --attested-wp WP4
-```
-
-Przy obserwowalnym profilu dodaj dokładnie potwierdzoną parę:
-
-```bash
-node <skill_dir>/scripts/execute.mjs check-environment \
-  --path ./docs/plans/<plan-id>.md --user-attested --attested-wp WP4 \
-  --attested-model provider/model-b --attested-reasoning medium
-```
-
-Jeśli profil pochodzi z jawnego override zamiast env sesji, dodaj też
-`--current-model provider/model-b --current-reasoning medium`. Potwierdzona
-para musi odpowiadać obserwowanej dokładnie; zmiana profilu lub wybranego WP
-daje `ATTESTATION_SCOPE_MISMATCH` i wymaga ponownego pytania.
-Helper nadal wymaga planu `ready` i poprawnej hierarchii oraz obecności
-wymaganej pary. Wynik ma `source: "user-attested"`, `attested: true` oraz
-`attestation: {wpId, profile, reusable: false}`. `current` i `profile` są
-`null` wyłącznie przy profilu nieobserwowalnym. Dopuszczenie pochodzi z
-potwierdzenia użytkownika, nie z automatycznego porównania. Niczego nie
-utrwalaj ani nie używaj ponownie automatycznie; każda nowa atestacja wymaga
-jawnego potwierdzenia dla jednego WP i bieżącego profilu.
-
-Wymaganie wstępne: w projekcie musi istnieć `.agents/config/model-hierarchy.json`
-(kopiuj szablon poniżej). Bez tego pliku walidacja planu zgłasza „Model hierarchy
-does not exist”, plan jest `invalid`, a `next` i `check-environment` kończą się
-błędem `PLAN_NOT_READY` (szczegóły w `details.errors`), zanim dojdzie do
-porównania profili. Szablon konfiguracji znajduje się w
-`<skill_dir>/model-hierarchy.json.dist`. Skopiuj go do projektu i usuń przykładowe
-profile:
-
-```bash
-mkdir -p .agents/config
-cp <skill_dir>/model-hierarchy.json.dist .agents/config/model-hierarchy.json
-```
-
-W OpenCode projekt powinien mieć także plugin
-`./.opencode/plugins/session-model-env.js` (część tego katalogu skills), żeby
-metoda 1 działała bez pytań do użytkownika; plugin wymaga restartu OpenCode po
-dodaniu. Kontrakt zmiennych opisuje nagłówek tego pluginu. Codex i Claude Code nie wymagają tego pluginu.
-
-Szablon pozostaje zwykłym JSON-em i zamiast komentarzy używa pól `_comment`.
+Gdy profil wystarcza, kontynuuj bez pytania, także przy mocniejszym modelu.
+W razie ujawnienia nowej trudności powtórz ocenę. Najpierw odróżnij problem
+środowiska lub planu od ograniczeń wykonawcy. Jeśli masz konkretną wątpliwość,
+zatrzymaj się w bezpiecznym miejscu, wskaż zagrożone kryterium i powód.
+Zaproponuj zmianę modelu lub zwiększenie poziomu rozumowania i zaczekaj
+na wybór użytkownika między zmianą profilu, kontynuacją w obecnej sesji
+a zatrzymaniem. Po zmianie oceń profil ponownie. Zgoda na kontynuację
+dotyczy tylko tego WP i zachowuje pozostałe wymagania bezpieczeństwa,
+weryfikacji i odbioru.
 
 ### 2. Implementacja
 
@@ -340,31 +226,13 @@ Helper jest małą fasadą orkiestracyjną. Obsługuje tylko:
 ```text
 resolve  — rozwiąż ścieżkę i pointer
 next     — zwróć pierwszy niezakończony WP
-check-environment — porównaj bieżący profil z wymaganiem WP
 complete — ustaw pointer na jawnie wskazany plan i przekaż ukończenie WP do task-plan
 ```
-
-`check-environment` używa obu jawnych flag `--current-model` i
-`--current-reasoning` (`source: "flags"`) lub automatycznie wykrywa profil
-przez `session-profile.mjs`, gdy pominięto obie flagi. Lokalna
-hierarchia jest nadrzędna; wyłącznie profil zewnętrzny korzysta ze świeżego
-rankingu (`source: "leaderboard"`) z dopasowaniem automatycznym lub jawnymi
-etykietami `--required-label` i `--current-label`. Jawna atestacja `--user-attested` wymaga
-`--attested-wp` i, przy obserwowalnym profilu, obu `--attested-model` oraz
-`--attested-reasoning`; daje odrębne `source: "user-attested"`.
 
 ## Warunki przerwania
 
 - brak planu lub niepoprawny pointer;
 - walidator task-plan nie zwraca `ready`;
-- brak pliku `.agents/config/model-hierarchy.json` (skopiuj szablon
-  `model-hierarchy.json.dist` do projektu) — plan jest `invalid`, a `next` i
-  `check-environment` kończą się błędem `PLAN_NOT_READY`;
-- brak profilu sesji (`decision-required`, `SESSION_PROFILE_UNKNOWN`) i brak potwierdzenia
-  użytkownika dla `--user-attested` — w OpenCode sprawdź plugin
-  `./.opencode/plugins/session-model-env.js` i restart; w innym harnessie użyj
-  `--current-model`/`--current-reasoning` albo zapytaj użytkownika;
-- rekomendowany model albo reasoning nie jest dostępny w bieżącym środowisku;
 - wybrany WP wymaga decyzji użytkownika albo zmiany planu;
 - `$code-implement` nie zakończył WP lub nie dostarczył evidence;
 - task-plan odrzucił zapis ukończenia.

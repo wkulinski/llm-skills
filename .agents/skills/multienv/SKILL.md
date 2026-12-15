@@ -57,7 +57,6 @@ shared_files:
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/file-process.mjs
   - _shared/scripts/is-main-module.mjs
-  - _shared/scripts/model-hierarchy.mjs
   - _shared/scripts/multienv/teardown.mjs
 ---
 

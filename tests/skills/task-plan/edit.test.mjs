@@ -57,7 +57,12 @@ function buildPlan() {
 - Dependencies: none.
 - Estimated size: medium
 - Acceptance criteria: The selected field changes.
-- Verification: The targeted test passes.
+- Difficulty: v2
+  - Level: moderate
+  - Rationale: Adapt the existing flow to the new input.
+- Verification: v1
+  - Durable tests: none
+  - One-off checks: The targeted test passes.
 
 ## Order
 - WP1: independent.
@@ -73,9 +78,7 @@ function buildPlan() {
 
 ## Execution environment
 
-- Default model: openai/gpt-5.6-sol
-- Default reasoning: medium
-- WP overrides: none
+- Runtime: Node.js and Git.
 
 ## Next action
 - Action: Run the targeted test.
@@ -86,16 +89,6 @@ const EDIT_SCRIPT = path.join(process.cwd(), ".agents/skills/task-plan/scripts/e
 function createFixture(body = buildPlan()) {
     const root = fs.mkdtempSync(path.join(process.cwd(), "var/agent/cache/task-plan-edit-test-"));
     fs.mkdirSync(path.join(root, ".git"));
-    const configDir = path.join(root, ".agents", "config");
-    fs.mkdirSync(configDir, {recursive: true});
-    fs.writeFileSync(path.join(configDir, "model-hierarchy.json"), `${JSON.stringify({
-        version: 1,
-        order: "strongest-to-weakest",
-        profiles: [
-            {model: "deepseek/deepseek-v4", reasoning: "high"},
-            {model: "openai/gpt-5.6-sol", reasoning: "medium"},
-        ],
-    }, null, 2)}\n`);
     const identity = `test/structural-editor/${path.basename(root)}`;
     const source = normalizeUserInput({
         body: "structural editor fixture",
@@ -414,7 +407,7 @@ it("bullet operations treat a multi-line bullet as one block in every container"
             "- WP1 — Fixture package: Updates only the current package.\n  It leaves all other packages unchanged.",
         )
         .replace("- Scope: One package field.", "- Scope: One package field.\n  - Detail: The field keeps its owner.")
-        .replace("- WP overrides: none", "- WP overrides: configured\n  - WP1: model=openai/gpt-5.6-sol; reasoning=high; justification=fixture");
+        .replace("- Runtime: Node.js and Git.", "- Runtime: Node.js and Git.\n- Tools: local\n  - Shell: bash");
 
     const summary = applyOperation(multiLine, {
         type: "edit-bullet",
@@ -444,11 +437,11 @@ it("bullet operations treat a multi-line bullet as one block in every container"
     const removed = applyOperation(multiLine, {
         type: "remove-bullet",
         section: "Execution environment",
-        id: "WP overrides",
+        id: "Tools",
     });
-    assert.equal(removed.body.includes("WP overrides"), false);
-    assert.equal(removed.body.includes("justification=fixture"), false);
-    assert.match(removed.body, /^- Default reasoning: medium\n\n## Next action$/m);
+    assert.equal(removed.body.includes("Tools"), false);
+    assert.equal(removed.body.includes("Shell: bash"), false);
+    assert.match(removed.body, /^- Runtime: Node.js and Git\.\n\n## Next action$/m);
 
     const added = applyOperation(multiLine, {
         type: "add-bullet",
@@ -782,6 +775,36 @@ it("dry-run validates the candidate plan before reporting success", () => {
             (error) => error.code === "EDIT_INVALID",
         );
         assert.equal(fs.readFileSync(fixture.file, "utf8"), before);
+    } finally {
+        cleanup(fixture);
+    }
+});
+
+it("dry-run applies the same revision rules as the save it previews", () => {
+    const fixture = createFixture();
+    try {
+        const before = fs.readFileSync(fixture.file, "utf8");
+        const operations = [
+            {type: "remove-bullet", section: "Execution environment", id: "Runtime"},
+            {type: "remove-bullet", work_package: "WP1", id: "Difficulty"},
+            {type: "edit-bullet", work_package: "WP1", id: "Verification", value: "Run the targeted test."},
+        ];
+        for (const operation of operations) {
+            const rejection = (dryRun) => {
+                try {
+                    editPlan({file: fixture.relativeFile, dry_run: dryRun, operation}, {repoRoot: fixture.root});
+                } catch (error) {
+                    return error;
+                }
+                return assert.fail(`${operation.id} ${dryRun ? "preview" : "save"} was accepted`);
+            };
+            const preview = rejection(true);
+            const save = rejection(false);
+            assert.equal(preview.code, "EDIT_INVALID");
+            assert.equal(save.code, "INVALID_PLAN");
+            assert.deepEqual(preview.details.errors, save.details.errors);
+            assert.equal(fs.readFileSync(fixture.file, "utf8"), before);
+        }
     } finally {
         cleanup(fixture);
     }

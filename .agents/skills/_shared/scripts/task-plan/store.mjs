@@ -321,7 +321,7 @@ export function savePlan(input = {}, options = {}) {
             updated_at: updatedAt,
         };
         const markdown = renderPlanDocument(body, metadata);
-        const validation = validatePlanDocument(markdown, {repoRoot, fsOps});
+        const validation = validatePlanDocument(markdown, {repoRoot, fsOps, previousBody: existing?.body ?? null});
         if (!validation.valid) {
             throw new StoreError("INVALID_PLAN", validation.errors.join(" "), {errors: validation.errors});
         }

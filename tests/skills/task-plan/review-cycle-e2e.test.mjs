@@ -76,7 +76,12 @@ The review cycle end to end is in scope. Unrelated refactors are out of scope.
 - Discovery required: none
 - Estimated size: medium
 - Acceptance criteria: The cycle stops, repairs once, or blocks with evidence.
-- Verification: Run the focused integration test.
+- Difficulty: v2
+  - Level: moderate
+  - Rationale: Adapt the existing flow to the new input.
+- Verification: v1
+  - Durable tests: none
+  - One-off checks: Run the focused integration test.
 
 ## Order
 
@@ -96,25 +101,13 @@ Run the focused integration test.
 
 ## Execution environment
 
-- Default model: openai/gpt-5.6-sol
-- Default reasoning: medium
-- WP overrides: none
+- Runtime: Node.js and Git.
 `;
 }
 
 function createFixture() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "review-cycle-e2e-"));
     fs.mkdirSync(path.join(root, ".git"));
-    const configDir = path.join(root, ".agents", "config");
-    fs.mkdirSync(configDir, {recursive: true});
-    fs.writeFileSync(path.join(configDir, "model-hierarchy.json"), `${JSON.stringify({
-        version: 1,
-        order: "strongest-to-weakest",
-        profiles: [
-            {model: "deepseek/deepseek-v4", reasoning: "high"},
-            {model: "openai/gpt-5.6-sol", reasoning: "medium"},
-        ],
-    }, null, 2)}\n`, "utf8");
     const identity = `test/review-cycle/${path.basename(root)}`;
     const source = normalizeUserInput({body: "review cycle fixture", identity}, {fetched_at: NOW});
     persistSource(source, {repoRoot: root});

@@ -241,6 +241,9 @@ Każdy pakiet używa nagłówka `### WP<number> — <tytuł>` i zawiera:
 - Candidate paths:
 - Discovery required:
 - Estimated size: `small`, `medium` albo `large`
+- Difficulty: v2
+  - Level:
+  - Rationale:
 - Acceptance criteria:
 - Verification:
 ```
@@ -271,96 +274,47 @@ jednorazowych checków (dzieci wcięte dwiema spacjami):
   e2e takiego zachowania trafia do `Durable tests` tylko po przejściu bramki
   trwałości.
 
-Gdy choć jeden WP używa `Verification: v1`, walidacja wymaga go we wszystkich
-WP. Plan z samymi polami jednowierszowymi pozostaje ważny; nie migruj go
-masowo, ale każde nowe WP zapisuj już w formacie `v1`.
+Każdy nowy WP i każdy WP z `Difficulty: v2` wymaga pełnego `Verification: v1`.
+W tym samym planie starszy WP może zachować konkretne jednowierszowe pole
+`Verification`. Oceniaj każdy blok osobno. Uszkodzony blok jest błędem.
+Przy rewizji nie zamieniaj strukturalnej weryfikacji na jednowierszową.
 
 ### Ocena trudności work package
 
-W nowym planie uzupełnij każdy WP o jawną ocenę trudności według stałej rubryki.
-Ocena jest planistycznym oszacowaniem zakresu poznania i koordynacji, a nie
-miarą „inteligencji” wykonawcy ani rankingiem modeli. `Estimated size` nadal
-opisuje ilość pracy i pozostaje parametrem odrębnym od poziomu trudności.
-
-Rubryka ocenia cztery kategorie, każda w skali 0–2:
-
-| Kategoria | 0 | 1 | 2 |
-| --- | --- | --- | --- |
-| `Dependencies` | jeden właściciel zmiany | kilka znanych elementów kontraktu | koordynacja wielu kontraktów |
-| `Logic` | zmiana mechaniczna | kilka rozstrzygniętych gałęzi | współbieżność, retry, idempotencja |
-| `Discovery` | brak rozpoznania | lokalny szczegół do potwierdzenia | śledzenie kilku znanych mechanizmów |
-| `Verification` | bezpośredni check | test integracyjny | zachowanie czasowe lub rozproszone |
-
-Suma punktów 0–2 oznacza proste (`simple`), 3–4 umiarkowane (`moderate`),
-5–6 trudne (`hard`), 7–8 bardzo trudne (`very-hard`). Autor zapisuje oceny,
-poziom i uzasadnienie. Poziom nie wyznacza profilu wykonawcy ani progu benchmarku.
-
-Ryzyko (`Risk floor`) podnosi minimalny poziom, ale nigdy nie obniża poziomu
-wynikającego z sumy:
-
-- `none` — bez podwyższenia;
-- `authorization` albo `irreversible-migration` — co najmniej `hard`;
-- `concurrent-financial` — `very-hard`.
-
-Autor i reviewer wybierają najwyższe właściwe minimum ryzyka na podstawie
-zakresu WP. Walidator odczytuje jawny `Risk floor`, nie interpretuje prozy.
-Nierozstrzygnięta decyzja albo nieznana przyczyna błędu nadal blokuje
-`ready` i nie dodaje punktów trudności.
-
-Ocenę bloku można sprawdzić poleceniem:
-
-```bash
-node <skills_root>/_shared/scripts/task-plan/difficulty.mjs assess --body - <<'WP'
-<pełna treść WP z blokiem Difficulty: v1>
-WP
-```
-
-Wynik zawiera tylko `score` i `level`. Dawna konfiguracja
-`./.agents/config/task-plan-difficulty.json` nie jest odczytywana i nie wpływa
-na ocenę ani walidację planu; nie wymaga migracji plików konsumenta.
-
-Dokładny blok w WP (dzieci zapisuj wcięciem dwóch spacji; `Level` musi
-odpowiadać wyliczonemu poziomowi, a każda kategoria i `Rationale` wymagają
-konkretnego uzasadnienia):
+W każdym nowym WP zapisz `Estimated size` oraz opisową ocenę. Rozmiar dotyczy
+ilości pracy. O trudności decyduje najtrudniejsze istotne wymaganie, które
+wykonawca musi samodzielnie spełnić po uwzględnieniu gotowych decyzji planu.
 
 ```md
-- Difficulty: v1
-  - Dependencies: 0 — Jeden właściciel zmiany.
-  - Logic: 1 — Kilka rozstrzygniętych gałęzi.
-  - Discovery: 2 — Śledzenie kilku znanych mechanizmów.
-  - Verification: 1 — Test integracyjny kontraktu.
-  - Risk floor: none
-  - Level: moderate
-  - Rationale: Suma 4 wynika z integracji znanych mechanizmów i gałęzi.
-```
-
-Przykłady minimalnego poziomu wymuszonego przez ryzyko:
-
-```md
-- Difficulty: v1
-  - Dependencies: 1 — Zmiana uprawnień dotyka znanego kontraktu.
-  - Logic: 0 — Zmiana mechaniczna.
-  - Discovery: 0 — Brak rozpoznania.
-  - Verification: 1 — Test integracyjny uprawnień.
-  - Risk floor: authorization
-  - Level: hard
-  - Rationale: Suma 2 wymaga podniesienia do hard przez ryzyko uprawnień.
-```
-
-```md
-- Difficulty: v1
-  - Dependencies: 1 — Przepływ płatności ma znane elementy kontraktu.
-  - Logic: 2 — Współbieżne obciążenia konta wymagają idempotencji.
-  - Discovery: 0 — Brak rozpoznania.
-  - Verification: 2 — Test przeplotu równoczesnych obciążeń konta.
-  - Risk floor: concurrent-financial
+- Estimated size: small
+- Difficulty: v2
   - Level: very-hard
-  - Rationale: Suma 5 wymaga podniesienia do very-hard przez współbieżne operacje finansowe.
+  - Rationale: Zmiana obejmuje jeden zapis. Wykonawca musi ustalić,
+    które przeploty dwóch procesów mogą zgubić dane mimo poprawnego
+    wyniku testu pojedynczej operacji.
 ```
 
-Gdy choć jeden WP deklaruje `Difficulty:`, walidacja wymaga poprawnego bloku `v1`
-we wszystkich WP. Plan bez żadnego bloku pozostaje ważny w starym formacie;
-nie migruj istniejących planów masowo, ale każde nowe WP zapisuj już z oceną.
+| Level | Praca pozostawiona wykonawcy |
+| --- | --- |
+| `simple` | Odtworzenie wskazanego wzorca lub wykonanie jednoznacznych instrukcji. |
+| `moderate` | Adaptacja znanego rozwiązania i rozstrzygnięcie lokalnych szczegółów. |
+| `hard` | Samodzielna integracja kilku zależnych mechanizmów i analiza nieoczywistych przypadków. |
+| `very-hard` | Złożone rozumowanie o wzajemnym wpływie stanów lub mechanizmów, zwłaszcza gdy błędy trudno wykryć. |
+
+W `Rationale` nazwij konkretne wyzwanie lub wyjaśnij, dlaczego wystarcza gotowy
+wzorzec. Rozważ zakres rozpoznania, zależności, dostępne testy i skutki przeoczeń.
+Ryzyka zachowaj w `Risks and discovery debt`. Nie stosuj punktacji ani progów
+ryzyka. Duża zmiana według jednego sprawdzonego wzorca może być prosta.
+Dokumentacja wymagająca odtworzenia działania wielu integracji może być trudna.
+Niewiadoma mogąca zmienić projekt nadal blokuje `ready`.
+
+Przy zapisie porównaj identyfikatory WP z poprzednią rewizją. Dodane WP wymagają
+v2. Starsze mogą zachować brak oceny albo `Difficulty: v1` z dotychczasową
+kontrolą punktów i ryzyka. Nie usuwaj istniejących ocen i nie obniżaj wersji.
+Odczyt nie wymaga migracji. Polecenie
+`node <skills_root>/_shared/scripts/task-plan/difficulty.mjs assess --body -`
+czyta jeden WP ze standardowego wejścia i zwraca poziom oraz uzasadnienie,
+a dla v1 dodatkowo sumę punktów.
 
 ### Trwałe testy a jednorazowa weryfikacja zmiany
 
@@ -471,108 +425,6 @@ dowody planu nie pokazują stanu, który zgłaszający uznał za błędny. Jeże
 się tego rozstrzygnąć, zastosuj test wpływu discovery debt opisany w critical
 review.
 
-### Dobór profilu wykonania
-
-`Estimated size` jest szacunkiem planistycznym przekazywanym wykonawcy. Nie
-steruje batchingiem ani trwałym stanem wykonania.
-
-Wybierz najniższy wciąż w pełni wystarczający profil z
-`./.agents/config/model-hierarchy.json`. Para model i reasoning jest jednym
-profilem; kolejność `strongest-to-weakest` określa możliwości według projektu,
-nie ceny. Nie przestawiaj jej na podstawie benchmarków.
-
-Decyzję podejmuje agent planujący, nie punktowy selektor:
-
-1. Oceń rozumowanie pozostawione wykonawcy po uwzględnieniu planu i potwierdzonego
-   kontekstu: odtwarzanie wzorca albo projektowanie, współzależność kontraktów,
-   pułapki stanu i czasu oraz błędy niewidoczne w bezpośrednim teście. Wystarczalność
-   obejmuje całe `Scope`, kryteria akceptacji i weryfikację, bez przejmowania
-   trudnych fragmentów przez agenta głównego.
-2. Rozpatruj profile od dołu hierarchii. Wybierz pierwszy, po którym można
-   rozsądnie oczekiwać samodzielnego wykonania bez rażących błędów, na podstawie
-   wymagań WP i dostępnych danych o możliwościach modeli. `Difficulty.Level`,
-   `Estimated size` i wynik benchmarku są sygnałami, nie progami dopuszczenia.
-3. Uzasadnij granicę wyboru: dlaczego profil wystarczy i dlaczego bezpośrednio
-   niższy kandydat jest zbyt ryzykowny. Gdy wybierasz najniższy, wyjaśnij, dlaczego
-   obejmuje wymagania całego WP. Nie uzasadniaj wyboru samą nazwą modelu,
-   przekroczeniem wyniku punktowego ani założeniem, że review naprawi błędy.
-4. Przy istotnej niepewności co do konkretnego wymagania wybierz wyższy profil
-   i nazwij powód. Gdy żadnego dostępnego profilu nie można uzasadnić, zapytaj
-   użytkownika o świadomy wybór albo zmianę zakresu; nie uznawaj automatycznie
-   najwyższego za wystarczający.
-
-#### Evidence dotyczące profili
-
-Dla nowego doboru odczytaj aktualne dane AICodingDaily przez wspólną granicę:
-
-```bash
-node <skills_root>/_shared/scripts/model-leaderboard.mjs entries --harness "Codex CLI"
-```
-
-Podaj nazwę narzędzia docelowego WP (np. `OpenCode`, `Codex CLI` lub `Claude Code`).
-Uruchom polecenie z katalogu projektu lub podaj `--root <projekt>`. Skrypt pobiera
-pełny publiczny ranking przez MCP bez instalacji i lokalnie dopasowuje profile
-z hierarchii według nazwy modelu i poziomu rozumowania. Dla każdej pary preferuje
-wynik ze wskazanego narzędzia. Jeśli go brakuje, wybiera najwyżej sklasyfikowany
-wiersz tej pary spośród pozostałych narzędzi. Pole `harness` przy profilu wskazuje
-narzędzie faktycznie użyte w benchmarku. W `profiles`
-tylko `matched` oznacza jednoznaczne przypisanie. Przy `missing` lub `ambiguous`
-sprawdź `entries` i nie zakładaj zgodności wersji ani wariantu. Bez `--harness`
-otrzymasz same dane rankingu bez dopasowania.
-
-Etykieta wiersza ma postać `Model (Reasoning) — Harness`: ten sam model jest
-oceniany osobno w każdym narzędziu. Wiersze i odpowiedź MCP pozostają wyłącznie w pamięci, bez cache, sidecara, pliku
-tymczasowego ani fixture prawdziwej strony. Nie używaj do tego odczytu narzędzia
-automatycznie zapisującego odpowiedź. Testy odczytu używają danych syntetycznych.
-Jeden odczyt może wspierać dobór kilku WP w tej samej fazie planowania;
-nie wykorzystuj historycznego uzasadnienia jako świeżego odczytu przy nowym doborze.
-
-Gdy danych brakuje, są sprzeczne albo ogólny wynik nie rozstrzyga istotnej
-kompetencji, doczytaj adekwatne źródło, nie wszystkie rankingi dla każdego WP:
-
-- AICodingDaily: https://aicodingdaily.com/leaderboard — wyniki zadań kodowych;
-- Artificial Analysis: https://artificialanalysis.ai/leaderboards/models — wyniki rozumowania i programowania; interpretuj je według https://artificialanalysis.ai/methodology/intelligence-benchmarking, nie tylko ogólnego indeksu;
-- SWE-bench: https://www.swebench.com/ — zmiany i naprawy w istniejących repozytoriach;
-- Terminal-Bench: https://www.tbench.ai/ — wieloetapowa praca agentowa z narzędziami.
-
-Porównuj tę samą wersję modelu i reasoning; uwzględnij wersję benchmarku,
-agenta, narzędzia oraz pojedynczą próbę versus wielokrotne próby. DeepSWE jest
-modelem/agentem, nie benchmarkiem. Brak dopasowanego wyniku albo niedostępność
-źródła to ograniczenie evidence, nie automatyczna dyskwalifikacja profilu ani
-dowód jego wystarczalności. Nie wymyślaj wyników i nie agreguj różnych skal
-w nowy wynik punktowy; zastosuj ocenę niepewności z procedury wyboru powyżej.
-
-Zapisz raz w `Execution environment` pole `Profile evidence`: użyte źródła
-i daty odczytu, istotne ustalenia dla porównywanych profili oraz ograniczenia,
-albo jawny brak dostępnych danych. To krótki opis podstaw decyzji, nie kopia
-rankingu ani tabela wszystkich modeli. Odpowiedź użytkownika odnotuj przez
-referencję do decyzji planu.
-
-#### Krótkie uzasadnienie WP
-
-Bezpośrednio po `Difficulty: v1` zapisz `Profile rationale` jako 1–3 zdania
-uzasadniające granicę wyboru. Nie powtarzaj modelu, reasoning, URL-i, dat,
-punktów i list nieocenionych profili; konkretne pary należą do środowiska,
-a źródła do wspólnego `Profile evidence`. Odsyłaj do źródła tylko gdy rozstrzyga
-wybór tego WP. Przykład dla najniższego profilu:
-
-```md
-- Profile rationale: Najniższy profil wystarcza, ponieważ zmiana odtwarza istniejący wzorzec prezentacji i nie wymaga projektowania ani koordynacji niezależnych kontraktów.
-```
-
-Walidator nie ocenia semantyki tego pola; jego obecność, wystarczalność wyboru
-i zgodność z przypisaniem w `Execution environment` ocenia review planu.
-W `Execution environment` ustaw jako default najniższy z wybranych profili,
-a dla wszystkich WP z innym wyborem zapisz override z dokładnym modelem
-i reasoning. Każdy WP musi dostać swój wybrany profil, nie przypadkowo default.
-
-Brak konfiguracji, duplikat albo profil przypisany w `Execution environment`
-spoza hierarchii blokuje walidację;
-nie zgaduj ani nie dopisuj profilu. Konfigurację hierarchii opisuje
-`<skills_root>/plan-execute/SKILL.md`. Dotychczasowe plany, także z rozbudowanym
-uzasadnieniem punktowym, pozostają czytelne bez migracji ani ponownego doboru;
-nowy lub materialnie zmieniony wybór uzasadniaj już według tej procedury.
-
 ## Kolejność i pokrycie źródła
 
 Kolejność WP w dokumencie jest kolejnością wykonania. Sekcja
@@ -673,10 +525,7 @@ go zamyka):
 <details>
 <summary>Środowisko wykonania</summary>
 
-- Default model: provider/model
-- Default reasoning: concrete-level
-- WP overrides: none
-- Profile evidence: <źródła i daty odczytu, istotne ustalenia oraz ograniczenia doboru>
+- Runtime: Linux, Node.js 22 i Git.
 
 </details>
 ```
@@ -702,12 +551,10 @@ magazyn nie porównuje treści WP i nie dodaje automatycznej bramki zapisu.
 - W obu przypadkach owner zapisuje wynik oceny i jej uzasadnienie w sekcji
   `Decisions and open questions` jako wpis `D<number>`.
 
-`WP overrides: none` można zastąpić uzasadnioną listą:
-
-```md
-- WP overrides:
-  - WP2: model=provider/model; reasoning=concrete-level; justification=why this WP needs it
-```
+Nowy plan wymaga konkretnego `Runtime` w sekcji `Execution environment`.
+Wymień potrzebne narzędzia i warunki uruchomienia, bez przypisań modeli.
+Starsze dokumenty bez `Runtime` pozostają obsługiwane. Wybór wykonawcy i porady
+na żądanie opisuje `<skills_root>/plan-execute/SKILL.md`.
 
 ## Publikacja do czytania
 
