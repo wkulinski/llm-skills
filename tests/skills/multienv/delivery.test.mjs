@@ -80,6 +80,38 @@ function snapshot(root) {
 afterEach(() => { for (const root of temporary.splice(0)) { fs.rmSync(root, {recursive: true, force: true}); } });
 
 describe("selective multienv delivery", {timeout: 30_000}, () => {
+    it("resolves plans without planning tools or read access to the source checkout", () => {
+        const installed = installMultienv(temp), root = repository();
+        const scripts = ".agents/skills/_shared/scripts";
+        for (const file of ["task-plan/validate.mjs", "task-plan/difficulty.mjs", "model-hierarchy.mjs"]) {
+            expect(fs.existsSync(path.join(installed, scripts, file))).toBe(false);
+        }
+        const flags = ["--permission", "--allow-child-process", `--allow-fs-read=${installed}`, `--allow-fs-read=${root}`];
+        const run = (...args) => spawnSync(process.execPath, [...flags, ...args], {cwd: root, encoding: "utf8"});
+        const denied = run("-e", "require('node:fs').readFileSync(process.argv[1])", path.join(ROOT, scripts, "task-plan/document.mjs"));
+        expect(denied.status).toBe(1);
+        expect(denied.stderr).toContain("ERR_ACCESS_DENIED");
+
+        const config = JSON.parse(read(ROOT, "tests/fixtures/multienv/config.json"));
+        const worktree = path.join(root, ".worktree/i7");
+        git(root, "worktree", "add", "-qb", "issue/7-test", worktree);
+        write(root, ".worktree/state/environments.json", JSON.stringify({version: 1, environments: [
+            {issue: 7, worktree, runtimeMode: "prepared"},
+        ]}));
+        for (const enabled of [false, true]) {
+            config.features.plans = enabled;
+            write(root, ".agents/config/multienv.json", JSON.stringify(config));
+            if (enabled) {
+                write(worktree, "docs/plans/sample.md", "---\nplan_id: sample\nsource_identity: org/repo#7\n---\n## Execution\n- [ ] WP2\n");
+            }
+            const result = run(path.join(installed, SKILL, "scripts/cli.mjs"), "resolve", "7");
+            expect(result.status, result.stderr).toBe(0);
+            expect(JSON.parse(result.stdout)).toMatchObject({
+                plan: enabled ? "docs/plans/sample.md" : null, next_wp: enabled ? "WP2" : null,
+            });
+        }
+    });
+
     it("loads the complete v2 example and historical data contracts from the prepared package", async () => {
         const installed = installMultienv(temp), root = repository();
         fs.cpSync(path.join(installed, SKILL, "examples/project"), root, {recursive: true});

@@ -255,3 +255,111 @@ it("does not leave an index queued when spawning the detached CLI fails", () => 
     expect(JSON.parse(readFileSync(path.join(f.root, ".worktree/state/codebase-memory/7.json"), "utf8"))).toMatchObject({status: "missing", ticket: null});
     expect(result.warnings.join(" ")).toContain("ENOENT");
 });
+
+const pointer = "var/agent/plan-execute/last-plan.txt";
+const planPath = name => `docs/plans/${name}.md`;
+const artifact = name => `var/agent/task-plan/id-${name}/source.json`;
+const prepareIssue = ["prepare", "7", "--branch", "issue/7-fixture"];
+const emptySelection = {plans: [], plan: null, active_plan: null, next_wp: null};
+
+function localPlan(root, name, issue = 7, entry = "- [ ] WP1") {
+    const content = `---\nplan_id: id-${name}\nsource_identity: owner/example#${issue}\n---\n## Execution\n${entry}\n`;
+    put(root, planPath(name), content);
+    put(root, artifact(name), JSON.stringify({name}));
+    return content;
+}
+
+function checkPlan(root, name, content) {
+    expect(readFileSync(path.join(root, planPath(name)), "utf8")).toBe(content);
+    expect(readFileSync(path.join(root, artifact(name)), "utf8")).toBe(JSON.stringify({name}));
+}
+
+function absent(root, ...files) {
+    for (const file of files) { expect(existsSync(path.join(root, file)), file).toBe(false); }
+}
+
+it.each([1, 2])("leaves plan data unmanaged throughout the v%s lifecycle when disabled", version => {
+    const f = fixture({plans: false});
+    if (version === 2) {
+        put(f.root, ".agents/config/multienv.json", JSON.stringify({version, namespace: "synthetic", git: f.config.git, integrations: []}));
+    }
+    const worktree = f.worktree(7);
+    payload(f.cli(["prepare", "8", "--branch", "issue/8-empty"]));
+    expect(payload(f.cli(["resolve", "8"]))).toMatchObject(emptySelection);
+    const original = localPlan(f.root, "main");
+    put(f.root, pointer, planPath("main") + "\n");
+    payload(f.cli(prepareIssue));
+    checkPlan(f.root, "main", original);
+    absent(worktree, planPath("main"), artifact("main"), pointer);
+    localPlan(worktree, "private");
+    put(worktree, pointer, planPath("private") + "\n");
+    expect(payload(f.cli(["resolve", "7"]))).toMatchObject(emptySelection);
+    expect(readFileSync(path.join(f.root, pointer), "utf8")).toBe(planPath("main") + "\n");
+    payload(f.cli(["destroy", "7", "--force"]));
+    expect(existsSync(worktree)).toBe(false);
+    absent(f.root, planPath("private"), artifact("private"));
+    checkPlan(f.root, "main", original);
+    expect(readFileSync(path.join(f.root, pointer), "utf8")).toBe(planPath("main") + "\n");
+});
+
+it("moves only untracked issue documents, their plan_id artifacts and matching pointer", () => {
+    const f = fixture({plans: true});
+    const tracked = localPlan(f.root, "tracked"), other = localPlan(f.root, "other", 8);
+    git(f.root, "add", "-f", planPath("tracked"));
+    const first = localPlan(f.root, "first"), second = localPlan(f.root, "second");
+    put(f.root, pointer, planPath("second") + "\n");
+    payload(f.cli(prepareIssue));
+    const worktree = f.worktree(7);
+    checkPlan(f.root, "tracked", tracked);
+    checkPlan(f.root, "other", other);
+    absent(worktree, planPath("tracked"), artifact("tracked"), planPath("other"), artifact("other"));
+    checkPlan(worktree, "first", first);
+    checkPlan(worktree, "second", second);
+    expect(readFileSync(path.join(worktree, pointer), "utf8")).toBe(planPath("second") + "\n");
+    absent(f.root, planPath("first"), artifact("first"), planPath("second"), artifact("second"), pointer);
+});
+
+it.each([
+    [planPath("second"), "Cannot move plan;"],
+    [artifact("second"), "Cannot move plan artifact;"],
+    [pointer, "Cannot move last-plan pointer"],
+])("preflights the entire transfer before a collision at %s", (file, reason) => {
+    const f = fixture({plans: true});
+    const existing = planPath("existing") + "\n";
+    put(f.root, file, existing);
+    git(f.root, "add", "-f", file);
+    git(f.root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed conflict");
+    git(f.root, "push", "-q", "origin", "main");
+    git(f.root, "rm", "-q", "-f", file);
+    const first = localPlan(f.root, "first"), second = localPlan(f.root, "second");
+    put(f.root, pointer, planPath("second") + "\n");
+    const refused = f.cli(prepareIssue);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(reason);
+    checkPlan(f.root, "first", first);
+    checkPlan(f.root, "second", second);
+    expect(readFileSync(path.join(f.root, pointer), "utf8")).toBe(planPath("second") + "\n");
+    expect(readFileSync(path.join(f.worktree(7), file), "utf8")).toBe(existing);
+    absent(f.worktree(7), planPath("first"), artifact("first"));
+});
+
+it("selects within the local checkout by pointer, open work, then first plan", () => {
+    const f = fixture({plans: true}), worktree = f.worktree(7);
+    payload(f.cli(prepareIssue));
+    const resolve = () => payload(f.cli(["resolve", "7"]));
+    expect(resolve()).toMatchObject(emptySelection);
+    localPlan(f.root, "main");
+    put(f.root, pointer, planPath("main") + "\n");
+    expect(resolve()).toMatchObject({plan: planPath("main"), active_plan: null, next_wp: "WP1"});
+    const done = "- [x] WP1 — 2026-01-01 — passed";
+    localPlan(worktree, "a", 7, done);
+    localPlan(worktree, "b", 7, "- [ ] WP2");
+    localPlan(worktree, "c", 7, "- [ ] WP3");
+    put(worktree, pointer, planPath("a") + "\n");
+    expect(resolve()).toMatchObject({plans: ["a", "b", "c"].map(planPath), plan: planPath("a"), active_plan: planPath("a"), next_wp: null});
+    put(worktree, pointer, planPath("missing") + "\n");
+    expect(resolve()).toMatchObject({plan: planPath("b"), active_plan: planPath("missing"), next_wp: "WP2"});
+    localPlan(worktree, "b", 7, done);
+    localPlan(worktree, "c", 7, done);
+    expect(resolve()).toMatchObject({plan: planPath("a"), next_wp: null});
+});

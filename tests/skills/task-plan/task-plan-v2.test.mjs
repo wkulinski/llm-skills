@@ -25,10 +25,43 @@ import {
     StoreError,
 } from "../../../.agents/skills/task-plan/scripts/store.mjs";
 import {extractPackages, parseExecutionContract, parsePlanDocument, reviewBodyHash, validatePlanDocument} from "../../../.agents/skills/task-plan/scripts/validate.mjs";
+import * as document from "../../../.agents/skills/_shared/scripts/task-plan/document.mjs";
+import {planExecution} from "../../../.agents/skills/_shared/scripts/multienv/plans.mjs";
 import {AtomicWriteError, writeFileAtomic} from "../../../.agents/skills/task-plan/scripts/atomic-file.mjs";
 
 const NOW = "2026-08-24T12:00:00.000Z";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+
+it("reads the same metadata and progress through the lightweight and full parser APIs", () => {
+    const header = '---\nplan_id: sample\nsource_identity: "org/repo#7"\n---\n';
+    const metadata = {plan_id: "sample", source_identity: "org/repo#7"};
+    const body = [
+        "~~~md", "## Execution", "- [ ] WP9", "~~~", "## Execution", "",
+        "<details>", "<summary>Progress</summary>", "",
+        "- [x] WP1 — 2026-02-28 — tests passed", "- [ ] WP2", "", "</details>", "## Scope",
+    ].join("\n");
+    const pending = {id: "WP2", completed: false, completedAt: null, verification: null};
+    const invalidDate = body.replace("02-28", "02-29");
+    for (const parser of [document, {parseExecutionContract, parsePlanDocument}]) {
+        assert.deepEqual(parser.parsePlanDocument(header + body), {metadata, body, errors: []});
+        assert.deepEqual(parser.parsePlanDocument(body), {
+            metadata: {}, body, errors: ["Plan must start with managed front matter."],
+        });
+        assert.deepEqual(parser.parseExecutionContract(body), {items: [
+            {id: "WP1", completed: true, completedAt: "2026-02-28", verification: "tests passed"}, pending,
+        ], errors: []});
+        assert.deepEqual(parser.parseExecutionContract(invalidDate), {
+            items: [pending], errors: ["Invalid Execution entry: - [x] WP1 — 2026-02-29 — tests passed."],
+        });
+    }
+    for (const newline of ["\n", "\r\n"]) {
+        const read = text => planExecution(text.replaceAll("\n", newline));
+        assert.deepEqual(read(header + body), {next: "WP2", invalid: false});
+        assert.deepEqual(read(body), {next: "WP2", invalid: true});
+        assert.deepEqual(read(header + invalidDate), {next: "WP2", invalid: true});
+        assert.deepEqual(read(header + "## Execution\n"), {next: null, invalid: true});
+    }
+});
 
 it("parses legacy and folded section content without leaking wrappers into the final WP", () => {
     const packages = `### WP1 — First\n\n- Goal: First result.\n\n### WP2 — Last\n\n- Goal: Last result.\n- Verification: Check the last result.`;

@@ -21,6 +21,7 @@ shared_files:
   - _shared/scripts/task-plan/atomic-file.mjs
   - _shared/scripts/task-plan/source.mjs
   - _shared/scripts/task-plan/store.mjs
+  - _shared/scripts/task-plan/document.mjs
   - _shared/scripts/task-plan/validate.mjs
   - _shared/scripts/task-plan/difficulty.mjs
 ---

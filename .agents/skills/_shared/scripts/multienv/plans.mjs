@@ -5,7 +5,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import path from "node:path";
 import process from "node:process";
 import {assertRepositoryFilePath, persistentAgentDirectory, resolveArtifactCacheRoot} from "../artifact-path.mjs";
-import {parseExecutionContract, parsePlanDocument} from "../task-plan/validate.mjs";
+import {parseExecutionContract, parsePlanDocument} from "../task-plan/document.mjs";
 
 export function planExecution(content) {
     const {body, errors: headerErrors} = parsePlanDocument(content.replaceAll("\r\n", "\n"));

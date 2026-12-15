@@ -34,6 +34,7 @@ shared_files:
   - _shared/scripts/task-plan/source.mjs
   - _shared/scripts/task-plan/store.mjs
   - _shared/scripts/task-plan/publication.mjs
+  - _shared/scripts/task-plan/document.mjs
   - _shared/scripts/task-plan/validate.mjs
   - _shared/scripts/review-session-job.mjs
   - _shared/scripts/review-report.mjs

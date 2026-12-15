@@ -437,10 +437,54 @@ pochodzi z wybranej instalacji skilla.
 
 ## Integracje
 
-`features.plans` włącza odczyt planów z `docs/plans/` oraz wskaźnika
-`var/agent/plan-execute/last-plan.txt`. `resolve --with-plan` pokazuje pierwszy
-otwarty pakiet planu. `destroy` bez `--force` chroni worktree z otwartym pakietem
-i odmawia, gdy potrzebnego dowodu z GitHuba nie uda się odczytać.
+### Lokalne plany issue
+
+W wersji 1 ustaw `features.plans` na `true`. W wersji 2 dodaj `"plans"`
+do tablicy `integrations`. Wystarczy sam Multienv ze wspólnym modułem odczytu
+Markdowna. Nie trzeba instalować skilli `task-plan` i `plan-execute`, konfigurować
+hierarchii modeli ani migrować planów. Pełna walidacja profili i trudności
+pozostaje w narzędziach planowania.
+
+**Przy wyłączonej integracji** (`features.plans=false` lub brak `plans` na liście
+w wersji 2) można przygotować i rozpoznać środowisko bez dokumentu i wskaźnika.
+`prepare` pozostawia istniejące pliki na miejscu. Kandydat ma pustą listę
+`plans` oraz `null` w polach `plan`, `active_plan` i `next_wp`.
+**Przed usunięciem worktree zachowaj potrzebne pliki samodzielnie.**
+Multienv nie sprawdzi postępu ani nie odzyska lokalnych planów i ich artefaktów.
+
+**Przy włączonej integracji** podczas tworzenia worktree `prepare` przenosi
+z głównego checkoutu nieśledzone dokumenty `docs/plans/*.md`, których
+`source_identity` kończy się numerem danego issue, np. `owner/repo#7`.
+Z dokumentem przenosi katalog `var/agent/task-plan/<plan_id>/` oraz wskaźnik
+`var/agent/plan-execute/last-plan.txt`, jeśli wskazuje przenoszony dokument.
+Plany śledzone przez Git i plany innych issue zostają u źródła. Istniejący
+dokument lub katalog docelowy albo inny wskaźnik w miejscu docelowym zatrzymuje
+transfer przed przeniesieniem pierwszego pliku.
+
+W wyniku `resolve <issue>` pola mają różne znaczenie.
+
+- `plans` zawiera pasujące dokumenty z worktree. Gdy tam ich brak, Multienv
+  szuka w głównym checkoucie.
+- `plan` to dokument wybrany z tej listy. Pierwszeństwo ma wskazany w tym
+  samym checkoucie, potem pierwszy z otwartym WP, a na końcu pierwszy dostępny.
+- `active_plan` pokazuje wskaźnik worktree, a gdy worktree nie istnieje,
+  wskaźnik głównego checkoutu. Może różnić się od `plan` lub być pusty.
+- `next_wp` to pierwszy otwarty pakiet w sekcji `Execution` wybranego dokumentu.
+  Bez planu lub otwartego pakietu zwraca `null`. Przy wyborze środowiska
+  spoza worktree `resolve --with-plan` filtruje kandydatów według tego pola.
+
+Zwykłe `destroy` sprawdza **wszystkie** pasujące plany w obu checkoutach.
+Otwarty WP lub nieczytelna sekcja `Execution` blokuje usunięcie. Ukończenie
+wszystkich WP usuwa tę przeszkodę. Nadal obowiązują pozostałe kontrole,
+w tym wymagane potwierdzenie z GitHuba.
+
+Przed usunięciem worktree Multienv odzyskuje do głównego checkoutu wszystkie
+nieśledzone dokumenty z `docs/plans/` i ich artefakty, również dla innych issue.
+Wskaźnik pozostaje lokalny i znika wraz z worktree. Po przerwaniu odzyskiwania
+można ponowić `destroy`. Identyczne dane w miejscu docelowym są akceptowane.
+Konflikt treści zatrzymuje usuwanie i zachowuje worktree także przy `--force`.
+
+### Pozostałe integracje
 
 `features.edge` włącza polecenie `edge enable|disable`. Projekt deklaruje osobny
 plik Compose określający usługę Tailscale, sieć, trwały wolumen stanu i montowany
