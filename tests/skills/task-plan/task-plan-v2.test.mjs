@@ -328,15 +328,20 @@ it("rejects an invalid size", () => {
     assert.throws(() => savePlan(saveInput(root, {markdown_body: invalidSize}), {now: NOW}), /Estimated size/);
 });
 
-it("requires descriptive new packages and a concrete runtime on creation", () => {
+it("requires difficulty, a concrete runtime and a verification step on creation", () => {
     const root = temporaryRepository();
     prepareSource(root);
     for (const body of [
         completePlanBody().replace(/- Difficulty: v2[\s\S]*?- Verification:/, "- Verification:"),
         completePlanBody().replace("- Runtime: Node.js and Git.", "- Default model: retired"),
-        completePlanBody().replace("Node.js and Git.", "none"),
     ]) {
         assert.throws(() => savePlan(saveInput(root, {markdown_body: body})), /Difficulty: v2|Runtime/);
+    }
+    for (const value of ["none", "...", "…", "placeholder"]) {
+        const runtime = completePlanBody().replace("Node.js and Git.", value);
+        const verification = completePlanBody().replace(/- One-off checks: .+/, `- One-off checks: ${value}`);
+        assert.throws(() => savePlan(saveInput(root, {markdown_body: runtime})), /concrete Runtime/, value);
+        assert.throws(() => savePlan(saveInput(root, {markdown_body: verification})), /Verification needs at least one/, value);
     }
 });
 

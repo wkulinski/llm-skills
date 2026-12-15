@@ -6,7 +6,7 @@ import path from "node:path";
 
 import {isMainModule} from "../is-main-module.mjs";
 import {assertRepositoryFilePath} from "../artifact-path.mjs";
-import {parsePackageDifficulty} from "./difficulty.mjs";
+import {isConcreteValue, parsePackageDifficulty} from "./difficulty.mjs";
 
 export const REVIEWER_LABEL_PATTERN = /^(self|external:(main|fallback|[123]):\S+)$/;
 
@@ -1005,12 +1005,6 @@ function withoutTrailingPunctuation(value) {
 
 function isNone(value) {
     return typeof value !== "string" || /^(?:none|n\/a|not applicable)$/i.test(withoutTrailingPunctuation(value));
-}
-
-function isConcreteValue(value) {
-    return typeof value === "string"
-        && withoutTrailingPunctuation(value) !== ""
-        && !/^(?:none|n\/a|not applicable|unknown|unspecified)$/i.test(withoutTrailingPunctuation(value));
 }
 
 function isIsoDate(value) {
