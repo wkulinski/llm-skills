@@ -6,7 +6,6 @@ import path from "node:path";
 
 import {isMainModule} from "../is-main-module.mjs";
 import {assertRepositoryFilePath} from "../artifact-path.mjs";
-import {hasModelProfile, loadModelHierarchy} from "../model-hierarchy.mjs";
 import {parsePackageDifficulty} from "./difficulty.mjs";
 
 export const REVIEWER_LABEL_PATTERN = /^(self|external:(main|fallback|[123]):\S+)$/;
@@ -116,20 +115,26 @@ export function validatePlanDocument(markdown, options = {}) {
     if (packages.length === 0) {
         errors.push("Plan must contain at least one work package.");
     }
+    // A save and its dry-run preview pass the previous revision. Plain reads must accept legacy plans.
+    const previous = options.previousBody === undefined ? null
+        : new Map(extractPackages(options.previousBody ?? "").map(({id, body}) => [id, body]));
+    if (previous) {
+        const runtime = runtimeFields(parsed.body);
+        const required = options.previousBody === null || runtimeFields(options.previousBody).length > 0;
+        if ((required || runtime.length) && (runtime.length !== 1 || !isConcreteValue(runtime[0][1].trim()))) {
+            errors.push("Execution environment requires one concrete Runtime.");
+        }
+    }
+
     const packageIds = new Set();
-    const difficultyFormat = packages.some((packageRecord) => parsePackageDifficulty(packageRecord.body).present);
-    const verificationFormat = packages.some((packageRecord) => parseStructuredVerification(packageRecord.body).present);
     for (const packageRecord of packages) {
         if (packageIds.has(packageRecord.id)) {
             errors.push(`Duplicate work package id: ${packageRecord.id}.`);
         }
         packageIds.add(packageRecord.id);
-        errors.push(...validatePackage(packageRecord, difficultyFormat, verificationFormat));
+        errors.push(...validatePackage(packageRecord, previous));
     }
-    errors.push(...validateDifficulty(packages, difficultyFormat));
-    errors.push(...validateStructuredVerification(packages, verificationFormat));
     errors.push(...validateSourceCoverage(parsed.body, packageIds));
-    errors.push(...validateExecutionEnvironment(parsed.body, packages, options));
     errors.push(...validateExecutionContract(parsed.body, packages));
     errors.push(...validateWorkPackageSummaries(parsed.body, packages));
 
@@ -411,95 +416,6 @@ export function parseWorkPackageSummaries(body, packages = extractPackages(body)
     }
 
     return {items, errors};
-}
-
-export function parseExecutionEnvironment(body) {
-    const section = extractSection(body, "Execution environment");
-    const overrides = labeledBlock(section, "WP overrides");
-    const parsedOverrides = [];
-    const errors = [];
-
-    for (const line of overrides.nested) {
-        const match = line.match(/^[-*]\s+(WP[1-9][0-9]*):\s*model=([^;]+);\s*reasoning=([^;]+);\s*justification=(.+)$/i);
-        if (!match) {
-            errors.push(`Invalid WP override: ${line}.`);
-            continue;
-        }
-        parsedOverrides.push({
-            id: match[1],
-            model: match[2].trim(),
-            reasoning: match[3].trim(),
-            justification: match[4].trim(),
-        });
-    }
-
-    return {
-        defaultModel: labeledValue(section, "Default model"),
-        defaultReasoning: labeledValue(section, "Default reasoning"),
-        wpOverrides: overrides.value,
-        overrides: parsedOverrides,
-        errors,
-    };
-}
-
-export function validateExecutionEnvironment(body, packages = extractPackages(body), options = {}) {
-    const environment = parseExecutionEnvironment(body);
-    const errors = [...environment.errors];
-    if (!isConcreteValue(environment.defaultModel)) {
-        errors.push("Execution environment Default model must be concrete.");
-    }
-    if (!isConcreteValue(environment.defaultReasoning)) {
-        errors.push("Execution environment Default reasoning must be concrete.");
-    }
-
-    const packageIds = new Set(packages.map((packageRecord) => packageRecord.id));
-    const seen = new Set();
-    if (isNone(environment.wpOverrides)) {
-        if (environment.overrides.length > 0) {
-            errors.push("Execution environment cannot list WP overrides after declaring none.");
-        }
-    } else if (environment.overrides.length === 0) {
-        errors.push("Execution environment WP overrides must be none or a justified list.");
-    }
-    for (const override of environment.overrides) {
-        if (!packageIds.has(override.id)) {
-            errors.push(`Execution environment WP override references unknown package: ${override.id}.`);
-        }
-        if (seen.has(override.id)) {
-            errors.push(`Execution environment contains duplicate WP override: ${override.id}.`);
-        }
-        seen.add(override.id);
-        if (!isConcreteValue(override.model)) {
-            errors.push(`Execution environment ${override.id} model must be concrete.`);
-        }
-        if (!isConcreteValue(override.reasoning)) {
-            errors.push(`Execution environment ${override.id} reasoning must be concrete.`);
-        }
-        if (!isConcreteValue(override.justification)) {
-            errors.push(`Execution environment ${override.id} override requires a concrete justification.`);
-        }
-    }
-
-    let hierarchy;
-    try {
-        hierarchy = loadModelHierarchy({repoRoot: options.repoRoot ?? process.cwd(), fsOps: options.fsOps ?? fs});
-    } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
-        return errors;
-    }
-    if (isConcreteValue(environment.defaultModel)
-        && isConcreteValue(environment.defaultReasoning)
-        && !hasModelProfile(hierarchy, {model: environment.defaultModel, reasoning: environment.defaultReasoning})) {
-        errors.push("Execution environment default model/reasoning profile is not present in the project hierarchy.");
-    }
-    for (const override of environment.overrides) {
-        if (isConcreteValue(override.model)
-            && isConcreteValue(override.reasoning)
-            && !hasModelProfile(hierarchy, override)) {
-            errors.push(`Execution environment ${override.id} model/reasoning profile is not present in the project hierarchy.`);
-        }
-    }
-    return errors;
 }
 
 export function validateWorkPackageSummaries(body, packages = extractPackages(body)) {
@@ -938,42 +854,21 @@ function validateNamedBullets(body) {
     return errors;
 }
 
-/**
- * Validate the difficulty assessment of new-format plans.
- *
- * A plan whose work packages declare no real `Difficulty:` marker keeps the
- * legacy contract unchanged. As soon as one work package declares difficulty,
- * every package needs a complete, consistent `Difficulty: v1` block.
- * Executor selection is separate from this assessment.
- */
-function validateDifficulty(packages, difficultyFormat) {
-    if (!difficultyFormat) {
-        return [];
-    }
-    return packages.flatMap((packageRecord) => {
-        const parsed = parsePackageDifficulty(packageRecord.body);
-        if (!parsed.present) {
-            return [`${packageRecord.id} must contain a complete Difficulty: v1 block.`];
-        }
-        return parsed.errors.map((message) => `${packageRecord.id}: ${message}`);
-    });
-}
-
 export const VERIFICATION_SUBFIELDS = Object.freeze(["Durable tests", "One-off checks"]);
 
-/**
- * Read the structured `Verification` field: a top-level `- Verification: v1`
- * line followed by indented `Durable tests:` and `One-off checks:` bullets.
- * Other packages keep the inline legacy form.
- *
- * @param {string} body
- * @returns {{present: boolean, values: Map<string, string>}}
- */
 export function parseStructuredVerification(body) {
     const values = new Map();
-    const header = realMatches(body, /^-\s+Verification:[ \t]+v1[ \t]*$/gm)[0];
-    if (!header) {
-        return {present: false, values};
+    const errors = [];
+    const headers = realMatches(body, /^-[ \t]+Verification:[ \t]*(.*)$/gm);
+    const header = headers[0];
+    if (headers.length > 1) {
+        errors.push("Duplicate Verification field.");
+    }
+    if (header?.[1].trim() !== "v1") {
+        if (header && (/^v\d+$/i.test(header[1].trim()) || /^\s+-\s+(?:Durable tests|One-off checks):/u.test(body.slice(header.index + header[0].length)))) {
+            errors.push("Invalid structured Verification header.");
+        }
+        return {present: false, values, errors};
     }
     const lines = body.slice(header.index + header[0].length).split(/\r?\n/).slice(1);
     for (const line of lines) {
@@ -984,46 +879,54 @@ export function parseStructuredVerification(body) {
         if (!nested) {
             break;
         }
-        values.set(nested[1].trim(), nested[2].trim());
+        const label = nested[1].trim();
+        if (values.has(label) && VERIFICATION_SUBFIELDS.includes(label)) {
+            errors.push("Duplicate Verification field: " + label);
+        }
+        values.set(label, nested[2].trim());
     }
-    return {present: true, values};
+    for (const field of VERIFICATION_SUBFIELDS) {
+        if (!values.get(field)) {
+            errors.push("Verification is missing non-empty " + field + " (use none when there is nothing to list).");
+        }
+    }
+    if (!VERIFICATION_SUBFIELDS.some((field) => isConcreteValue(values.get(field)))) {
+        errors.push("Verification needs at least one durable test or one-off check.");
+    }
+    return {present: true, values, errors};
 }
 
-/**
- * Once one package uses the structured `Verification`, every package must:
- * durable tests and one-off checks are listed separately, `none` is allowed
- * for one of them, never for both.
- */
-function validateStructuredVerification(packages, verificationFormat) {
-    if (!verificationFormat) {
-        return [];
-    }
-    return packages.flatMap((packageRecord) => {
-        const {present, values} = parseStructuredVerification(packageRecord.body);
-        if (!present) {
-            return [`${packageRecord.id} must use the structured Verification: v1 field with ${VERIFICATION_SUBFIELDS.join(" and ")}.`];
-        }
-        const errors = VERIFICATION_SUBFIELDS
-            .filter((field) => (values.get(field) ?? "") === "")
-            .map((field) => `${packageRecord.id} Verification is missing non-empty ${field} (use none when there is nothing to list).`);
-        if (errors.length === 0 && VERIFICATION_SUBFIELDS.every((field) => isNone(values.get(field)))) {
-            errors.push(`${packageRecord.id} Verification needs at least one durable test or one-off check.`);
-        }
-        return errors;
-    });
+function runtimeFields(body) {
+    return realMatches(extractSection(body, "Execution environment"), /^-[ \t]+Runtime:[ \t]*(.*)$/gm);
 }
 
-function validatePackage(packageRecord, difficultyFormat, verificationFormat = false) {
-    const errors = [];
+function validatePackage(packageRecord, previous) {
+    const difficulty = parsePackageDifficulty(packageRecord.body);
+    const verification = parseStructuredVerification(packageRecord.body);
+    const errors = [...difficulty.errors, ...verification.errors].map((message) => packageRecord.id + ": " + message);
+    if (previous) {
+        const before = previous.get(packageRecord.id);
+        const old = before ? parsePackageDifficulty(before) : null;
+        if ((!old || old.version === "v2") && difficulty.version !== "v2") {
+            errors.push(packageRecord.id + " requires Difficulty: v2.");
+        } else if (old?.present && !difficulty.present) {
+            errors.push(packageRecord.id + " cannot remove Difficulty.");
+        }
+        if (before && !verification.present && parseStructuredVerification(before).present) {
+            errors.push(packageRecord.id + " cannot downgrade Verification: v1.");
+        }
+    }
+    if (difficulty.version === "v2" && !verification.present) {
+        errors.push(packageRecord.id + " requires Verification: v1.");
+    }
     const values = new Map();
     for (const field of REQUIRED_PACKAGE_FIELDS) {
-        if (field === "Verification" && verificationFormat) {
-            // Checked as a whole by validateStructuredVerification.
+        if (field === "Verification" && verification.present) {
             continue;
         }
         // Difficulty has a nested Verification score, not the WP's check.
         // Keep legacy matching unchanged; new-format fields must be top-level.
-        const match = difficultyFormat
+        const match = difficulty.present || field === "Verification"
             ? realMatches(packageRecord.body, new RegExp(`^-\\s+${escapeRegex(field)}:[ \\t]*(.*)$`, "gm"))[0]
             : packageRecord.body.match(new RegExp(`^\\s*-\\s+${escapeRegex(field)}:\\s*(.*)$`, "m"));
         if (!match || match[1].trim() === "") {
@@ -1032,7 +935,7 @@ function validatePackage(packageRecord, difficultyFormat, verificationFormat = f
         }
         const value = match[1].trim();
         values.set(field, value);
-        if (ESSENTIAL_PACKAGE_FIELDS.has(field) && isNone(value)) {
+        if (ESSENTIAL_PACKAGE_FIELDS.has(field) && (isNone(value) || (field === "Verification" && !isConcreteValue(value)))) {
             errors.push(`${packageRecord.id} essential field ${field} cannot be none.`);
         }
     }
@@ -1095,33 +998,6 @@ function extractSection(body, heading) {
 }
 
 
-
-function labeledBlock(section, label) {
-    const lines = section.split(/\r?\n/);
-    const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+${escapeRegex(label)}:\\s*`).test(line));
-    if (start < 0) {
-        return {value: "", nested: []};
-    }
-    const value = lines[start].match(new RegExp(`^\\s*-\\s+${escapeRegex(label)}:\\s*(.*)$`))?.[1]?.trim() ?? "";
-    const nested = [];
-    for (let index = start + 1; index < lines.length; index += 1) {
-        if (lines[index].trim() === "") {
-            continue;
-        }
-        if (/^\s+-\s+/.test(lines[index])) {
-            nested.push(lines[index].trim());
-            continue;
-        }
-        break;
-    }
-    return {value, nested};
-}
-
-function labeledValue(lines, label) {
-    const content = Array.isArray(lines) ? lines.join("\n") : String(lines ?? "");
-    const match = content.match(new RegExp(`^\\s*-\\s+${escapeRegex(label)}:\\s*(.*)$`, "m"));
-    return match?.[1]?.trim() ?? "";
-}
 
 function withoutTrailingPunctuation(value) {
     return value.replace(/[.!;\s]+$/, "");

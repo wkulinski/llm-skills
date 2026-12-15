@@ -23,7 +23,6 @@ shared_files:
   - _shared/scripts/task-plan/store.mjs
   - _shared/scripts/task-plan/validate.mjs
   - _shared/scripts/task-plan/difficulty.mjs
-  - _shared/scripts/model-hierarchy.mjs
 ---
 
 # $git-commit

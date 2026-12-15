@@ -34,10 +34,6 @@
             "target": ".opencode/plugins/session-model-env.js"
         },
         {
-            "source": ".agents/skills/plan-execute/model-hierarchy.json.dist",
-            "target": ".agents/skills-templates/model-hierarchy.json.dist"
-        },
-        {
             "source": "distribution/linux-opencode/opencode.json.dist",
             "target": ".agents/skills-templates/opencode.json.dist"
         },
@@ -53,7 +49,6 @@
     "consumerOwned": [
         "AGENTS.md",
         "opencode.jsonc",
-        ".agents/config/model-hierarchy.json",
         ".agents/qa-run.matrix.json"
     ],
     "requiredRoles": [

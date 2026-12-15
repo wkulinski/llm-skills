@@ -18,7 +18,7 @@ const RISK_FLOORS = Object.freeze({
     "concurrent-financial": "very-hard",
 });
 const LEVEL_ORDERS = Object.freeze({simple: 0, moderate: 1, hard: 2, "very-hard": 3});
-const PLACEHOLDER_RATIONALE = /^(?:none|n\/a|not applicable|unknown)$/i;
+const PLACEHOLDER_RATIONALE = /^(?:none|n\/a|not applicable|unknown|unspecified|tbd|todo|placeholder)$/i;
 const DIFFICULTY_MARKER = /^-\s+Difficulty:/;
 const DIFFICULTY_MARKER_VALUE = /^-\s+Difficulty:\s*(.*)$/;
 
@@ -51,7 +51,7 @@ export function assessDifficulty(input) {
 }
 
 /**
- * Parse the canonical `Difficulty: v1` block of one work package.
+ * Parse the versioned difficulty block of one work package.
  *
  * Only real (non-fenced) top-level markers are recognized, and only the nested
  * children that follow the marker belong to the block; a normal top-level
@@ -60,7 +60,7 @@ export function assessDifficulty(input) {
  * set only when the whole block is valid.
  *
  * @param {string} body
- * @returns {{present: boolean, errors: string[], assessment: {score: number, level: string}|null}}
+ * @returns {{present: boolean, errors: string[], assessment: {score?: number, level: string, rationale: string}|null, version?: string}}
  */
 export function parsePackageDifficulty(body) {
     const lines = nonFencedLines(String(body ?? ""));
@@ -73,15 +73,16 @@ export function parsePackageDifficulty(body) {
 
     const errors = [];
     if (markerIndexes.length > 1) {
-        errors.push("Difficulty contains duplicate markers; each work package allows exactly one Difficulty: v1 block.");
+        errors.push("Difficulty contains duplicate markers; each work package allows exactly one Difficulty block.");
     }
     const markerIndex = markerIndexes[0];
     const version = lines[markerIndex].text.match(DIFFICULTY_MARKER_VALUE)?.[1]?.trim() ?? "";
-    if (version !== "v1") {
-        errors.push(`Difficulty version must be v1, received: ${version === "" ? "empty" : version}.`);
+    if (version !== "v1" && version !== "v2") {
+        errors.push(`Difficulty version must be v1 or v2, received: ${version === "" ? "empty" : version}.`);
     }
 
     const children = new Map();
+    let lastLabel;
     for (let cursor = markerIndex + 1; cursor < lines.length; cursor += 1) {
         const text = lines[cursor].text;
         if (text.trim() === "") {
@@ -89,14 +90,41 @@ export function parsePackageDifficulty(body) {
         }
         const child = text.match(/^\s+-\s+([^:]+):\s*(.*)$/);
         if (!child) {
-            break;
+            if (!/^\s/.test(text)) {
+                break;
+            }
+            if (lastLabel === "Rationale" && !/^\s*[-*+]\s/.test(text)) {
+                children.set(lastLabel, (children.get(lastLabel) + " " + text.trim()).trim());
+            } else if (version === "v2") {
+                errors.push("Invalid Difficulty continuation.");
+            }
+            continue;
         }
         const label = child[1].trim();
+        lastLabel = label;
+        if (version === "v2" && !["Level", "Rationale"].includes(label)) {
+            errors.push("Unknown Difficulty field: " + label);
+        }
         if (children.has(label)) {
             errors.push(`Difficulty contains a duplicate ${label} field.`);
             continue;
         }
         children.set(label, child[2].trim());
+    }
+
+    const level = children.get("Level")?.toLowerCase() ?? "";
+    const rationale = children.get("Rationale");
+    if (!isConcreteRationale(rationale)) {
+        errors.push("Difficulty requires a concrete Rationale.");
+    }
+    if (version === "v2") {
+        if (!Object.hasOwn(LEVEL_ORDERS, level)) {
+            errors.push("Difficulty Level must be simple, moderate, hard or very-hard.");
+        }
+        return {present: true, version, errors, assessment: errors.length ? null : {level, rationale}};
+    }
+    if (!level) {
+        errors.push("Difficulty is missing required field: Level.");
     }
 
     const rubric = {};
@@ -126,14 +154,6 @@ export function parsePackageDifficulty(body) {
         }
     }
 
-    const level = children.get("Level")?.trim().toLowerCase() ?? "";
-    if (level === "") {
-        errors.push("Difficulty is missing required field: Level.");
-    }
-    if (!isConcreteRationale(children.get("Rationale"))) {
-        errors.push("Difficulty requires a concrete Rationale.");
-    }
-
     if (errors.length > 0) {
         return {present: true, errors: [...new Set(errors)], assessment: null};
     }
@@ -146,7 +166,7 @@ export function parsePackageDifficulty(body) {
             assessment: null,
         };
     }
-    return {present: true, errors: [], assessment};
+    return {present: true, version, errors: [], assessment: {...assessment, rationale}};
 }
 
 function normalizeRubric(input) {
@@ -216,7 +236,8 @@ function isConcreteRationale(value) {
     if (typeof value !== "string" || value.trim() === "") {
         return false;
     }
-    return !PLACEHOLDER_RATIONALE.test(value.trim().replace(/[.!;\s]+$/, ""));
+    const text = value.trim().replace(/[.!;…\s]+$/, "");
+    return text.length > 0 && !PLACEHOLDER_RATIONALE.test(text);
 }
 
 function levelForScore(score) {
@@ -270,8 +291,8 @@ function usage() {
         "Usage:",
         "  difficulty.mjs assess --body <file|->",
         "",
-        "assess reads one work package body with its Difficulty: v1 block and prints",
-        "the computed score and level; it does not select an executor profile.",
+        "assess reads one work package body with its Difficulty: v1 or v2 block and prints",
+        "the level and rationale (also the legacy v1 score); it does not select an executor profile.",
     ].join("\n");
 }
 
@@ -313,7 +334,7 @@ function main(argv) {
     }
     const parsed = parsePackageDifficulty(body);
     if (!parsed.present) {
-        throw new DifficultyError("DIFFICULTY_MISSING", "Work package body does not contain a Difficulty: v1 block.");
+        throw new DifficultyError("DIFFICULTY_MISSING", "Work package body does not contain a Difficulty: v1 or v2 block.");
     }
     if (parsed.errors.length > 0) {
         throw new DifficultyError("INVALID_DIFFICULTY", parsed.errors.join(" "), {errors: parsed.errors});

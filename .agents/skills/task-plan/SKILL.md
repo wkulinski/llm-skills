@@ -28,8 +28,6 @@ shared_files:
   - _shared/scripts/read-purpose.mjs
   - _shared/scripts/secret-detector.mjs
   - _shared/scripts/slugify-title.mjs
-  - _shared/scripts/model-hierarchy.mjs
-  - _shared/scripts/model-leaderboard.mjs
   - _shared/scripts/task-plan/difficulty.mjs
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/task-plan/atomic-file.mjs
@@ -161,8 +159,8 @@ Odczytaj tylko pliki wymagane przez aktywny krok:
 | Warunek | Plik |
 |---|---|
 | język planu, wymagane sekcje, inwarianty treści oraz schematy `Source assessment` i `Direction, simplicity and consistency` | `<skills_root>/_shared/references/task-plan-contract.md` |
-| schemat i zasady pól WP, ocena trudności `Difficulty: v1`, `Estimated size`, bramka „Trwałe testy a jednorazowa weryfikacja zmiany”, zasady czytelności pakietu i dobór profilu wykonania | `<skills_root>/_shared/references/task-plan-contract.md` |
-| format `Execution environment`, `Execution` i `Work package summaries`, `WP overrides`, kolejność WP, pokrycie źródła oraz deterministyczna edycja i kontrakt narzędzi planu | `<skills_root>/_shared/references/task-plan-contract.md` |
+| schemat i zasady pól WP, ocena trudności `Difficulty: v2`, `Estimated size`, bramka „Trwałe testy a jednorazowa weryfikacja zmiany”, zasady czytelności pakietu | `<skills_root>/_shared/references/task-plan-contract.md` |
+| format `Execution environment`, `Execution` i `Work package summaries`, kolejność WP, pokrycie źródła oraz deterministyczna edycja i kontrakt narzędzi planu | `<skills_root>/_shared/references/task-plan-contract.md` |
 | źródło jest bieżącą rozmową albo issue GitHub ma puste body | `<skill_dir>/references/source-handling.md` |
 | źródło opisuje błąd wymagający diagnozy albo plan zawiera wniosek, że błędu nie ma lub istniejący mechanizm już spełnia wymaganie | `<skill_dir>/references/defect-planning.md` |
 | istniejący plan jest wznawiany, wymaga punktowej edycji lub zmiany wymagań ukończonego WP | `<skill_dir>/references/plan-revision.md` |
@@ -348,34 +346,13 @@ według sekcji „Preambuła i zwijane szczegóły” kontraktu. Streszczenia po
 widoczne i opisują wyłącznie zmianę oraz rezultat; wyłączenia zachowaj w pełnych
 WP. Dotychczasowy format pozostaje czytelny bez masowej migracji.
 
-Każdy nowy WP uzupełnij oceną trudności `Difficulty: v1` według sekcji „Ocena
-trudności work package” kontraktu: rubryka 0–2 z konkretnymi uzasadnieniami,
-`Risk floor` oraz `Level` zgodny z wyliczonym poziomem. Ocenę oprzyj na zakresie
-wykonania WP, nie na wrażeniu o modelu. Dotychczasowe plany bez bloku pozostają
-czytelne; nie migruj ich masowo.
+Każdy nowy WP uzupełnij o `Difficulty: v2` zgodnie z sekcją „Ocena trudności
+work package” kontraktu. Rozważ osobny WP dla pracy powtarzalnej po odbiorze
+wzorca, gdy oszczędność uzasadnia koszt przekazania kontekstu i podział
+zachowuje spójność odpowiedzialności. Nie wymuszaj podziału.
 
-Dla każdego nowego WP sam wybierz najniższy wystarczający profil z
-`./.agents/config/model-hierarchy.json` według sekcji „Dobór profilu wykonania”
-kontraktu. Zapisz krótkie `Profile rationale`, wspólne `Profile evidence`
-w `Execution environment` oraz dokładne profile przez default i override.
-Trudność nie jest przelicznikiem na model; helper dostarcza dane, nie rekomendację.
-
-Przykład odczytu evidence (bez zapisywania wierszy rankingu):
-
-```bash
-node <skills_root>/_shared/scripts/model-leaderboard.mjs entries --harness "Codex CLI"
-```
-
-Podaj nazwę narzędzia docelowego WP (np. `OpenCode`, `Codex CLI` lub `Claude Code`).
-Uruchom polecenie z katalogu projektu lub podaj `--root <projekt>`. Skrypt pobiera
-pełny publiczny ranking przez MCP bez instalacji i lokalnie dopasowuje profile
-z hierarchii według nazwy modelu i poziomu rozumowania. Dla każdej pary preferuje
-wynik ze wskazanego narzędzia. Jeśli go brakuje, wybiera najwyżej sklasyfikowany
-wiersz tej pary spośród pozostałych narzędzi. Pole `harness` przy profilu wskazuje
-narzędzie faktycznie użyte w benchmarku. W `profiles`
-tylko `matched` oznacza jednoznaczne przypisanie. Przy `missing` lub `ambiguous`
-sprawdź `entries` i nie zakładaj zgodności wersji ani wariantu. Bez `--harness`
-otrzymasz same dane rankingu bez dopasowania.
+W nowym planie zapisz warunki techniczne w `Execution environment` jako
+`Runtime`. Nie wybieraj modeli wykonawczych.
 
 ### 4. Critical review
 
@@ -405,14 +382,10 @@ review: popraw plan, zbierz evidence albo oznacz go jako `blocked`.
 Każdy wpis `Discovery required` oceń osobno. Nie uznawaj całej sekcji za
 bezpieczną na podstawie jednego ogólnego stwierdzenia.
 
-Dla każdego nowego WP sprawdź też, czy blok `Difficulty: v1` jest zgodny z
-sekcją „Ocena trudności work package” kontraktu: rubryka, wybrany `Risk floor`
-i `Level` muszą odpowiadać wykonaniu WP, a nie ogólnemu wrażeniu. Sprawdź
-również, czy `Profile rationale` ma format z sekcji „Dobór profilu wykonania”
-kontraktu i uzasadnia najniższy wystarczający profil przypisany WP w
-`Execution environment`, a wspólne `Profile evidence` uczciwie opisuje podstawę
-wyboru i ograniczenia. Walidator nie ocenia tej decyzji, więc brak uzasadnienia,
-niepoparty wybór albo sprzeczność popraw przed `ready`.
+Porównaj ocenę i uzasadnienie z zakresem, kryteriami i faktyczną weryfikacją.
+Skoryguj zarówno zaniżenie, jak i zawyżenie trudności. Uwzględnij decyzje już
+podjęte w planie i ryzyka błędów niewidocznych w testach. Sprawdź zasadność
+podziału pracy bez wymuszania nowych pakietów lub migracji starych.
 
 Zapisz wynik w `Direction, simplicity and consistency`, a następnie wprowadź
 jedną rewizję wynikającą z review zgodnie z inwariantami treści. Nie uruchamiaj

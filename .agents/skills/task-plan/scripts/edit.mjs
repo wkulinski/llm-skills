@@ -110,7 +110,8 @@ export function editPlan(input = {}, options = {}) {
         const candidateValidation = changed
             ? validatePlanDocument(
                 renderPlanDocument(body, loaded.metadata),
-                {repoRoot, fsOps},
+                // Same revision rules as savePlan, so a preview matches the save.
+                {repoRoot, fsOps, previousBody: parsed.body},
             )
             : loaded.validation;
         if (!candidateValidation.valid) {

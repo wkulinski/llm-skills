@@ -13,6 +13,7 @@ before installing. The alphabetical skill list is at the end.
 | --- | --- | --- |
 | Prepare an execution plan from an issue, file or description | `$task-plan` | critical assessment, then plan validation |
 | Add a requirement, correct scope or request a write while planning | `$task-plan` | revise and review the plan, without implementing repository changes |
+| Ask which model and reasoning level to use for a WP | `$plan-execute` | recommend an executor without starting work or changing the plan pointer |
 | Execute or resume an existing plan or WP | `$plan-execute` | pass the selected WP to `$code-implement` |
 
 ### Implementation

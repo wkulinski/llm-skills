@@ -186,17 +186,17 @@ it("renders unstarted, partial and completed states faithfully with stable ident
         const options = fixture();
         const file = path.join(options.repoRoot, options.planPath);
         const front = fs.readFileSync(file, "utf8").split("# Example")[0];
-        const body = `# Example\n\n## Execution\n\n<details>\n<summary>Progress</summary>\n\n${progress}\n\n</details>\n\n## Scope\n\nPreserve the bounded scope, criteria and świadomy kompromis.\n\n## Work packages\n\n### WP1 — Work\n\n- Goal: Correct result.\n- Acceptance criteria: Scope remains bounded.\n- Estimated size: medium\n- Difficulty: v1\n  - Logic: 1\n- Verification: Focused checks.\n\n### WP2 — Next\n\n- Scope: Next result.\n\n## Decisions and open questions\n\nD1: Intentional compromise.\n\n## Risks and discovery debt\n\nBounded risk.\n\n## Execution environment\n\n- Default model: hidden\n- Default reasoning: high\n`;
+        const body = `# Example\n\n## Execution\n\n<details>\n<summary>Progress</summary>\n\n${progress}\n\n</details>\n\n## Scope\n\nPreserve the bounded scope, criteria and świadomy kompromis.\n\n## Work packages\n\n### WP1 — Work\n\n- Goal: Correct result.\n- Acceptance criteria: Scope remains bounded.\n- Estimated size: medium\n- Difficulty: v2\n  - Level: hard\n  - Rationale: Internal reason\n    private continuation\n- Verification: Focused checks.\n\n### WP2 — Next\n\n- Scope: Next result.\n\n## Decisions and open questions\n\nD1: Intentional compromise.\n\n## Risks and discovery debt\n\nBounded risk.\n\n## Execution environment\n\n- Default model: hidden\n- Default reasoning: high\n`;
         fs.writeFileSync(file, front + body);
         bind(options);
         assessPublication({...options, input: empty()});
         const outputs = render(options);
         assert.deepEqual(Object.keys(outputs), ["plan.md"]);
         assert.ok(outputs["plan.md"].includes(progress));
-        for (const value of ["Preserve the bounded scope, criteria and świadomy kompromis.", "- Acceptance criteria: Scope remains bounded.", "D1: Intentional compromise.", "Bounded risk.", issueUrl]) {
+        for (const value of ["Preserve the bounded scope, criteria and świadomy kompromis.", "- Acceptance criteria: Scope remains bounded.", "- Verification: Focused checks.", "D1: Intentional compromise.", "Bounded risk.", issueUrl]) {
             assert.ok(outputs["plan.md"].includes(value));
         }
-        assert.doesNotMatch(outputs["plan.md"], /source_sha256|source_artifact|Default model|Difficulty|Estimated size|Execution environment/);
+        assert.doesNotMatch(outputs["plan.md"], /source_sha256|source_artifact|Default model|Difficulty|private continuation|Internal reason|Estimated size|Execution environment/);
         assert.deepEqual(render(options), outputs);
     }
 });

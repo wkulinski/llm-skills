@@ -75,7 +75,12 @@ The review gate is in scope.
 - Discovery required: none
 - Estimated size: medium
 - Acceptance criteria: The gate holds.
-- Verification: Run the focused test.
+- Difficulty: v2
+  - Level: moderate
+  - Rationale: Adapt the existing flow to the new input.
+- Verification: v1
+  - Durable tests: none
+  - One-off checks: Run the focused test.
 
 ## Order
 
@@ -95,9 +100,7 @@ Run the focused test.
 
 ## Execution environment
 
-- Default model: openai/gpt-5.6-sol
-- Default reasoning: medium
-- WP overrides: none
+- Runtime: Node.js and Git.
 `;
 }
 
@@ -112,13 +115,6 @@ function foldedPlanBody() {
 function createFixture(body = planBody()) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "review-gate-"));
     fs.mkdirSync(path.join(root, ".git"));
-    const configDir = path.join(root, ".agents", "config");
-    fs.mkdirSync(configDir, {recursive: true});
-    fs.writeFileSync(path.join(configDir, "model-hierarchy.json"), `${JSON.stringify({
-        version: 1,
-        order: "strongest-to-weakest",
-        profiles: [{model: "openai/gpt-5.6-sol", reasoning: "medium"}],
-    }, null, 2)}\n`, "utf8");
     const identity = `test/review-gate/${path.basename(root)}`;
     persistSource(normalizeUserInput({body: "review gate fixture", identity}, {fetched_at: NOW}), {repoRoot: root});
     const saved = savePlan({
@@ -298,7 +294,7 @@ it("executes a folded plan losslessly and preserves its recorded review", () => 
         const {selected} = selectNextWorkPackage(loadExecutionPlan({repoRoot: fixture.root, planPath: fixture.planPath}));
         assert.match(selected.body, /^### WP1 — Gate/);
         assert.match(selected.body, /- Out of scope: Unrelated cleanup\./);
-        assert.match(selected.body, /- Verification: Run the focused test\./);
+        assert.match(selected.body, /- One-off checks: Run the focused test\./);
         assert.doesNotMatch(selected.body, /<\/?(?:details|summary)/);
         const completed = completeWorkPackage({repoRoot: fixture.root, planPath: fixture.planPath, wpId: "WP1", evidence: "focused test passed"}, {now: NOW, verbose: true});
         assert.equal(completed.status, "ready");
@@ -543,7 +539,7 @@ it("rejects a malformed reviewer label in the front matter", () => {
 });
 
 function withVerification(fixture, replacement) {
-    const markdown = read(fixture).replace("- Verification: Run the focused test.", replacement);
+    const markdown = read(fixture).replace(/- Verification: v1\n  - Durable tests: none\n  - One-off checks: Run the focused test\./, replacement);
     return validatePlanDocument(markdown, {repoRoot: fixture.root});
 }
 
@@ -568,9 +564,24 @@ it("rejects a structured Verification without a sub-field or with nothing to che
     });
 });
 
-it("keeps the inline Verification valid in plans without the structured form", () => {
+it("keeps historical numbered checks and supplementary verification details readable", () => {
     withFixture((fixture) => {
-        assert.deepEqual(withVerification(fixture, "- Verification: Run the focused test.").errors, []);
+        const original = read(fixture).replace(/- Difficulty: v2[\s\S]*?- Verification:/, "- Verification:");
+        const numbered = original.replace(/- Verification: v1[\s\S]*?\n\n## Order/, "- Verification: V1: Inspect output. V2: Compare files.\n\n## Order");
+        const extended = original.replace("  - Durable tests: none", "  - Durable tests: none\n  - Additional durable tests: Inspect saved data.");
+        for (const markdown of [numbered, extended]) {
+            assert.deepEqual(validatePlanDocument(markdown, {repoRoot: fixture.root}).errors, []);
+        }
+        for (const version of ["v2", "v1 broken"]) {
+            const malformed = original.replace("- Verification: v1", "- Verification: " + version);
+            assert.equal(validatePlanDocument(malformed, {repoRoot: fixture.root}).valid, false);
+        }
+    });
+});
+
+it("requires structured verification for descriptive difficulty", () => {
+    withFixture((fixture) => {
+        assert.equal(withVerification(fixture, "- Verification: Run the focused test.").valid, false);
     });
 });
 

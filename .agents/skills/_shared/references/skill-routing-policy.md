@@ -41,6 +41,7 @@ Stosuj następującą kolejność:
 3. Bez jawnego wskazania skilla rozpoznaj intencję:
     - utworzenie planu, krytyczna rewizja w ramach jego tworzenia albo walidacja planu → `$task-plan`;
     - odrębna faza read-only review istniejącego planu → `$code-review` w trybie `plan`;
+    - samo pytanie o dobór modelu lub poziomu rozumowania dla WP → `$plan-execute` w trybie porady bez wykonania i zapisu wskaźnika;
     - wykonanie, kontynuacja albo wznowienie istniejącego planu lub WP →
      `$plan-execute`;
     - implementacja konkretnej zmiany (w tym feature, bugfix lub refaktor) bez
@@ -88,7 +89,7 @@ sygnału WP. Są to kryteria dla `$code-implement` dopiero po wybraniu WP przez
 
 ### `$plan-execute` jako orkiestrator
 
-`$plan-execute`:
+Tylko przy zleceniu wykonania `$plan-execute`:
 
 1. rozwiązuje i waliduje istniejący plan;
 2. wybiera dokładnie pierwszy niezakończony WP;
