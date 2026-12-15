@@ -52,8 +52,7 @@ shared_files:
   - _shared/scripts/multienv/phpactor-cli.mjs
   - _shared/scripts/multienv/teardown-runtime.mjs
   - _shared/scripts/env-load.sh
-  - _shared/scripts/task-plan/validate.mjs
-  - _shared/scripts/task-plan/difficulty.mjs
+  - _shared/scripts/task-plan/document.mjs
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/file-process.mjs
   - _shared/scripts/is-main-module.mjs
