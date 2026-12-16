@@ -23,13 +23,18 @@ describe("Phpactor command preparation", () => {
         const phpactor = createPhpactor({exec: {exec}, lock: {}, index_control: {runIndexProcess},
             git: {gitOptional: () => root, worktreeList: () => [{path: root}]}});
         const launch = args => phpactor.launch({main: path.dirname(root)}, root, args);
-        const diagnostics = [[], ["--version"], ["config:dump", "--config-only"], ["config:trust", "--trust", "--no-interaction"]];
+        const diagnostics = [
+            [], ["--version"], ["config:dump", "--config-only"], ["config:trust", "--trust", "--no-interaction"],
+            ["class:move", "--help"], ["class:move", "-h"], ["class:move", "--version"], ["--quiet", "status"],
+            ["--verbose", "config:trust", "--trust", "--no-interaction"],
+        ];
         for (const args of diagnostics) {
             await launch(args);
             expect(runIndexProcess).toHaveBeenLastCalledWith(root, "phpactor", "phpactor", ["--working-dir", root, ...args],
                 expect.objectContaining({environment: expect.objectContaining({MULTIENV_AGENT_PROJECT_ROOT: root})}));
         }
         await expect(launch(["class:move", "src/A.php", "src/B.php"])).rejects.toThrow("trusted configuration");
+        await expect(launch(["--verbose", "class:move", "src/A.php", "src/B.php"])).rejects.toThrow("trusted configuration");
         await expect(launch(["class:move", "--", "--help"])).rejects.toThrow("trusted configuration");
         await expect(launch(["--", "class:move", "--version"])).rejects.toThrow("trusted configuration");
         await expect(launch(["--config-extra=other", "status"])).rejects.toThrow("Configuration overrides");
