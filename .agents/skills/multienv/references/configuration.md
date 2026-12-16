@@ -507,8 +507,20 @@ po jego zatrzymaniu. Dla Phpactora wymagana jest
 Klient MCP uruchamia `agent-tool cmm` lub `agent-tool serena` przez CLI skilla
 z katalogiem roboczym przygotowanego worktree. Serena wiąże jego ścieżkę podczas
 startu. Phpactora uruchamia `agent-tool phpactor`. Odczyt efektywnej konfiguracji
-jest dostępny jako `agent-tool phpactor -- config:dump --config-only`. Inne
-polecenia Phpactora podaj po `--` i wykonuj w przygotowanym worktree.
+jest dostępny jako `agent-tool phpactor -- config:dump --config-only`. Argumenty
+Phpactora podaj po `--`. Bez nich CLI wyświetla domyślną listę poleceń.
+Serwer językowy wymaga jawnego `-- language-server`. Diagnostyka oraz jawne
+`config:trust --trust --no-interaction` działają także przed nadaniem zaufania.
+Refaktor wymaga zaufanej konfiguracji projektu, lokalnych map kodu projektu
+i odpowiedniej pamięci PHP.
+
+Dla głównego checkoutu i repozytoriów testowych poza zarządzaniem issue
+adapter może wywołać `node <skill_dir>/scripts/phpactor.mjs /pełna/ścieżka/do/phpactor [argumenty]`.
+Adapter podaje bezwzględną ścieżkę do zwykłego pliku wykonywalnego.
+Skrypt wybiera projekt Git z katalogu wywołania, ustawia prywatne katalogi XDG
+i stosuje te same kontrole polecenia. W zarządzanym worktree korzystaj
+z `agent-tool phpactor`, aby zachować nadzór nad procesem i jego generacją.
+
 Argumenty globalne CLI podaj przed `--`. Hooki dowodów otrzymują efektywną
 deklarację kroku jako `evidence`, również po wybraniu innego `--config`.
 

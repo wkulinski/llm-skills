@@ -16,6 +16,7 @@ shared_files:
   - _shared/scripts/multienv/config-v2.mjs
   - _shared/scripts/multienv/installers.mjs
   - multienv/scripts/installers.mjs
+  - multienv/scripts/phpactor.mjs
   - multienv/templates/multienv.dist.json
   - _shared/scripts/multienv/cli.mjs
   - _shared/scripts/multienv/check-config.mjs
