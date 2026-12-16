@@ -105,11 +105,15 @@ function assertComposerMapping(root, kind, value) {
 }
 
 export function isDiagnostic(args) {
+    // Global options can follow the command, but after "--" they are operands.
+    for (const arg of args) {
+        if (arg === "--") { break; }
+        if (["--version", "-V", "--help", "-h"].includes(arg)) { return true; }
+    }
     const commandIndex = args.findIndex(arg => !arg.startsWith("-"));
     const command = commandIndex === -1 ? null : args[commandIndex];
     const prefix = commandIndex === -1 ? args : args.slice(0, commandIndex);
-    const plainPrefix = prefix.every(arg => /^(--no-interaction|--ansi|--no-ansi|-[nvq]+)$/.test(arg));
-    return (plainPrefix && [null, "config:trust", "config:dump", "status", "list", "help"].includes(command))
-        || !prefix.includes("--") && prefix.some(arg => ["--version", "-V", "--help", "-h"].includes(arg));
+    const plainPrefix = prefix.every(arg => /^(--no-interaction|--ansi|--no-ansi|--verbose|--quiet|-[nvq]+)$/.test(arg));
+    return plainPrefix && [null, "config:trust", "config:dump", "status", "list", "help"].includes(command);
 }
 
