@@ -27,7 +27,7 @@
         },
         "unit-retry": {
             "tool": "npm",
-            "args": ["run", "test:unit", "--", "--maxWorkers=1", "--reporter=default", "--reporter=json", "--outputFile=var/agent/cache/qa-run/vitest-unit.json"]
+            "args": ["run", "test:unit", "--", "--reporter=default", "--reporter=json", "--outputFile=var/agent/cache/qa-run/vitest-unit.json"]
         },
         "integration-retry": {
             "tool": "npm",
@@ -87,7 +87,7 @@
                     "parser": "eslint-json"
                 },
                 {
-                    "cmd": "npm run test:unit -- --maxWorkers=1 --reporter=default --reporter=json --outputFile=var/agent/cache/qa-run/vitest-unit.json",
+                    "cmd": "npm run test:unit -- --reporter=default --reporter=json --outputFile=var/agent/cache/qa-run/vitest-unit.json",
                     "testRetry": {
                         "runner": "unit-retry",
                         "report": "var/agent/cache/qa-run/vitest-unit.json",

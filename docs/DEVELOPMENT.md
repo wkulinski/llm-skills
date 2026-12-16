@@ -42,6 +42,13 @@ Save it under `var/agent/cache/` and run
 Such a result reports `scope=partial` and does not replace the full QA required
 before a commit.
 
+Use `npm run test:unit` to include both unit projects. The `unit-multienv`
+project runs up to three independent files at once. Each test gets private Git
+repositories initialized from a clean first commit shared within its file.
+The remaining unit files run serially because some tests track changes to the
+checkout while running. Keep new files in the serial group until their isolation
+has been checked.
+
 Local runs skip the slowest Multienv Docker scenarios, even when selecting a
 single file. To include them and require Docker as in CI, run
 `MULTIENV_REQUIRE_DOCKER=1 npm run test:integration -- tests/skills/multienv`.
