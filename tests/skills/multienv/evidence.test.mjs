@@ -78,7 +78,7 @@ it.each([false, true])("invalidates downstream installers across operations rega
 });
 
 async function fixture({commands = [step("deps", "output")], hooks} = {}) {
-    const f = await projectRuntime({commands, ...(hooks ? {hooks: {module: "hooks.mjs"}} : {})});
+    const f = await projectRuntime({commands, ...(hooks ? {hooks: {module: "hooks.mjs"}} : {})}, [7, 8, 9, 10, 11]);
     if (hooks) { write(f.root, "hooks.mjs", hooks); }
     const state = {runs: [], inspections: [], sources: new Map(), env: ["BUILD_MODE=one", "UNRELATED=one"], workdir: "/project",
         image: fixtureImage, mount: "valid", user: "1000:1000", install: null, owner: null, ambiguous: false, oneShot: false};

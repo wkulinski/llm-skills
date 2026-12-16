@@ -1,14 +1,14 @@
-import {mkdtempSync, rmSync} from "node:fs";
+import {cpSync, mkdtempSync, rmSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {createServer} from "node:http";
-import {afterEach, vi} from "vitest";
+import {afterAll, afterEach, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "./config.mjs";
 import {dockerProcess} from "./docker.mjs";
-import {unusedPortBase} from "./ports.mjs";
+import {unusedIssuePortBase} from "./ports.mjs";
 
 const roots = [], servers = [];
 afterEach(async () => {
@@ -16,27 +16,39 @@ afterEach(async () => {
     roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true}));
 });
 export const git = (root, ...args) => execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim();
-function repository() {
-    const root = mkdtempSync(path.join(tmpdir(), "multienv-project-")); roots.push(root);
-    git(root, "init", "-q", "--initial-branch=main");
-    git(root, "config", "user.name", "Test");
-    git(root, "config", "user.email", "test@example.invalid");
-    git(root, "commit", "-qm", "fixture", "--allow-empty");
+// A file shares only the pristine initial commit. Even refs and the Git
+// object store are private to each checkout (including its local remote).
+let seed;
+afterAll(() => {
+    if (seed) { rmSync(seed, {recursive: true, force: true}); seed = null; }
+});
+export function repository() {
+    if (!seed) {
+        seed = mkdtempSync(path.join(tmpdir(), "multienv-seed-"));
+        git(seed, "init", "-q", "--initial-branch=main");
+        git(seed, "config", "user.name", "Test");
+        git(seed, "config", "user.email", "test@example.invalid");
+        git(seed, "commit", "-qm", "fixture", "--allow-empty");
+    }
+    const root = mkdtempSync(path.join(tmpdir(), "multienv-project-"));
+    roots.push(root);
+    cpSync(seed, root, {recursive: true});
     return root;
 }
+
 export function command(id, operation, args, extra = {}) {
     return {id, operation, mode: "host", args, completion: "Command exits successfully.", resume: "Repeat command.", ...extra};
 }
 export function evidence(readyFiles) {
     return {inputs: [], readyFiles, sharedDirectories: [], allowedSymlinkTargets: [], environmentPrefixes: [], ownershipDirectories: [], wrappers: []};
 }
-export async function projectRuntime(overrides = {}) {
+export async function projectRuntime(overrides = {}, issues = [7]) {
     const root = repository(), remote = repository();
     git(root, "remote", "add", "origin", remote);
     const server = createServer((_request, response) => response.end("ready")); servers.push(server);
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const base = syntheticConfiguration();
-    const portBase = await unusedPortBase([14, 15]);
+    const portBase = await unusedIssuePortBase(base.portFormula, issues);
     const configuration = syntheticConfiguration({maxIssue: 100, ...overrides,
         ports: {...base.portFormula, base: portBase},
         features: {dev: true, test: true, ...overrides.features},

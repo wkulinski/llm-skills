@@ -5,9 +5,9 @@
         "lint:js": "eslint",
         "lint:js:fix": "eslint --fix",
         "lint:js:fix:dry": "eslint --fix-dry-run",
-        "test": "vitest run --project unit --project integration",
+        "test": "vitest run --project unit --project unit-multienv --project integration",
         "test:integration": "vitest run --project integration",
-        "test:unit": "vitest run --project unit"
+        "test:unit": "vitest run --project unit --project unit-multienv"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
