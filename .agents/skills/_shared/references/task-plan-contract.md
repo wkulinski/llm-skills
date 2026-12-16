@@ -553,8 +553,10 @@ magazyn nie porównuje treści WP i nie dodaje automatycznej bramki zapisu.
 
 Nowy plan wymaga konkretnego `Runtime` w sekcji `Execution environment`.
 Wymień potrzebne narzędzia i warunki uruchomienia, bez przypisań modeli.
-Starsze dokumenty bez `Runtime` pozostają obsługiwane. Wybór wykonawcy i porady
-na żądanie opisuje `<skills_root>/plan-execute/SKILL.md`.
+Przy zapisie postępu lub innych zmian zachowaj dotychczasowe wpisy `Runtime`
+starszego planu, także gdy jest ich kilka lub pole nie występuje. Przy zmianie
+samego `Runtime` podaj jedną konkretną wartość. Wybór wykonawcy i porady na
+żądanie opisuje `<skills_root>/plan-execute/SKILL.md`.
 
 ## Publikacja do czytania
 

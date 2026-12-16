@@ -210,10 +210,10 @@ Compare the delivered templates and merge local values using
 node "$SOURCE/distribution/reference-copy.mjs" verify "$SOURCE" "$CONSUMER"
 ```
 
-This checks payload integrity and the **presence** of required consumer-owned
-files for the full starter; a missing file names the exact dependency and exits
-nonzero. For a context-only first run, use the context preflight below without
-requiring the plan/execution or QA configuration checked by `verify`.
+For the full starter, `verify` checks payload integrity and the presence of
+`AGENTS.md`, `opencode.jsonc` and `.agents/qa-run.matrix.json` in the consumer
+project. It names any missing dependency and exits nonzero. For a context-only
+first run, use the context preflight below. It does not require the QA matrix.
 
 ### Context preflight
 
@@ -235,7 +235,7 @@ requiring the plan/execution or QA configuration checked by `verify`.
   with `node .agents/skills/plan-execute/scripts/execute.mjs next --path <plan>`.
   This updates the local plan pointer. Ask for advice separately to keep it unchanged.
 - See [session metadata](CONFIGURATION.md#session-model-environment) for optional
-  detection and migration from the retired profile check.
+  detection of the current model and reasoning level.
 - Before QA/commit, validate the project-specific QA matrix through the qa-run
   workflow.
 

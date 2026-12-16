@@ -378,6 +378,35 @@ it("requires difficulty, a concrete runtime and a verification step on creation"
     }
 });
 
+it("rejects invalid changes to an inherited runtime but allows correcting it", () => {
+    const root = temporaryRepository();
+    prepareSource(root);
+    const saved = savePlan(saveInput(root), {now: NOW, verbose: true});
+    const old = saved.markdown.replace("- Runtime: Node.js and Git.", "- Runtime: none");
+    fs.writeFileSync(path.join(root, saved.paths.draft_path), old);
+    const revise = value => savePlan(saveInput(root, {
+        markdown_body: completePlanBody().replace("Node.js and Git.", value),
+        expected_revision: saved.revision, base_sha256: contentHash(old),
+    }), {verbose: true});
+    assert.throws(() => revise("unknown"), /concrete Runtime/);
+    assert.throws(() => revise("Git\n- Runtime: Node.js"), /concrete Runtime/);
+    assert.equal(revise("Git").revision, saved.revision + 1);
+});
+
+it("accepts an indented legacy list but ignores nested and fenced verification examples", () => {
+    const root = temporaryRepository();
+    prepareSource(root);
+    const saved = savePlan(saveInput(root), {now: NOW, verbose: true});
+    const old = saved.markdown.replace(/- Difficulty: v2[\s\S]*?\n\n## Order/, "- Verification: Check output.\n\n## Order")
+        .replace(/### WP1 — [\s\S]*?\n\n## Order/, block => block.replace(/^- /gm, "  - "));
+    const validate = markdown => validatePlanDocument(markdown, {repoRoot: root});
+    assert.deepEqual(validate(old).errors, []);
+    for (const example of ["    - Verification: Nested.", "~~~md\n  - Verification: Example.\n~~~"]) {
+        const invalid = validate(old.replace("  - Verification: Check output.", example));
+        assert.ok(invalid.errors.some(message => message.includes("missing non-empty field: Verification")));
+    }
+});
+
 it("adds a v2 WP to a legacy plan without rewriting the inline check or accepting downgrades", () => {
     const root = temporaryRepository();
     prepareSource(root);

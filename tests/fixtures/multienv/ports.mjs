@@ -1,6 +1,11 @@
 import {randomInt} from "node:crypto";
 import {createServer} from "node:net";
 
+export function unusedIssuePortBase({issueStep, offsets}, issues) {
+    const values = Object.values(offsets).filter(Number.isInteger);
+    return unusedPortBase(issues.flatMap(issue => values.map(offset => issue * issueStep + offset)));
+}
+
 export async function unusedPortBase(offsets) {
     for (let attempt = 0; attempt < 20; attempt++) {
         const base = randomInt(41000, 53000);

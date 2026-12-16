@@ -1,12 +1,12 @@
 import {createCommands} from "../../../.agents/skills/_shared/scripts/multienv/commands.mjs";
 import {execFileSync, fork, spawnSync, spawn} from "node:child_process";
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
+import {chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as sleep} from "node:timers/promises";
 import {withLock} from "../../../.agents/skills/_shared/scripts/multienv/lock.mjs";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import {git, repository as repo} from "../../fixtures/multienv/project-runtime.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {createGitHub} from "../../../.agents/skills/_shared/scripts/multienv/github.mjs";
@@ -31,17 +31,9 @@ vi.mock("node:fs/promises", async importOriginal => {
         return original.rm(target, options);
     }};
 });
-const roots = [], servers = [];
+const servers = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }))); });
 afterEach(() => { removalProbe.target = null; removalProbe.failed = false; });
-afterEach(() => roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true})));
-function git(root, ...args) { return execFileSync("git", ["-C", root, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]}).trim(); }
-function repo() {
-    const root = mkdtempSync(path.join(tmpdir(), "multienv-findings-")); roots.push(root);
-    git(root, "init", "-q", "--initial-branch=main");
-    git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture");
-    return root;
-}
 function githubProcess(args) {
     const stdout = args[0] === "api" ? "fixture-user" : args[0] === "pr" ? "[]"
         : args.includes("assignees") ? '{"assignees":[]}' : args.includes("state") ? '{"state":"OPEN"}' : '{"title":"Fixture"}';
