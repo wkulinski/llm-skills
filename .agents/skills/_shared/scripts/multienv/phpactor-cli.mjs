@@ -110,6 +110,6 @@ export function isDiagnostic(args) {
     const prefix = commandIndex === -1 ? args : args.slice(0, commandIndex);
     const plainPrefix = prefix.every(arg => /^(--no-interaction|--ansi|--no-ansi|-[nvq]+)$/.test(arg));
     return (plainPrefix && [null, "config:trust", "config:dump", "status", "list", "help"].includes(command))
-        || args.some(arg => ["--version", "-V", "--help", "-h"].includes(arg));
+        || !prefix.includes("--") && prefix.some(arg => ["--version", "-V", "--help", "-h"].includes(arg));
 }
 
