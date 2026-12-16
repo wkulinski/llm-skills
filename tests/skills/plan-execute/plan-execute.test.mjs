@@ -429,7 +429,10 @@ it("ignores example Execution and WP headings inside fenced code when selecting 
 it("rejects unknown commands and flags before writing a pointer", () => {
     const root = temporaryRepository();
     const {planPath} = makePlan(root, [{id: "WP1", title: "Gate"}]);
-    for (const command of [["unknown-command"], ["next", "--unknown-flag"]]) {
+    for (const command of [
+        ["unknown-command"], ["next", "--unknown-flag"], ["resolve", "--__proto__"],
+        ["--bogus", "next"], ["next", "--_"], ["next", "--help", "--bogus"],
+    ]) {
         const cli = spawnSync(process.execPath, [EXECUTE_SCRIPT, ...command, "--root", root, "--path", planPath], {encoding: "utf8"});
         assert.equal(cli.status, 2);
         assert.equal(JSON.parse(cli.stderr).error, "INVALID_ARGUMENT");
@@ -437,20 +440,49 @@ it("rejects unknown commands and flags before writing a pointer", () => {
     assert.equal(fs.existsSync(path.join(root, "var/agent/plan-execute/last-plan.txt")), false);
 });
 
-it("returns null for an older WP without a difficulty and ignores former assignments", () => {
-    const root = temporaryRepository();
-    const {planPath, saved} = makePlan(root, [{id: "WP1", title: "Legacy"}]);
-    const old = saved.markdown.replace(/- Difficulty: v2[\s\S]*?- Verification:/, "- Verification:")
-        .replace("- Runtime: Node.js with Git.", "- Default model: retired/model");
-    fs.writeFileSync(planPath, old);
-    const run = () => spawnSync(process.execPath, [EXECUTE_SCRIPT, "next", "--root", root, "--path", planPath], {encoding: "utf8"});
-    assert.equal(JSON.parse(run().stderr).error, "PLAN_NOT_READY");
+it("keeps help available without resolving a plan", () => {
+    for (const args of [[], ["--help"], ["next", "--help"]]) {
+        const cli = spawnSync(process.execPath, [EXECUTE_SCRIPT, ...args], {encoding: "utf8"});
+        assert.equal(cli.status, 0);
+        assert.match(cli.stdout, /^Usage:/);
+    }
+});
+
+function reviewLegacyPlan(root, planPath, saved, old) {
     recordReview({repoRoot: root, planPath, decision: {
         ok: true, action: "finish-ready", reason: "plan-ready",
         plan: {plan_id: saved.plan_id, revision: saved.revision, content_sha256: crypto.createHash("sha256").update(old).digest("hex")},
     }});
+}
+
+it.each(["- Runtime: none", "- Runtime: Git\n- Runtime: Node.js"])("preserves inherited %s during completion", runtime => {
+    const root = temporaryRepository();
+    const {planPath, saved} = makePlan(root, [{id: "WP1", title: "Legacy"}]);
+    const old = saved.markdown.replace("- Runtime: Node.js with Git.", runtime);
+    fs.writeFileSync(planPath, old);
+    reviewLegacyPlan(root, planPath, saved, old);
+    const read = () => selectNextWorkPackage(loadExecutionPlan({planPath, repoRoot: root}));
+    assert.equal(read().selected.id, "WP1");
+    completeExecutionWorkPackage({repoRoot: root, planPath, wpId: "WP1", evidence: "Focused check passed"});
+    assert.equal(read().action, "complete");
+    assert.ok(fs.readFileSync(planPath, "utf8").includes(runtime));
+});
+
+it("returns null for an older WP without a difficulty and ignores former assignments", () => {
+    const root = temporaryRepository();
+    const {planPath, saved} = makePlan(root, [{id: "WP1", title: "Legacy"}]);
+    const old = saved.markdown.replace(/- Difficulty: v2[\s\S]*?\n\n## Order/, "- Verification: Check the result.\n\n## Order")
+        .replace(/### WP1 — [\s\S]*?\n\n## Order/, block => block.replace(/^- /gm, "  - "))
+        .replace("- Runtime: Node.js with Git.", "- Default model: retired/model");
+    assert.ok(old.includes("\n  - Verification: Check the result."));
+    fs.writeFileSync(planPath, old);
+    const run = () => spawnSync(process.execPath, [EXECUTE_SCRIPT, "next", "--root", root, "--path", planPath], {encoding: "utf8"});
+    assert.equal(JSON.parse(run().stderr).error, "PLAN_NOT_READY");
+    reviewLegacyPlan(root, planPath, saved, old);
     const {selected} = JSON.parse(run().stdout);
     assert.equal(selected.difficulty, null);
+    completeExecutionWorkPackage({repoRoot: root, planPath, wpId: "WP1", evidence: "Focused check passed"});
+    assert.equal(JSON.parse(run().stdout).action, "complete");
 });
 
 it("marks completion through task-plan with date and evidence", () => {

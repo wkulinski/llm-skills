@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import {parseArgs} from "node:util";
 
 import {parsePackageDifficulty} from "../../_shared/scripts/task-plan/difficulty.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
@@ -167,26 +168,6 @@ function translateExecutionError(error) {
     return error;
 }
 
-function parseArgs(argv) {
-    const result = {_: []};
-    for (let index = 0; index < argv.length; index += 1) {
-        const token = argv[index];
-        if (!token.startsWith("--")) {
-            result._.push(token);
-            continue;
-        }
-        const key = token.slice(2).replaceAll("-", "_");
-        const next = index + 1 < argv.length ? argv[index + 1] : null;
-        if (next === null || next.startsWith("--")) {
-            result[key] = true;
-        } else {
-            result[key] = next;
-            index += 1;
-        }
-    }
-    return result;
-}
-
 function usage() {
     return [
         "Usage:",
@@ -197,17 +178,25 @@ function usage() {
 }
 
 async function main(argv) {
-    const args = parseArgs(argv);
-    const command = args._[0];
+    let parsed;
+    try {
+        parsed = parseArgs({args: argv, allowPositionals: true, options: {
+            root: {type: "string"}, path: {type: "string"}, wp: {type: "string"},
+            evidence: {type: "string"}, help: {type: "boolean"},
+        }});
+    } catch (error) {
+        throw new PlanExecuteError("INVALID_ARGUMENT", error.message);
+    }
+    const {values: args, positionals} = parsed;
+    const [command] = positionals;
+    if (positionals.length > 1 || (positionals.length === 1 && !["resolve", "next", "complete"].includes(command))
+        || (command !== "complete" && ("wp" in args || "evidence" in args))
+        || (!command && argv.length > 0 && !args.help)) {
+        throw new PlanExecuteError("INVALID_ARGUMENT", usage());
+    }
     if (args.help || !command) {
         process.stdout.write(`${usage()}\n`);
         return;
-    }
-
-    const flags = command === "complete" ? ["_", "path", "root", "wp", "evidence"] : ["_", "path", "root"];
-    if (!["resolve", "next", "complete"].includes(command) || args._.length !== 1
-        || Object.keys(args).some((key) => !flags.includes(key))) {
-        throw new PlanExecuteError("INVALID_ARGUMENT", usage());
     }
     const repoRoot = path.resolve(args.root ?? process.cwd());
 
