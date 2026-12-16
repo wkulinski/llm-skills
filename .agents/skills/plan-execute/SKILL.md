@@ -47,7 +47,8 @@ Gdy użytkownik pyta np. „Które WP mogę wykonać tańszym modelem?” albo
 „Czy wystarczy obecny profil?”, odpowiedz tylko na pytanie. Przeczytaj wskazany
 plan lub ścieżkę z lokalnego wskaźnika i dokument, bez zapisu. Pomiń poniższy
 workflow wykonania, w tym komendy zapisujące wskaźnik. Nie zmieniaj planu,
-nie rozpoczynaj WP i nie deleguj pracy.
+nie rozpoczynaj WP i nie deleguj pracy. Jeżeli trwało planowanie, po poradzie
+nadal traktuj nowe wymagania jako zmiany planu aż do zlecenia realizacji.
 
 Dla wskazanego pakietu lub pozostałych WP uwzględnij opis trudności, zakres,
 kryteria i dostępne kontrole. Wskaż możliwie ekonomiczny wystarczający profil

@@ -20,9 +20,11 @@ procedur wykonawczych opisanych w poszczególnych skillach.
 - **Aktywna praca nad planem** — plan powstał albo jest zmieniany w bieżącej
   rozmowie, a użytkownik nie wydał jeszcze jawnego polecenia implementacji.
   Jawnym poleceniem implementacji jest wybór „rozpocznij implementację”,
-  wywołanie `$plan-execute`, jawne wskazanie `$code-implement` albo prośba o
-  wykonanie, kontynuację lub wznowienie planu albo jego WP zawierająca sygnał z
-  sekcji „Sygnały istniejącego planu”.
+  jawne wskazanie `$code-implement` albo zlecenie wykonania, kontynuacji lub
+  wznowienia planu lub jego WP, także przez `$plan-execute`.
+  Pytanie o dobór wykonawcy zachowuje aktywne planowanie, również gdy użytkownik
+  jawnie wywołuje `$plan-execute`. Kolejne wymaganie nadal trafia do `$task-plan`,
+  dopóki użytkownik nie zleci realizacji.
 
 ## Zasada pierwszeństwa
 
@@ -69,7 +71,9 @@ mały diff ani brak słowa „głęboki” nie uzasadniają przełączenia na qu
 
 ## Sygnały istniejącego planu
 
-Za sygnał wykonania istniejącego planu uznaj w szczególności:
+Najpierw ustal, czy użytkownik zleca wykonanie. Samo podanie ścieżki lub
+numeru WP w pytaniu o model służy wyłącznie wskazaniu zakresu porady.
+Przy zleceniu wykonania rozpoznaj istniejący plan na podstawie tych sygnałów:
 
 - wskazanie pliku planu albo kanonicznego planu zapisanej sesji;
 - odwołanie do `WP1`, `WP2`, `WP3` itd. lub „pierwszego niezakończonego WP”;
@@ -154,6 +158,7 @@ jasnego pytania — nie cichego pominięcia orkiestratora ani zmiany zakresu.
 | --- | --- | --- |
 | Przygotuj plan albo wykonaj jego critical review w ramach tworzenia | `$task-plan` | pozostaje planem, bez implementacji |
 | Formalnie zweryfikuj istniejący plan | `$task-plan` | walidacja struktury i statusu planu |
+| Zapytaj o model dla WP | `$plan-execute` | porada bez zmiany planu, wskaźnika i trybu pracy |
 | Wykonaj istniejący plan/WP | `$plan-execute` | wybrany WP → `$code-implement` |
 | Kontynuuj istniejący plan | `$plan-execute` | pierwszy niezakończony WP |
 | Zaimplementuj zmianę bez planu | `$code-implement` | implementacja i lekka weryfikacja |

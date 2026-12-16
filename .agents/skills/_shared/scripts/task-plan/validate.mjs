@@ -3,6 +3,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {isDeepStrictEqual} from "node:util";
 
 import {isMainModule} from "../is-main-module.mjs";
 import {assertRepositoryFilePath} from "../artifact-path.mjs";
@@ -126,8 +127,9 @@ export function validatePlanDocument(markdown, options = {}) {
         : new Map(extractPackages(options.previousBody ?? "").map(({id, body}) => [id, body]));
     if (previous) {
         const runtime = runtimeFields(parsed.body);
-        const required = options.previousBody === null || runtimeFields(options.previousBody).length > 0;
-        if ((required || runtime.length) && (runtime.length !== 1 || !isConcreteValue(runtime[0][1].trim()))) {
+        // Preserve inherited values on unrelated edits, including completion.
+        const changed = options.previousBody === null || !isDeepStrictEqual(runtime, runtimeFields(options.previousBody));
+        if (changed && (runtime.length !== 1 || !isConcreteValue(runtime[0]))) {
             errors.push("Execution environment requires one concrete Runtime.");
         }
     }
@@ -712,10 +714,17 @@ function validateNamedBullets(body) {
 
 export const VERIFICATION_SUBFIELDS = Object.freeze(["Durable tests", "One-off checks"]);
 
-export function parseStructuredVerification(body) {
+export function parseStructuredVerification(body, {legacy = false} = {}) {
     const values = new Map();
     const errors = [];
     const headers = realMatches(body, /^-[ \t]+Verification:[ \t]*(.*)$/gm);
+    // A legacy list may be indented as a whole. Only accept peers of Source.
+    if (legacy && !headers.length) {
+        const indent = realMatches(body, /^([ \t]*)-[ \t]+Source:/gm)[0]?.[1];
+        if (indent) {
+            headers.push(...realMatches(body, new RegExp(`^${indent}-[ \\t]+Verification:[ \\t]*(.*)$`, "gm")));
+        }
+    }
     const header = headers[0];
     if (headers.length > 1) {
         errors.push("Duplicate Verification field.");
@@ -724,7 +733,7 @@ export function parseStructuredVerification(body) {
         if (header && (/^v\d+$/i.test(header[1].trim()) || /^\s+-\s+(?:Durable tests|One-off checks):/u.test(body.slice(header.index + header[0].length)))) {
             errors.push("Invalid structured Verification header.");
         }
-        return {present: false, values, errors};
+        return {present: false, values, errors, inline: header?.[1].trim()};
     }
     const lines = body.slice(header.index + header[0].length).split(/\r?\n/).slice(1);
     for (const line of lines) {
@@ -753,12 +762,13 @@ export function parseStructuredVerification(body) {
 }
 
 function runtimeFields(body) {
-    return realMatches(extractSection(body, "Execution environment"), /^-[ \t]+Runtime:[ \t]*(.*)$/gm);
+    return realMatches(extractSection(body, "Execution environment"), /^-[ \t]+Runtime:[ \t]*(.*)$/gm)
+        .map(match => match[1].trim());
 }
 
 function validatePackage(packageRecord, previous) {
     const difficulty = parsePackageDifficulty(packageRecord.body);
-    const verification = parseStructuredVerification(packageRecord.body);
+    const verification = parseStructuredVerification(packageRecord.body, {legacy: !difficulty.present});
     const errors = [...difficulty.errors, ...verification.errors].map((message) => packageRecord.id + ": " + message);
     if (previous) {
         const before = previous.get(packageRecord.id);
@@ -768,7 +778,7 @@ function validatePackage(packageRecord, previous) {
         } else if (old?.present && !difficulty.present) {
             errors.push(packageRecord.id + " cannot remove Difficulty.");
         }
-        if (before && !verification.present && parseStructuredVerification(before).present) {
+        if (before && !verification.present && parseStructuredVerification(before, {legacy: !old.present}).present) {
             errors.push(packageRecord.id + " cannot downgrade Verification: v1.");
         }
     }
@@ -777,19 +787,22 @@ function validatePackage(packageRecord, previous) {
     }
     const values = new Map();
     for (const field of REQUIRED_PACKAGE_FIELDS) {
-        if (field === "Verification" && verification.present) {
-            continue;
+        let value;
+        if (field === "Verification") {
+            if (verification.present) {
+                continue;
+            }
+            value = verification.inline;
+        } else {
+            const match = difficulty.present
+                ? realMatches(packageRecord.body, new RegExp(`^-\\s+${escapeRegex(field)}:[ \\t]*(.*)$`, "gm"))[0]
+                : packageRecord.body.match(new RegExp(`^\\s*-\\s+${escapeRegex(field)}:\\s*(.*)$`, "m"));
+            value = match?.[1].trim();
         }
-        // Difficulty has a nested Verification score, not the WP's check.
-        // Keep legacy matching unchanged; new-format fields must be top-level.
-        const match = difficulty.present || field === "Verification"
-            ? realMatches(packageRecord.body, new RegExp(`^-\\s+${escapeRegex(field)}:[ \\t]*(.*)$`, "gm"))[0]
-            : packageRecord.body.match(new RegExp(`^\\s*-\\s+${escapeRegex(field)}:\\s*(.*)$`, "m"));
-        if (!match || match[1].trim() === "") {
+        if (!value) {
             errors.push(`${packageRecord.id} is missing non-empty field: ${field}.`);
             continue;
         }
-        const value = match[1].trim();
         values.set(field, value);
         if (ESSENTIAL_PACKAGE_FIELDS.has(field) && (isNone(value) || (field === "Verification" && !isConcreteValue(value)))) {
             errors.push(`${packageRecord.id} essential field ${field} cannot be none.`);
