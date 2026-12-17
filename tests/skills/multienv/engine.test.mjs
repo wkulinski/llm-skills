@@ -65,6 +65,39 @@ it("prepares and resolves through real Git with optional infrastructure disabled
     expect(resolution.payload.test_stack).toBe("stopped");
     expect(resolution.payload.next_wp).toBe(null);
 });
+it.each([
+    ["prepare", "online"], ["prepare", "offline"],
+    ["up", "online"], ["up", "offline"],
+])("%s rejects another issue's branch without environment metadata (%s)", async (command, access) => {
+    const root = repo(), worktree = path.join(root, ".worktree/i7");
+    const git = (...args) => execFileSync("git", ["-C", root, ...args]).toString().trim();
+    git("remote", "add", "origin", access === "online" ? repo() : path.join(root, "unavailable.git"));
+    git("worktree", "add", "-q", "-b", "issue/8-other", worktree, "HEAD");
+    const configuration = syntheticConfiguration({features: {dev: true}});
+    const engine = createEngine(configuration, {managementRoot: root, callerRoot: root});
+    const before = git("-C", worktree, "rev-parse", "HEAD");
+    await expect(engine.run(command, 7)).rejects.toThrow("worktree identity");
+    expect(git("-C", worktree, "rev-parse", "HEAD")).toBe(before);
+    expect(git("-C", worktree, "branch", "--show-current")).toBe("issue/8-other");
+    expect(engine.modules.registry.readRegistry(engine.paths).environments).toEqual([]);
+    expect(existsSync(path.join(worktree, "var/agent/env.json"))).toBe(false);
+});
+it("prepares an existing worktree offline without using stale refs or relaxing identity checks", async () => {
+    const root = repo(), remote = repo();
+    const git = (...args) => execFileSync("git", ["-C", root, ...args]).toString().trim();
+    git("remote", "add", "origin", remote);
+    const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root});
+    const {worktree} = await engine.run("prepare", 7, {branch: "issue/7-test"});
+    const before = git("-C", worktree, "rev-parse", "HEAD");
+    git("remote", "set-url", "origin", path.join(root, "unavailable.git"));
+    const result = await engine.run("prepare", 7);
+    expect(result.git_update).toMatchObject({fetch: "error", sync: "skipped", rebase: "skipped", reason: "fetch_failed",
+        continued: true, "base_sha": null, "head_before": before, "head_after": before});
+    expect(result.warnings).toContain(result.git_update.message);
+    await expect(engine.run("prepare", 7, {branch: "issue/7-other"})).rejects.toThrow("identity");
+    await expect(engine.run("prepare", 8, {branch: "issue/8-new"})).rejects.toThrow("fetch");
+    expect(git("worktree", "list")).not.toContain("issue/8-new");
+});
 it("admits only selected stack ports, retains owned bindings and propagates inspection failure", async () => {
     const configuration = syntheticConfiguration({features: {test: true}});
     const registry = {installationId: async () => "owner-a", readRegistry: () => ({}), findEnvironment: () => ({})};

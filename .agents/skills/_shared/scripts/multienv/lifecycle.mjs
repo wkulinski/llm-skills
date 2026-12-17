@@ -120,7 +120,9 @@ export function createLifecycle(dependencies, configuration) {
             branch = naming.branchName(issue, title);
             notifyEvent(notify, {step: "branch", branch, created: true});
         }
-        if (!configuration.matchesBranch(branch, issue)) { throw new Error("Branch does not match the configured issue branch template."); }
+        if (!configuration.matchesBranch(branch, issue)) {
+            throw new Error(`Invalid branch for issue ${issue}. Retry with --branch ${naming.branchName(issue, "topic")} or another matching name.`);
+        }
         const active = worktreeForBranch(paths, branch);
         if (active) {
             throw new Error(`Branch ${branch} is already checked out in ${active}.`);
@@ -540,7 +542,8 @@ export function createLifecycle(dependencies, configuration) {
     }
 
     async function moveChangesToWorktree(paths, worktree, issue, observe = async () => { return; }) {
-        let intent = registry.findEnvironment(registry.readRegistry(paths), issue)?.move;
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        let intent = environment?.move;
         if (intent && intent.stage !== "complete") {
             if (intent.worktree !== worktree) { throw new Error("Move target differs from recorded intent; stash preserved."); }
             // Recover the specific stash even if the process died before recording its SHA.
@@ -574,6 +577,7 @@ export function createLifecycle(dependencies, configuration) {
             if (matches.length !== 1) { throw new Error(`Cannot identify the move stash (token ${token}); both checkouts preserved.`); }
             intent = await registry.checkpointIntent(paths, issue, "move", {stash: matches[0], stage: "stashed"});
         }
+        validateExistingWorktree(paths.main, worktree, issue, environment);
         try { await git.stashApply(worktree, intent.stash); }
         catch (error) { throw new Error(`Cannot move changes to ${worktree}; stash ${intent.stash} preserved. Conflicting files: ${changedFiles(worktree).join(", ")}. ${String(error.stderr ?? "").trim()}`); }
         await observe("move:after-apply");
@@ -583,7 +587,7 @@ export function createLifecycle(dependencies, configuration) {
         return intent.files;
     }
 
-    async function finishCreation(paths, issue, worktree, intent, observe) {
+    async function finishCreation(paths, issue, worktree, intent, observe, gitSnapshot) {
         const entry = git.worktreeList(paths.main).find(item => samePath(item.path, worktree));
         if (!entry || entry.branch !== `refs/heads/${intent.branch}` || git.headOid(worktree) !== intent.head) {
             throw new Error(`Cannot confirm partial worktree ${worktree}; existing files preserved.`);
@@ -612,7 +616,11 @@ export function createLifecycle(dependencies, configuration) {
         const missing = [...managed.keys()].filter(relative => !existsSync(path.join(worktree, relative)));
         if (missing.length) { await exec("git", ["checkout-index", "-z", "--stdin"], {cwd: worktree, input: `${missing.join("\0")}\0`}); }
         await observe("creation:after-checkout");
-        restoreIssueUpstream(paths.main, intent);
+        // A checkout created from a pinned SHA needs tracking only at creation.
+        if (intent.source === `origin/${intent.branch}` && gitSnapshot?.refs.has(`refs/remotes/${intent.source}`)
+            && !git.tracksOwnRemoteBranch(paths.main, intent.branch)) {
+            git.git(paths.main, "branch", `--set-upstream-to=${intent.source}`, intent.branch);
+        }
         await registry.checkpointIntent(paths, issue, "creation", {stage: "complete"});
     }
 
@@ -628,9 +636,14 @@ export function createLifecycle(dependencies, configuration) {
 
     async function createEnvironment(paths, issue, options, notify = () => null) {
         const worktree = worktreePath(paths, issue), observe = options.observe ?? (async () => { return; });
-        let intent = registry.findEnvironment(registry.readRegistry(paths), issue)?.creation;
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        let intent = environment?.creation;
+        const assigned = environment?.branch ?? intent?.branch;
+        if (assigned && options.branch && assigned !== options.branch) {
+            throw new Error(`Worktree identity mismatch: issue ${issue} is assigned to ${assigned}.`);
+        }
         if (existsSync(worktree) && (!intent || intent.stage === "complete")) { throw new Error(`Worktree ${worktree} already exists.`); }
-        const resolved = intent && intent.stage !== "complete" ? resumedBranch(paths, intent) : await resolveBranch(paths, issue, options, notify);
+        const resolved = intent && intent.stage !== "complete" ? resumedBranch(paths, intent) : await resolveBranch(paths, issue, {...options, branch: assigned ?? options.branch}, notify);
         if (!intent || intent.stage === "complete") {
             intent = await registry.checkpointIntent(paths, issue, "creation", {stage: "intent", setupComplete: false, worktree, branch: resolved.branch, source: resolved.target, head: resolved.head ?? git.git(paths.main, "rev-parse", resolved.target)});
         }
@@ -643,47 +656,70 @@ export function createLifecycle(dependencies, configuration) {
             await exec("git", args, {cwd: paths.main});
             await observe("creation:after-worktree");
         }
-        restoreIssueUpstream(paths.main, intent);
-        await finishCreation(paths, issue, worktree, intent, observe);
+        await finishCreation(paths, issue, worktree, intent, observe, options.gitSnapshot);
         if (options.updateGit) { await options.updateGit(worktree, resolved.branch, resolved.kind); }
+        await prepareWorkspace(paths, issue, worktree, resolved.branch);
         const moved = options.moveChanges ? await moveChangesToWorktree(paths, worktree, issue, observe) : [];
         if (capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
-        await commands.prepareWorkspace({paths, worktree, issue});
         await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true});
         return {metadata: resolved, worktree, moved};
     }
 
-    function restoreIssueUpstream(main, intent) {
-    // A pinned SHA start point sets no upstream; restore the tracking a remote-only branch had before.
-        if (intent.source?.startsWith("origin/") && !git.tracksOwnRemoteBranch(main, intent.branch) && git.remoteHead(main, intent.branch)) {
-            git.git(main, "branch", `--set-upstream-to=${intent.source}`, intent.branch);
+    async function prepareWorkspace(paths, issue, worktree, branch) {
+        await commands.prepareWorkspace({paths, worktree, issue});
+        // Project commands can switch or detach HEAD outside the issue lock.
+        if (worktreeBranch(worktree) !== branch) {
+            throw new Error(`Branch changed during preparation. Switch back to ${branch} in ${worktree} and retry.`);
         }
     }
 
-    function validateExistingWorktree(main, worktree, environment, requestedBranch) {
+    function validateExistingWorktree(main, worktree, issue, environment, requestedBranch) {
         const entry = git.worktreeList(main).find(item => samePath(item.path, worktree));
-        if (!entry || entry.branch !== `refs/heads/${worktreeBranch(worktree)}` || environment?.branch && entry.branch !== `refs/heads/${environment.branch}`) { throw new Error(`Directory ${worktree} is not a registered issue worktree; files preserved.`); }
+        if (!entry || lstatSync(worktree).isSymbolicLink() || !existsSync(path.join(worktree, ".git"))) {
+            throw new Error(`Directory ${worktree} is not a registered issue worktree; files preserved.`);
+        }
         const branch = worktreeBranch(worktree);
-        if (!branch || requestedBranch && requestedBranch !== branch || environment?.worktree && path.resolve(environment.worktree) !== worktree) {
-            throw new Error("Existing worktree identity does not match the requested issue branch.");
+        const description = readEnvJson(worktree);
+        const assigned = environment?.branch ?? environment?.creation?.branch ?? description.branch;
+        if (environment?.worktree && path.resolve(environment.worktree) !== worktree
+            || description.issue !== undefined && description.issue !== issue
+            || description.worktree !== undefined && description.worktree !== worktree
+            || description.branch && description.branch !== assigned) {
+            throw new Error(`Inconsistent worktree identity for issue ${issue} in ${worktree}. Files preserved.`);
+        }
+        if (!branch || !configuration.matchesBranch(branch, issue) || assigned && branch !== assigned) {
+            const owner = naming.issueFromBranch(branch);
+            const current = branch ? `branch ${branch}${owner ? ` (issue ${owner})` : ""}` : "detached HEAD";
+            const hint = assigned && configuration.matchesBranch(assigned, issue)
+                ? `Switch back to ${assigned} in ${worktree}.`
+                : `In ${worktree}, use a branch matching ${configuration.git.branchName}, for example ${naming.branchName(issue, "topic")}.`;
+            throw new Error(`Existing worktree identity conflict for issue ${issue}: ${current}. ${hint}`);
+        }
+        if (entry.branch !== `refs/heads/${branch}` || requestedBranch && requestedBranch !== branch) {
+            throw new Error(`Worktree identity mismatch in ${worktree}. Expected ${branch} for issue ${issue}.`);
         }
         return branch;
     }
 
     async function existingWorktree(paths, worktree, issue, options) {
         const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
-        if (lstatSync(worktree).isSymbolicLink()) { throw new Error("Worktree path is a symlink; files preserved."); }
+        const branch = validateExistingWorktree(paths.main, worktree, issue, environment, options.branch);
         const intent = environment?.creation;
-        if (intent && intent.stage !== "complete") { await finishCreation(paths, issue, worktree, intent, options.observe ?? (async () => { return; })); }
-        const branch = validateExistingWorktree(paths.main, worktree, environment, options.branch);
-        if (intent) { restoreIssueUpstream(paths.main, intent); }
+        if (intent && intent.stage !== "complete") {
+            await finishCreation(paths, issue, worktree, intent, options.observe ?? (async () => { return; }), options.gitSnapshot);
+        }
         if (options.updateGit) { await options.updateGit(worktree, branch); }
         if (!environment?.runtimeMode) { await restoreEnvironmentDescription(paths, worktree, issue); }
         if (intent && !intent.setupComplete) {
             if (capabilities.plans) { plans.movePlansToWorktree(paths.main, worktree, issue, relative => git.isTracked(paths.main, relative)); }
         }
-        await commands.prepareWorkspace({paths, worktree, issue});
+        await prepareWorkspace(paths, issue, worktree, branch);
         if (intent && !intent.setupComplete) { await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true}); }
+        // A manual worktree has no creation record to pin the destination if stash is interrupted.
+        if (options.moveChanges && !environment?.branch && !intent) {
+            await registry.upsertEnvironment(paths, {issue, worktree, branch});
+        }
+        return branch;
     }
 
     function mainDirtyHint(issue, worktree, dirty) {
@@ -714,9 +750,15 @@ export function createLifecycle(dependencies, configuration) {
         let branch = null, worktree = null;
         let currentSnapshot;
         try {
-            return await callback(paths, issueValue, {...options, gitPreflight: async () => {
+            const response = await callback(paths, issueValue, {...options, gitPreflight: async () => {
                 try {
-                    const snapshot = await phase("git-fetch", () => git.fetchSnapshot(paths.main));
+                    const allowOffline = existsSync(worktreePath(paths, issueValue));
+                    const snapshot = await phase("git-fetch", () => git.fetchSnapshot(paths.main, {allowOffline}));
+                    if (snapshot.code) {
+                        result.fetch = "error";
+                        currentSnapshot = null;
+                        return null;
+                    }
                     currentSnapshot = snapshot;
                     result.fetch = "ok"; result.base_sha = snapshot.base;
                     return snapshot;
@@ -725,6 +767,10 @@ export function createLifecycle(dependencies, configuration) {
                 worktree = root; branch = name;
                 await phase("git-update", () => git.updateIssueBranch(root, currentSnapshot, name, result, kind));
             }, gitResult: result}, notify);
+            if (result.reason === "remote_diverged" || result.reason === "fetch_failed") {
+                response.warnings.push(result.message);
+            }
+            return response;
         } catch (error) {
             if (!result.continued && result.sync === "not_needed") { result.sync = "error"; }
             if (!result.continued) { result.message = `Branch update stopped: ${error.message}`; }
@@ -751,13 +797,9 @@ export function createLifecycle(dependencies, configuration) {
             let branch;
             let moved = [];
             if (existsSync(worktree)) {
-                await existingWorktree(paths, worktree, issue, options);
+                branch = await existingWorktree(paths, worktree, issue, options);
                 const restored = registry.findEnvironment(registry.readRegistry(paths), issue);
                 if (restored && !purePrepared(restored) && (restored.runtimeMode || restored.infrastructureAttempted || restored.activation || restored.removal)) { throw prepareInfrastructureEnabled(issue); }
-                branch = worktreeBranch(worktree);
-                if (!branch) {
-                    throw new Error("Existing worktree is detached; refusing to reuse it.");
-                }
                 if (options.moveChanges) {
                     moved = await moveChangesToWorktree(paths, worktree, issue, options.observe);
                 }
@@ -800,11 +842,7 @@ export function createLifecycle(dependencies, configuration) {
             let resolved;
             let moved = [];
             if (existsSync(worktree)) {
-                await existingWorktree(paths, worktree, issue, options);
-                const branch = worktreeBranch(worktree);
-                if (!branch) {
-                    throw new Error("Existing worktree is detached; refusing to reuse it.");
-                }
+                const branch = await existingWorktree(paths, worktree, issue, options);
                 resolved = {branch, target: branch, warnings: [], created: false};
                 if (options.moveChanges) {
                     moved = await moveChangesToWorktree(paths, worktree, issue, options.observe);
@@ -1014,9 +1052,20 @@ export function createLifecycle(dependencies, configuration) {
         if (configuration.features.cmm) { return dependencies.cmm.deleteIndex(...args); }
     }
 
+    function checkRemovalWorktree(paths, issue, worktree) {
+        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        // An approved removal may already have removed .git. Its checkpoint
+        // and remaining directory evidence govern resumption.
+        if (!environment?.removal && existsSync(worktree)) {
+            try { validateExistingWorktree(paths.main, worktree, issue, environment); }
+            catch (error) { error.code = "DESTROY_SAFETY_REFUSAL"; throw error; }
+        }
+        return environment;
+    }
+
     async function destroyLocked(paths, issue, options, log) {
         const worktree = worktreePath(paths, issue), config = runtimeConfig(paths);
-        const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
+        const environment = checkRemovalWorktree(paths, issue, worktree);
         const offline = removalIsOffline(environment);
         const installationId = await registry.installationId(paths);
         const errors = [], owned = [];
@@ -1076,6 +1125,8 @@ export function createLifecycle(dependencies, configuration) {
 
     async function destroy(paths, issueValue, options = {}) {
         const issue = naming.assertIssue(issueValue);
+        // Reject a wrong branch before stopping tools. Recheck under the issue lock.
+        if (capabilities.indexing) { checkRemovalWorktree(paths, issue, worktreePath(paths, issue)); }
         const remove = () => withLock(registry.issueLock(paths, issue), "exclusive", async () => {
             const log = ensureBuildLog(paths, issue);
             return destroyLocked(paths, issue, options, log);
@@ -1137,7 +1188,7 @@ export function createLifecycle(dependencies, configuration) {
             if (!existsSync(worktree)) {
                 throw new Error(`Environment ${issue} does not exist.`);
             }
-            validateExistingWorktree(paths.main, worktree, environment);
+            validateExistingWorktree(paths.main, worktree, issue, environment);
             const config = runtimeConfig(paths, {activation: true});
             const log = ensureBuildLog(paths, issue);
             const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
@@ -1215,6 +1266,7 @@ export function createLifecycle(dependencies, configuration) {
         const saved = environment.initialization?.test;
         if (saved?.status !== "ready" || !saved.composeFingerprint) { return {current: false, reason: "unconfirmed-configuration"}; }
         try {
+            validateExistingWorktree(paths.main, worktreePath(paths, issue), issue, environment);
             const fingerprint = await docker.environmentFingerprint(environment.worktree, issue, "test", runtimeConfig(paths).tailscaleEnabled, environment.runtimeResources?.test);
             if (!sameFingerprint(saved.composeFingerprint, fingerprint)) { return {current: false, reason: "configuration-changed"}; }
             await assertTestProjectOwned(issue, state.installationId, environment);
@@ -1301,7 +1353,7 @@ export function createLifecycle(dependencies, configuration) {
             || (environment.projectBase !== undefined && environment.projectBase !== projectBase)) {
             throw new Error(`Worktree identity for environment ${issue} does not match the registry. Run ${launch(`prepare ${issue}`)} from the managing checkout to prepare a missing worktree.`);
         }
-        const branch = validateExistingWorktree(paths.main, worktree, environment);
+        const branch = validateExistingWorktree(paths.main, worktree, issue, environment);
         if (identity.branch !== branch) { throw new Error("Worktree branch does not match its saved identity."); }
         if (environment.removal) { throw new Error(`Environment ${issue} has an unfinished removal.`); }
         return environment;
@@ -1425,7 +1477,7 @@ export function createLifecycle(dependencies, configuration) {
                 const worktree = worktreePath(paths, issue);
                 if (existsSync(worktree)) {
                     if (lstatSync(worktree).isSymbolicLink()) { throw new Error("Worktree path is a symlink; files preserved."); }
-                    validateExistingWorktree(paths.main, worktree, registry.findEnvironment(registry.readRegistry(paths), issue));
+                    validateExistingWorktree(paths.main, worktree, issue, registry.findEnvironment(registry.readRegistry(paths), issue));
                 }
                 return testReadiness(paths, issue);
             });
@@ -1532,7 +1584,7 @@ export function createLifecycle(dependencies, configuration) {
         const plan = capabilities.plans ? candidatePlan(worktree, paths.main, issue) : {plan: null, plans: [], next_wp: null, planTimestamp: 0};
         const status = await candidateStatus(paths, environment, worktree);
         const commitTimestamp = existsSync(worktree) ? git.lastCommitTime(worktree, "HEAD") : 0;
-        const branch = environment.branch ?? (existsSync(worktree) ? worktreeBranch(worktree) : null);
+        const branch = existsSync(path.join(worktree, ".git")) ? worktreeBranch(worktree) : environment.branch ?? null;
         return {
             issue,
             title: await optionalGitHub(() => issueTitle(paths, issue), warnings),
@@ -1595,27 +1647,27 @@ export function createLifecycle(dependencies, configuration) {
 
     async function resolve(paths, issueValue = null, options = {}) {
         const context = await resolveContext(paths, issueValue);
+        let candidate;
         if (issueValue !== null) {
             const issue = naming.assertIssue(issueValue);
-            const environment = registry.findEnvironment(registry.readRegistry(paths), issue);
-            if (!environment) {
+            candidate = context.candidates.find(entry => entry.issue === issue);
+            if (!candidate) {
                 return {exitCode: 1, payload: {issue, environment: "missing", ...withCleanup({main_dirty: context.dirty}, context.cleanup, context.warnings)}};
             }
-            const candidate = context.candidates.find(entry => entry.issue === issue);
-            return {exitCode: 0, payload: withCleanup({...candidate, main_dirty: context.dirty}, context.cleanup, context.warnings)};
+        } else {
+            const selection = selectResolution({candidates: context.candidates, environments: context.candidates,
+                cwd: dependencies.callerRoot, withPlan: options.withPlan});
+            if (selection.ambiguous) {
+                return {exitCode: 1, payload: withCleanup({ambiguous: true, candidates: selection.candidates, main_dirty: context.dirty}, context.cleanup, context.warnings)};
+            }
+            candidate = selection.candidates[0];
         }
-        const environments = registry.readRegistry(paths).environments.map(environment => ({
-            issue: environment.issue,
-            worktree: environment.worktree ?? worktreePath(paths, environment.issue),
-        }));
-        const selection = selectResolution({candidates: context.candidates, environments, cwd: dependencies.callerRoot, withPlan: options.withPlan});
-        if (!selection.ambiguous) {
-            return {exitCode: 0, payload: withCleanup({...selection.candidates[0], main_dirty: context.dirty}, context.cleanup, context.warnings)};
+        // Only a selected worktree must be usable. Keep diagnostic listings available.
+        if (candidate.environment !== "missing") {
+            const environment = registry.findEnvironment(registry.readRegistry(paths), candidate.issue);
+            candidate.branch = validateExistingWorktree(paths.main, worktreePath(paths, candidate.issue), candidate.issue, environment);
         }
-        return {
-            exitCode: 1,
-            payload: withCleanup({ambiguous: true, candidates: selection.candidates, main_dirty: context.dirty}, context.cleanup, context.warnings),
-        };
+        return {exitCode: 0, payload: withCleanup({...candidate, main_dirty: context.dirty}, context.cleanup, context.warnings)};
     }
 
     async function list(paths) {

@@ -85,23 +85,28 @@ describe("safe issue branch update", () => {
         expect(result.message).toContain("remote issue branch has newer commits");
         expect(result.message).not.toContain("force-with-lease");
     });
-    it("rejects remote divergence before considering dirty files", async () => {
+    it("reports divergence and preserves uncommitted files", async () => {
         const f = fixture();
         f.commit(f.issue, "local", "local\n");
         f.commit(f.main, "remote", "remote\n");
         git(f.main, "push", "origin", `HEAD:refs/heads/${f.branch}`);
         writeFileSync(path.join(f.issue, "untracked"), "preserve\n");
         const before = headOid(f.issue), status = git(f.issue, "status", "--porcelain");
-        await expect(f.update()).rejects.toThrow("diverged");
+        const result = await f.update();
+        expect(result).toMatchObject({sync: "skipped", rebase: "skipped", reason: "remote_diverged", continued: true,
+            files: ["untracked"], "head_after": before, "force_with_lease_may_be_needed": true});
+        expect(result.message).toContain("diverged");
         expect(headOid(f.issue)).toBe(before); expect(git(f.issue, "status", "--porcelain")).toBe(status);
     });
-    it("rejects a new unmatched remote commit after a previous local rebase", async () => {
+    it("keeps a clean branch unchanged with a new unmatched remote commit after a previous local rebase", async () => {
         const f = fixture(); f.commit(f.issue, "feature", "feature\n"); f.publish();
         f.advance(); await f.update();
         git(f.main, "checkout", "-b", "remote-writer", `origin/${f.branch}`);
         f.commit(f.main, "remote-extra", "new remote work\n"); git(f.main, "push", "origin", `HEAD:${f.branch}`);
         const before = headOid(f.issue);
-        await expect(f.update()).rejects.toThrow("diverged"); expect(headOid(f.issue)).toBe(before);
+        expect(await f.update()).toMatchObject({sync: "skipped", rebase: "skipped", reason: "remote_diverged", continued: true});
+        expect(headOid(f.issue)).toBe(before);
+        expect(git(f.issue, "status", "--porcelain")).toBe("");
     });
     it("skips cumulative squash integration of two overlapping commits", async () => {
         const f = fixture();
@@ -138,6 +143,17 @@ describe("safe issue branch update", () => {
         expect((await f.update()).force_with_lease_may_be_needed).toBe(true);
         git(f.main, "push", "origin", "--delete", f.branch);
         expect((await f.update()).force_with_lease_may_be_needed).toBe(false);
+    });
+    it("stops on unresolved index entries even without an operation marker", async () => {
+        const f = fixture();
+        writeFileSync(path.join(f.issue, "shared"), "stashed\n");
+        git(f.issue, "stash", "push");
+        const before = f.commit(f.issue, "shared", "conflict\n");
+        expect(() => git(f.issue, "stash", "apply")).toThrow();
+        expect(operationState(f.issue)).toEqual([]);
+        await expect(f.update()).rejects.toThrow("unmerged files");
+        expect(headOid(f.issue)).toBe(before);
+        expect(git(f.issue, "status", "--porcelain")).toBe("UU shared");
     });
     it("does not use stale tracking refs after fetch fails", async () => {
         const f = fixture(), before = headOid(f.issue);

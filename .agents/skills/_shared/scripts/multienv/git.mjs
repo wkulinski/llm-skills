@@ -131,7 +131,7 @@ export function createGit(dependencies, configuration) {
     }
 
     function currentBranch(root) {
-        return gitOptional(root, "symbolic-ref", "--quiet", "--short", "HEAD");
+        return gitOptional(root, "symbolic-ref", "--quiet", "HEAD")?.replace(/^refs\/heads\//, "") ?? null;
     }
 
     function branchExists(root, branch) {
@@ -219,8 +219,13 @@ export function createGit(dependencies, configuration) {
     }
 
     // Read all tracking refs in one successful query: absence is distinct from a Git error.
-    async function fetchSnapshot(root) {
-        await exec("git", ["fetch", "--prune", "origin"], {cwd: root});
+    async function fetchSnapshot(root, {allowOffline = false} = {}) {
+        const {code} = await exec("git", ["fetch", "--prune", "origin"], {cwd: root, allowFailure: allowOffline});
+        if (code !== 0) {
+            // Preserve the failed phase in the progress log. Signal exits must stop setup.
+            if (allowOffline && code > 0 && code <= 128) { return {code}; }
+            throw new Error(`git fetch failed (${code}).`);
+        }
         const refs = new Map(git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/origin/")
             .split("\n").filter(Boolean).map(line => line.split(" ")));
         const base = refs.get(`refs/remotes/${configuration.baseRef}`);
@@ -245,8 +250,8 @@ export function createGit(dependencies, configuration) {
 
     /** Caller owns the issue lease throughout checkout, update and subsequent setup. */
     async function updateIssueBranch(root, snapshot, branch, result, kind = "local") {
-        const remote = snapshot.refs.get(`refs/remotes/origin/${branch}`) ?? null;
-        const base = snapshot.base;
+        const remote = snapshot?.refs.get(`refs/remotes/origin/${branch}`) ?? null;
+        const base = snapshot?.base ?? null;
         Object.assign(result, {"head_before": headOid(root)});
         Object.assign(result, {"head_after": result.head_before});
         Object.assign(result, {"base_sha": base});
@@ -254,10 +259,16 @@ export function createGit(dependencies, configuration) {
         try {
             const operations = operationState(root);
             if (operations.length) { fail("git_operation_in_progress", `Existing Git operation: ${operations.join(", ")}. Nothing was aborted.`); }
-            const forward = inspectIssueHistory(root, base, result.head_before, remote, result, fail);
-            result.files = statusEntries(root).map(line => line.slice(3));
-            if (result.files.length) {
-                Object.assign(result, {sync: "skipped", rebase: "skipped", reason: "dirty_worktree"});
+            const entries = statusEntries(root);
+            result.files = entries.map(line => line.slice(3));
+            if (entries.some(line => /^(DD|AU|UD|UA|DU|AA|UU) /.test(line))) {
+                fail("unmerged_files", "Resolve unmerged files before continuing setup.");
+            }
+            const forward = snapshot && inspectIssueHistory(root, base, result.head_before, remote, result, fail);
+            if (!snapshot) { result.reason = "fetch_failed"; }
+            else if (result.files.length && result.reason !== "remote_diverged") { result.reason = "dirty_worktree"; }
+            if (!snapshot || result.files.length || result.reason === "remote_diverged") {
+                Object.assign(result, {sync: "skipped", rebase: "skipped"});
             } else {
                 await syncAndRebase(root, base, remote, forward, kind, result, fail);
             }
@@ -283,7 +294,8 @@ export function createGit(dependencies, configuration) {
         if (isAncestor(root, remote, local)) { return false; }
         const patches = git(root, "cherry", local, remote);
         if (patches.split("\n").some(line => line.startsWith("+"))) {
-            fail("remote_diverged", "Local and remote issue histories diverged; reconcile them manually.");
+            result.reason = "remote_diverged";
+            return false;
         }
         result.reason = "remote_patches_present";
         return false;
@@ -320,9 +332,15 @@ export function createGit(dependencies, configuration) {
         Object.assign(result, {"head_after": head});
         Object.assign(result, {"force_with_lease_may_be_needed": leaseMayBeNeeded});
         result.continued = true;
-        result.message = result.reason === "dirty_worktree"
-            ? `Branch update skipped: uncommitted files${forward ? "; the remote issue branch has newer commits" : ""}. Setup continues.`
-            : `Branch sync: ${result.sync}; rebase: ${result.rebase}${result.rebase === "skipped" ? ` (${result.reason})` : ""}. Setup continues.`;
+        if (result.reason === "fetch_failed") {
+            result.message = "Git fetch failed. Setup continues with the local branch without using stale remote refs.";
+        } else if (result.reason === "remote_diverged") {
+            result.message = "Local and remote issue histories diverged. Setup continues with the local branch. Review remote commits before pushing.";
+        } else if (result.reason === "dirty_worktree") {
+            result.message = `Branch update skipped: uncommitted files${forward ? "; the remote issue branch has newer commits" : ""}. Setup continues.`;
+        } else {
+            result.message = `Branch sync: ${result.sync}; rebase: ${result.rebase}${result.rebase === "skipped" ? ` (${result.reason})` : ""}. Setup continues.`;
+        }
         if (leaseMayBeNeeded) { result.message += " A later push may require explicit --force-with-lease."; }
     }
 

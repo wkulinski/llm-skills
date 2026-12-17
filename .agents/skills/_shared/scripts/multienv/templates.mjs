@@ -160,7 +160,13 @@ export function createTemplates(dependencies, configuration) {
     }
 
     async function buildForIssue(paths, issue, notify, {branch} = {}) {
-        const commit = dependencies.git.issueCommit(paths.main, configuration.assertIssue(issue), branch);
+        const number = configuration.assertIssue(issue);
+        const environment = dependencies.registry.findEnvironment(readRegistry(paths), number);
+        const assigned = environment?.branch ?? environment?.creation?.branch;
+        if (assigned && branch && branch !== assigned) {
+            throw new Error(`Issue ${number} is assigned to ${assigned}. Omit --branch or select the assigned branch.`);
+        }
+        const commit = dependencies.git.issueCommit(paths.main, number, assigned ?? branch);
         const templates = [];
         for (const kind of ["dev", "test"].filter(kind => configuration.templates.kinds[kind])) {
             templates.push(await buildTemplate(paths, commit, kind, notify));

@@ -397,9 +397,8 @@ function namingPolicy(data) {
         const match = aliasPattern.exec(value); if (!match) { return null; }
         try { return assertIssue(match[1]); } catch { return null; }
     };
-    const matchesBranch = (branch, issue) => {
-        const match = branchPattern.exec(branch); return Boolean(match && match[1] === String(assertIssue(issue)));
-    };
+    const issueFromBranch = branch => branchPattern.exec(branch)?.[1] ?? null;
+    const matchesBranch = (branch, issue) => issueFromBranch(branch) === String(assertIssue(issue));
     const migrations = data.migrationPaths.map(pattern => new RegExp(pattern));
     const isMigrationPath = file => migrations.some(pattern => pattern.test(file));
     const migrationChanges = diff => {
@@ -420,7 +419,7 @@ function namingPolicy(data) {
         return data.workspace.environmentFiles.map(file => ({path: file.path, content: renderTemplate(file.template, values)}));
     };
     return {assertIssue, envAlias, projectBase, projectName, portFor, ports, branchSlug, branchName: (issue, title) => renderTemplate(data.git.branchName, {issue: assertIssue(issue), slug: branchSlug(title)}),
-        matchesBranch, issueFromAlias, localAddress: issue => data.names.localAddress ? address(data.names.localAddress, issue) : null, tailnetAddress: (nodeName, issue) => {
+        matchesBranch, issueFromBranch, issueFromAlias, localAddress: issue => data.names.localAddress ? address(data.names.localAddress, issue) : null, tailnetAddress: (nodeName, issue) => {
             if (!nodeName) { throw new Error("Tailnet node name is required."); } return address(data.names.tailnetAddress, issue, nodeName);
         }, templateVolumeName, targetsTemplateProcess, isMigrationPath, migrationChanges, environmentFile};
 }

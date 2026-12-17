@@ -122,6 +122,21 @@ Przy `ambiguous` przedstaw kandydatów i poproś o wybór, bez zgadywania. Kolej
 operacje wykonuj w zwróconym `worktree` i respektuj lokalną procedurę inicjalizacji
 kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
 
+## Powiązanie issue z gałęzią
+
+Każde issue ma jedno zarządzane worktree i jedną przypisaną gałąź.
+Katalog i gałąź muszą odpowiadać temu samemu numerowi issue według
+`names.envAlias` i `git.branchName`. Przy pierwszym `prepare` lub `up` można
+zarejestrować istniejące worktree utworzone ręcznie w Git. Jeśli worktree
+jeszcze nie istnieje i pasuje kilka gałęzi, wybierz jedną przez `--branch`.
+
+Po rejestracji samo istnienie innych gałęzi nie przeszkadza w pracy.
+Przełączenie na inną gałąź, nawet tego samego issue, zatrzymuje wybór
+worktree przez `resolve` i aktywację. `--branch` nie zmienia przypisania.
+Wskaż użytkownikowi katalog i przypisaną gałąź, aby mógł na nią wrócić.
+Nie przełączaj ani nie zmieniaj nazw gałęzi automatycznie.
+Do diagnostyki użyj `ls`, które pokazuje aktualną gałąź.
+
 ## Przygotowanie i aktywacja
 
 - Praca bez infrastruktury oznacza `prepare <issue>` i stan `prepared`.
@@ -147,6 +162,13 @@ kontekstu. Samo rozstrzygnięcie katalogu nie uruchamia środowiska.
   zdalnej i wykonać rebase na `git.baseRef`. Rebase może zmienić historię
   wypchniętej gałęzi. Pole `git_update.force_with_lease_may_be_needed`
   sygnalizuje możliwą potrzebę późniejszego `push --force-with-lease`.
+- W istniejącym worktree `prepare` i `up` pomijają synchronizację i rebase,
+  gdy są lokalne zmiany, historie gałęzi się rozeszły (`remote_diverged`)
+  lub pobranie z `origin` się nie powiodło (`fetch_failed`). W dwóch ostatnich
+  przypadkach zwracają ostrzeżenie i kontynuują pracę na przypisanej gałęzi.
+  Utworzenie worktree wymaga udanego pobrania. Przygotowanie bazy DEV wymaga
+  lokalnej referencji `git.baseRef`. Nierozwiązane konflikty i trwające
+  operacje Git zatrzymują pracę.
 - Po każdym `prepare` i `up` przekaż wynik `git_update`: rezultat pobrania,
   synchronizacji gałęzi, ostrzeżenia i powód zatrzymania. Raportuj go także, gdy
   późniejszy etap zakończył się błędem. Nie przedstawiaj błędu pobrania jako
@@ -181,7 +203,8 @@ jeszcze jawnego `up` lub `test-start`. W trybie dry-run proxy pomija start.
 ## Szablony bazy
 
 `template build <issue>` wybiera commit dla gałęzi issue i publikuje szablony
-zadeklarowanych rodzajów. Przy kilku pasujących gałęziach użyj
+zadeklarowanych rodzajów. Dla zarejestrowanego środowiska obowiązuje przypisana
+gałąź. Przed rejestracją przy kilku pasujących gałęziach użyj
 `template build <issue> --branch <name>`. Obraz PostgreSQL, kod i dane pochodzą
 ze wspólnego przodka wybranej gałęzi i bazy. Bez `seedComposeFile` Compose
 używa tylko generowanego modelu bazy. Ścieżka tekstowa wskazuje dodatkowy plik
