@@ -276,6 +276,25 @@ it.each(["exec", "run", "up"])("starts TEST on first %s after DEV up, while prep
     expect(f.record().runtimeMode).toBe("full");
 });
 
+it("refuses DEV and TEST on a different branch of the same issue before changing shared state", async () => {
+    const f = await projectRuntime({hooks: {module: "project-hooks.mjs"}, commands: [{id: "start-services", operation: "testDependencies", mode: "hook", hook: "startServices", completion: "Services start.", resume: "Repeat start."}]});
+    writeFileSync(path.join(f.root, "project-hooks.mjs"), 'export async function startServices({compose}) { await compose(["up", "-d"]); }');
+    await f.prepare();
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    await f.engine.run("up", 7);
+    const run = () => engine.run("compose", "test", ["exec", "-T", "app", "true"]);
+    await run();
+    expect((await f.engine.run("testReadiness", 7)).current).toBe(true);
+    git(f.worktree, "switch", "-c", "issue/7-second");
+    await expect(engine.run("guardRuntime", "dev")).rejects.toThrow("issue/7-test");
+    await expect(engine.run("up", 7)).rejects.toThrow("issue/7-test");
+    await expect(run()).rejects.toThrow("issue/7-test");
+    expect((await engine.run("testReadiness", 7)).current).toBe(false);
+    expect(f.record().branch).toBe("issue/7-test");
+    git(f.worktree, "switch", "issue/7-test");
+    expect(await engine.run("testStart", 7, {ifNeeded: true})).toMatchObject({reused: true});
+});
+
 it("keeps prepared DEV/TEST disabled, leaves stopped TEST alone on inspection, and starts it on demand for exec", async () => {
     const f = await projectRuntime({hooks: {module: "project-hooks.mjs"}, commands: [{id: "start-services", operation: "testDependencies", mode: "hook", hook: "startServices", completion: "Services start.", resume: "Repeat start."}]});
     writeFileSync(path.join(f.root, "project-hooks.mjs"), 'export async function startServices({compose}) { await compose(["up", "-d"]); }');
