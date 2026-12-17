@@ -3,7 +3,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {resolveAgentTool} from "./agent-runtime.mjs";
 import {applicationNetwork, assertApplicationConnection, databaseBinding} from "./postgresql.mjs";
-import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
+import {privateComposeNetworks, privateVolumesForActivation} from "./teardown.mjs";
 
 const operationKind = {devDependencies: "dev", testDependencies: "test", migrateDatabase: "dev"};
 
@@ -43,7 +43,7 @@ function checkStack(configuration, model, issue, kind, description) {
         throw new Error(`${description} application service requires environment variable "${binding.application.passwordEnvironment}".`);
     }
     applicationNetwork(application, model.services[binding.service]);
-    privateComposeVolumes(configuration, model, issue, kind, description);
+    privateVolumesForActivation(configuration, model, issue, kind, description);
     privateComposeNetworks(configuration, model, issue, kind, description);
 }
 

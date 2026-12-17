@@ -9,7 +9,7 @@ import {templatePasswordKeys, composeOperation, composeSelection, composeInvocat
 import {renderTemplate} from "./config.mjs";
 import {assertVolumePurposes, applicationConnection, applicationNetwork, assertApplicationConnection, databaseBinding, databaseDeclaration, databaseMountMatches} from "./postgresql.mjs";
 import {isComposePortConflict} from "./compose.mjs";
-import {privateComposeNetworks, privateComposeVolumes} from "./teardown.mjs";
+import {privateComposeNetworks, privateComposeVolumes, privateVolumesForActivation} from "./teardown.mjs";
 
 export function createDocker(dependencies, configuration) {
     const exec = (...args) => dependencies.exec.exec(...args);
@@ -139,8 +139,8 @@ export function createDocker(dependencies, configuration) {
         return restored;
     }
 
-    async function withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run) {
-        if (!options.variant && options.mode !== "ci") { return run(options); }
+    async function withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run, {refresh = false} = {}) {
+        if (!refresh && !options.variant && options.mode !== "ci") { return run(options); }
         const current = readEnvironmentOverlay(worktree, issue, kind);
         const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false, includeDatabase: false});
         // Only the base issue model is prepared and available to teardown.
@@ -277,7 +277,10 @@ export function createDocker(dependencies, configuration) {
         }]));
         const generation = readDatabaseGeneration(worktree, issue, kind);
         const profiles = [...new Set(configuration.stack.profiles[kind])].sort();
+        const supportVolumes = [...privateVolumesForActivation(configuration, model, issue, kind).values()]
+            .map(volume => volume.name).filter(name => name !== generation?.name).sort();
         const projection = {version: 1, project: projectName(issue, kind), services, ...(profiles.length ? {profiles} : {}),
+            ...(supportVolumes.length ? {supportVolumes} : {}),
             network: {name: model.networks.default.name, labels: ownershipLabels(model.networks.default.labels)},
             database: generation ? Object.fromEntries(["name", "createdAt", "protocol", "installationId", "attemptId", "role", "kind", "issue"].map(key => [key, generation[key]])) : null};
         return {version: 1, sha256: createHash("sha256").update(JSON.stringify(projection)).digest("hex")};
@@ -403,6 +406,7 @@ export function createDocker(dependencies, configuration) {
         const labels = resourceLabels(identity);
         const model = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
         const names = Object.keys(model.services);
+        const volumes = privateVolumesForActivation(configuration, model, issue, kind);
         if (configuration.version === 2) {
             const databaseService = configuration.stack.services[kind].database, service = model.services[databaseService];
             // Validate and persist the minimum model before creating any resources.
@@ -410,7 +414,7 @@ export function createDocker(dependencies, configuration) {
             const saved = {version: 1, project: projectName(issue, kind), identity, model: {
                 services: {[databaseService]: {volumes: service.volumes.map(({type, source, target, read_only}) => ({type, source, target, ...(read_only === undefined ? {} : {read_only})})),
                     ...(service.environment?.PGDATA ? {environment: {PGDATA: service.environment.PGDATA}} : {})}},
-                volumes: Object.fromEntries([...privateComposeVolumes(configuration, model, issue, kind)].map(([key, volume]) => [key, {name: volume.name}])),
+                volumes: Object.fromEntries([...volumes].map(([key, volume]) => [key, {name: volume.name}])),
                 networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind)].map(([key, network]) => [key, {name: network.name}])),
             }};
             const current = findEnvironment(readRegistry(paths), issue);

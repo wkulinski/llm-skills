@@ -31,6 +31,17 @@ export function privateComposeVolumes(configuration, model, issue, kind, descrip
     return volumes;
 }
 
+// Ownership checks and teardown must still work for existing resources.
+export function privateVolumesForActivation(configuration, model, issue, kind, description = kind) {
+    const volumes = privateComposeVolumes(configuration, model, issue, kind, description);
+    for (const [name, volume] of volumes) {
+        if ((volume.driver && volume.driver !== "local") || Object.keys(volume.driver_opts ?? {}).length) {
+            throw new Error(`${description} private volume "${name}" requires the local driver without driver_opts.`);
+        }
+    }
+    return volumes;
+}
+
 export function privateComposeNetworks(configuration, model, issue, kind, description = kind) {
     const networks = new Map(), project = configuration.projectName(issue, kind);
     for (const [name, network] of Object.entries(model.networks ?? {})) {
@@ -477,9 +488,40 @@ export function createTeardown(dependencies, configuration) {
         }
     }
 
+    // Compose would create a missing private volume without generation evidence.
+    // Public starts therefore require storage prepared by up or test-start.
+    async function assertActivationVolumes(model, issue, kind, requirePrepared) {
+        const volumes = privateVolumesForActivation(configuration, model, issue, kind);
+        if (!requirePrepared) { return; }
+        for (const [name, volume] of volumes) {
+            if (!await inspectResource("volume", volume.name)) {
+                throw new Error(`${kind.toUpperCase()} private volume "${name}" is not prepared. Run ${kind === "dev" ? "up" : "test-start"} ${issue} first.`);
+            }
+        }
+    }
+
+    // A pending TEST activation records new storage before CI exec. Never defer
+    // proof for an existing volume, a renamed recorded volume or the database.
+    async function localCiModel(worktree, issue, kind, edgeEnabled, environment, beforeActivation) {
+        const saved = recordedResourceModel(configuration, environment, issue, kind), identity = environment.runtimeResources[kind];
+        const validateLocal = selection => validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, selection);
+        const local = beforeActivation
+            ? await dependencies.docker.withVariantOverlay(worktree, issue, kind, edgeEnabled, {}, validateLocal, {refresh: true})
+            : await validateLocal();
+        assertVolumePurposes(configuration, local, issue, kind, null, saved.volumes);
+        for (const [name, volume] of privateComposeVolumes(configuration, local, issue, kind)) {
+            if (saved.volumes?.[name]?.name === volume.name) { continue; }
+            if (beforeActivation && !Object.hasOwn(saved.volumes, name)
+                && name !== databaseBinding(configuration, local, issue, kind).volumeKey
+                && !await inspectResource("volume", volume.name)) { continue; }
+            throw new Error("Unrecorded private Compose volume.");
+        }
+        return local;
+    }
+
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, ...options} = {}) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, preparingTest = false, requirePrepared = false, ...options} = {}) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
         const owner = state.installationId;
@@ -492,16 +534,12 @@ export function createTeardown(dependencies, configuration) {
             if (configuration.version === 2) {
                 assertVolumePurposes(configuration, model, issue, kind, null, environment.privateResources?.[kind]?.model.volumes);
             }
-            privateComposeVolumes(configuration, model, issue, kind);
+            if (starting) { await assertActivationVolumes(model, issue, kind, requirePrepared); }
+            else { privateComposeVolumes(configuration, model, issue, kind); }
         }
         let local;
         if ((action === "exec" || action === "config") && options.mode === "ci" && configuration.version === 2 && identity) {
-            const saved = recordedResourceModel(configuration, environment, issue, kind);
-            local = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity);
-            assertVolumePurposes(configuration, local, issue, kind, null, saved.volumes);
-            for (const [name, volume] of privateComposeVolumes(configuration, local, issue, kind)) {
-                if (saved.volumes?.[name]?.name !== volume.name) { throw new Error("Unrecorded private Compose volume."); }
-            }
+            local = await localCiModel(worktree, issue, kind, edgeEnabled, environment, preparingTest && kind === "test" && action === "exec");
         }
         const proof = item => {
             if (!local) { return model; }
