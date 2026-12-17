@@ -140,6 +140,30 @@ Model zasiewania nie może publikować portów ani dodawać obcych sieci lub
 lokalnych wolumenów.
 
 Model Compose określa wykaz prywatnych wolumenów, sieci i fizyczne nazwy cache.
+Przy ponownej aktywacji DEV i TEST silnik przygotowuje nowo zadeklarowane
+prywatne wolumeny przed startem usług, również gdy PostgreSQL już działa.
+Zmiana listy tych wolumenów unieważnia poprzednią gotowość TEST. Kolejne
+`test-start <issue> --if-needed` sprawdzi konfigurację i zapisze generacje nowych
+wolumenów. Istniejący wolumen bez potwierdzonej własności nadal blokuje start.
+Dotyczy to również aktywacji TEST przez `compose --env test --ci -- exec`.
+Odcisk konfiguracji TEST obejmuje listę tych wolumenów. Po aktualizacji
+silnika, która wprowadziła tę zasadę, środowisko TEST z dodatkowymi prywatnymi
+wolumenami jednorazowo traci gotowość. Pierwsze `test-start <issue> --if-needed` albo `compose --env
+test` obsługiwane na żądanie ponowi wtedy aktywację, a dane PostgreSQL pozostaną
+bez zmian.
+
+Polecenie `compose` uruchamiające usługi (np. `up`, `run`, `start`) nie tworzy
+prywatnych wolumenów. Jeśli zadeklarowany wolumen nie istnieje, polecenie kończy
+się błędem przed uruchomieniem Compose. Uruchom wtedy `up <issue>` dla DEV albo
+`test-start <issue>` dla TEST. Wyjątkiem są polecenia TEST obsługiwane na
+żądanie, czyli `exec` i start usług poza `create` i `unpause`. Najpierw
+uruchamiają one `test-start <issue> --if-needed`, który przygotowuje wolumeny.
+
+Silnik tworzy prywatne wolumeny ze sterownikiem `local` bez dodatkowych opcji.
+Możesz pominąć `driver` albo podać `driver: local`. Inny sterownik lub niepuste
+`driver_opts` powodują błąd podczas `check-config` i aktywacji. Ograniczenie
+nie dotyczy wolumenów `external`.
+
 Prywatne sieci używają nazw `<projekt>_<klucz>` i otrzymują etykiety własności
 środowiska; sieć `default` musi być prywatna. Dodatkowe prywatne sieci są
 sprawdzane tak samo jak `default`, a sieci `external` pozostają bez zmian.
