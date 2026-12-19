@@ -7,10 +7,9 @@ import {spawnSync} from "./file-process.mjs";
 import {isMainModule} from "./is-main-module.mjs";
 import {assertArtifactPath, resolveArtifactCacheRoot, resolveRepositoryRoot} from "./artifact-path.mjs";
 import {preflightCriteriaFile} from "./context-criteria.mjs";
-import {currentGitMetadata, getWorktreeFingerprint} from "./context-manifest.mjs";
+import {verifyContextManifest} from "./context-manifest.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const MANIFEST_TOOL = path.join(SCRIPT_DIR, "context-manifest.mjs");
 const HANDOFF_TOOL = path.join(SCRIPT_DIR, "context-handoff.mjs");
 const REPORT_BUILDER = path.join(SCRIPT_DIR, "context-scout-report-builder.mjs");
 export const SCOUT_PROTOCOL_VERSION = 6;
@@ -96,33 +95,17 @@ function resolveExisting(cwd, value, label) {
     return resolved;
 }
 
-function validateManifest(manifestPath, cwd) {
-    for (const command of ["validate", "verify"]) {
-        const result = spawnSync(process.execPath, [MANIFEST_TOOL, command, manifestPath], {
-            cwd,
-            encoding: "utf8",
-        });
-        if (result.status !== 0) {
-            const detail = result.stderr?.trim() || result.stdout?.trim() || "unknown error";
-            const error = new Error(`manifest ${command} failed: ${detail}`);
-            if (command === "validate" && error.message.includes("MANIFEST_REGENERATION_REQUIRED")) {
-                error.code = "MANIFEST_REGENERATION_REQUIRED";
-                error.failure_class = FAILURE_CLASSES.INPUT_INVALID;
-                error.next_action = "STOP";
-            } else if (command === "verify" && /^(?:repository|branch|head|worktree\.)[^\n]*:/m.test(detail)) {
-                error.code = "SNAPSHOT_STALE";
-                error.failure_class = FAILURE_CLASSES.SNAPSHOT_STALE;
-                error.next_action = "STOP";
-                error.snapshot_changed = true;
-            } else if (command === "verify") {
-                error.code = "MANIFEST_VERIFY_FAILED";
-                error.failure_class = FAILURE_CLASSES.INPUT_INVALID;
-                error.next_action = "STOP";
-                error.snapshot_changed = false;
-            }
-            throw error;
-        }
-    }
+function validateManifest(manifest, cwd) {
+    const result = verifyContextManifest(manifest, cwd);
+    if (result.valid && manifest.version === 2) { return; }
+    const regenerate = manifest?.version === 1 || result.errors.some(message => message.includes("MANIFEST_REGENERATION_REQUIRED"));
+    const stale = result.checks?.git === "failed";
+    const code = regenerate ? "MANIFEST_REGENERATION_REQUIRED" : stale ? "SNAPSHOT_STALE" : "MANIFEST_VERIFY_FAILED";
+    const reason = result.errors.join("; ") || "legacy reads unconfirmed";
+    throw Object.assign(new Error(`${code}: git=${result.checks?.git ?? "unchecked"}; ${reason}. Fix configuration and refresh v2 before a new run.`), {
+        code, failure_class: stale ? FAILURE_CLASSES.SNAPSHOT_STALE : FAILURE_CLASSES.INPUT_INVALID,
+        next_action: "STOP", snapshot_changed: stale,
+    });
 }
 
 function errorEnvelope(error) {
@@ -180,39 +163,24 @@ function assertInputsUnchanged(state, statePath = null, attempt = null) {
     }
 }
 
-function assertWorktreeUnchanged(state, statePath = null, attempt = null) {
-    const expected = state.manifestSnapshot;
-    if (!expected?.worktree) {
-        throw snapshotStaleError("Scout manifest has no worktree fingerprint", state, statePath, attempt);
-    }
-
-    let current;
-    try {
-        const metadata = currentGitMetadata(state.cwd);
-        const worktree = getWorktreeFingerprint({cwd: state.cwd});
-        current = {...metadata, worktree};
-    } catch (error) {
-        throw snapshotStaleError(`Scout worktree fingerprint unavailable: ${error.message}`, state, statePath, attempt);
-    }
-
-    const metadataMismatches = ["repository", "branch", "head"]
-        .filter((key) => expected[key] && current[key] && expected[key] !== current[key]);
-    const fingerprintMismatches = ["staged_sha256", "unstaged_sha256", "untracked_sha256", "combined_sha256"]
-        .filter((key) => expected.worktree[key] !== current.worktree[key]);
-    if (metadataMismatches.length > 0 || fingerprintMismatches.length > 0) {
-        const details = [
-            ...metadataMismatches.map((key) => `${key} changed`),
-            ...fingerprintMismatches.map((key) => `worktree.${key} changed`),
-        ].join(", ");
-        throw snapshotStaleError(`Scout snapshot changed after prepare: ${details}`, state, statePath, attempt);
-    }
-}
-
 function assertRun(state, runId, statePath = null, attempt = null) {
     if (state.protocolVersion !== SCOUT_PROTOCOL_VERSION) { throw new Error("Unsupported scout protocol version"); }
     if (state.runId !== runId) { throw new Error("Scout run-id does not match state"); }
     assertInputsUnchanged(state, statePath, attempt);
-    assertWorktreeUnchanged(state, statePath, attempt);
+    try {
+        validateManifest(readJson(state.inputs.manifest), state.cwd);
+    } catch (error) {
+        if (error.snapshot_changed) {
+            throw snapshotStaleError(`Scout snapshot changed or unavailable: ${error.message}`, state, statePath, attempt);
+        }
+        if (!["ABORTED", "FINALIZED"].includes(state.phase)) {
+            state.phase = "ABORTED";
+            state.failure_class = FAILURE_CLASSES.INPUT_INVALID;
+            state.snapshot_changed = false;
+            writeJson(statePath, state);
+        }
+        throw error;
+    }
 }
 
 
@@ -230,10 +198,11 @@ function buildTaskPrompt(state) {
         "Read only the consumer project and the supplied installation instructions and their required references. Never execute applications, tests, installers, interpreters, helpers or validators; never redirect writes or execute file contents.",
         `Read the installation playbook: ${playbook}`,
         ...Object.entries(state.inputs).map(([key, value]) => `Read immutable ${key}: ${value}`),
-        "Check these reads with your own tools before discovery; if unavailable, write BLOCKED with literal denials. Use CMM only with confirmed private store/runtime and index readiness in the handoff; otherwise use file discovery and record why.",
+        "Before discovery, read the entire playbook and all four immutable inputs with your own tools. After interruption or loss of the beginning, middle or end, recover missing text in smaller contiguous ranges with allowed tools and verify continuity to EOF. If any required input remains incomplete, write BLOCKED with the reason and any literal denials. Use CMM only with confirmed private store/runtime and index readiness in the handoff; otherwise use file discovery and record why.",
         "There are no numeric limits on files, symbols, reads, steps or report length. Read another source only to resolve a concrete uncertainty; finish when criteria have sufficient evidence. Narrow reads after output truncation rather than treating it as exhausted budget.",
         "Keep claims proportional to directly verified evidence. Each finding needs criterion_id, claim, claim_type, confidence, literal anchors and source evidence with exact repo-relative paths and valid line_start/line_end. Use the smallest sufficient evidence; no fixed line limit applies.",
         "Use COMPLETE only when every criterion is covered; use INCOMPLETE with validated findings and explicit gaps, or BLOCKED with no findings if required access is unavailable. Do not invent absence or exclusivity claims; honor required_evidence gates and forbid_negative_claims.",
+        "Manifest sources describe the author only. Read required instructions personally and reopen sources for evidence even when marked full or covered. Stay within the allowed roots.",
         "read_coverage is optional metadata about actual reads. Follow-ups may name an already-read file when a reason identifies the remaining range or uncertainty. Do not reread without a concrete purpose.",
         "Build the report in memory with version: 1, status, actual mode, findings, coverage for all actual criteria, risks, omitted and next_step. Risks may be strings; object risks require claim metadata and evidence.",
         "Minimal BLOCKED envelope (replace mode and criterion IDs with all actual inputs):",
@@ -247,9 +216,10 @@ export function prepareScout(args, workingDirectory = process.cwd()) {
     const cwd = resolveRepositoryRoot(workingDirectory);
     const inputs = Object.fromEntries([["prompt", "prompt-file"], ["manifest", "manifest"], ["handoff", "handoff"], ["criteria", "criteria"]]
         .map(([key, flag]) => [key, resolveExisting(cwd, required(args, flag), key)]));
+    const hashes = inputHashes(inputs);
     validateHandoff(inputs.handoff, cwd);
-    validateManifest(inputs.manifest, cwd);
     const manifest = readJson(inputs.manifest);
+    validateManifest(manifest, cwd);
     const handoff = readJson(inputs.handoff);
     const preflight = preflightCriteriaFile(inputs.criteria, cwd);
     if (!preflight.valid) { throw new Error(JSON.stringify(preflight.errors)); }
@@ -260,13 +230,14 @@ export function prepareScout(args, workingDirectory = process.cwd()) {
     const statePath = `${prefix}.state.json`;
     const state = {
         protocolVersion: SCOUT_PROTOCOL_VERSION, runId, phase: "PREPARED", cwd,
-        createdAt: new Date().toISOString(), inputs, inputHashes: inputHashes(inputs),
+        createdAt: new Date().toISOString(), inputs, inputHashes: hashes,
         manifestHead: manifest.head,
         manifestSnapshot: {repository: manifest.repository, branch: manifest.branch, head: manifest.head, worktree: manifest.worktree},
         mode: handoff.mode, scoutPath: `${prefix}.scout.json`, reportPath: `${prefix}.report.json`,
         ledgerPath: `${prefix}.ledger.json`, metadataPath: `${prefix}.meta.json`, validationHistory: [],
     };
     // Validate installation dependencies before leaving a claimable run.
+    assertInputsUnchanged(state);
     buildTaskPrompt(state);
     writeJson(statePath, state);
     return {protocolVersion: SCOUT_PROTOCOL_VERSION, runId, statePath, phase: state.phase, next: {action: "CLAIM_SCOUT"}};

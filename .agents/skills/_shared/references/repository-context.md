@@ -20,7 +20,13 @@ before initialization. Run helpers with B as cwd. Prepare all new prompt,
 handoff and criteria files and the context manifest under B's repository-local
 CACHE_PATH resolved by `artifact-path.mjs cache-root`. The controller checks
 input hashes and repository/branch/HEAD/worktree fingerprints before delegation
-and validation. A snapshot change aborts the run; do not reuse stale evidence.
+and validation. Use a fresh v2 manifest for discovery when only v1 is available.
+At prepare, claim and every settle the controller also verifies the active
+profile, overrides and read sources. A change or configuration failure stops
+the run. Correct the configuration and refresh before a new attempt. Preserve
+the old inputs and history. Reuse verified discovery evidence while current.
+Personal instructions and evidence needs justify reopening a source even
+when `sources` or `read_coverage` reports a previous read.
 Installation instructions may be outside B; read-only file access is governed
 by the scout playbook, not by the session directory.
 
@@ -49,6 +55,7 @@ by the scout playbook, not by the session directory.
    end with STOP/NO_REPAIR_PROGRESS rather than an endless repair loop.
 6. Abort when delegation is unavailable, the session cannot be resumed or the
    user stops work. A prepared run must end through `settle` or `abort`.
+   A snapshot change aborts the run. Discard stale evidence.
 
 Historical protocol-5 runs are not resumed or rewritten. Prepare a new run with
 the current helper. Unique run paths and a claim lock protect artifacts without

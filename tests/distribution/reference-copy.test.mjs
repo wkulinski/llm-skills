@@ -43,7 +43,9 @@ afterEach(() => { for (const root of temporary.splice(0)) { fs.rmSync(root, {rec
 
 describe("Linux/OpenCode reference delivery", () => {
     it("keeps the installation contract's local documentation links resolvable", () => {
-        expect(checkDocumentationLinks(ROOT, ["docs/INSTALLATION.md"])).toEqual([]);
+        expect(checkDocumentationLinks(ROOT, [
+            "docs/INSTALLATION.md", "docs/CONFIGURATION.md", "docs/FIRST-USE.md", "docs/TROUBLESHOOTING.md",
+        ])).toEqual([]);
     });
 
     it("materializes the real 15-skill closure, shared dependencies, roles and templates as regular files", () => {
@@ -62,9 +64,8 @@ describe("Linux/OpenCode reference delivery", () => {
         expect(skills).toHaveLength(15);
         for (const entry of applied.files) { expect(fs.lstatSync(path.join(target, entry.path)).isFile()).toBe(true); }
         for (const [relative, data] of before) { expect(read(target, relative)).toBe(data); }
-        for (const role of ["context-refresher", "context-scout"]) {
-            expect(read(target, `.opencode/agents/${role}.md`)).toContain("mode: subagent");
-        }
+        expect(fs.readdirSync(path.join(target, ".opencode/agents"))).toEqual(["context-scout.md"]);
+        expect(read(target, ".opencode/agents/context-scout.md")).toContain("mode: subagent");
         expect(read(target, ".opencode/plugins/session-model-env.js")).toContain("shell.env");
         expect(read(target, ".agents/skills-templates/opencode.json.dist")).toContain("YOUR_PROVIDER");
         // Relative JS module imports must resolve within the delivered regular-file set.
@@ -92,6 +93,34 @@ describe("Linux/OpenCode reference delivery", () => {
         expect(fs.existsSync(path.join(target, ".agents/skills/example/new.txt"))).toBe(false);
         expect(read(target, ".agents/skills/example/consumer.txt")).toBe("mine\n");
         expect(verify(first, target).status).toBe("PASS");
+    });
+
+    it("retires the old refresher only when unchanged and restores it on rollback", () => {
+        const old = syntheticSource();
+        const current = syntheticSource("updated\n");
+        const adapter = ".opencode/agents/context-refresher.md";
+        const manifestPath = "distribution/linux-opencode/manifest.json";
+        const manifest = JSON.parse(read(old, manifestPath));
+        manifest.files.push({source: adapter, target: adapter});
+        write(old, manifestPath, JSON.stringify(manifest));
+        write(old, adapter, "old role\n");
+        const target = consumer();
+        copy(old, target, {apply: true});
+        expect(copy(current, target).operations).toContainEqual({action: "remove", path: adapter});
+        copy(current, target, {apply: true});
+        expect(fs.existsSync(path.join(target, adapter))).toBe(false);
+        expect(verify(current, target).status).toBe("PASS");
+        copy(old, target, {apply: true});
+        expect(verify(old, target).status).toBe("PASS");
+
+        write(target, adapter, "local role\n");
+        const receipt = read(target, ".agents/skills-delivery.json");
+        for (const apply of [false, true]) {
+            expect(() => copy(current, target, {apply})).toThrow(`Locally modified managed file: ${adapter}`);
+        }
+        expect(read(target, adapter)).toBe("local role\n");
+        expect(read(target, ".agents/skills/example/data.txt")).toBe("first\n");
+        expect(read(target, ".agents/skills-delivery.json")).toBe(receipt);
     });
 
     it("refuses an existing unmanaged role or configuration template before writing anything", () => {

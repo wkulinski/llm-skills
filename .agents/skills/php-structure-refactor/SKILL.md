@@ -5,6 +5,10 @@ description: >-
   Rectora i opcjonalnego php-cs-fixer. Użyj, gdy po zawężeniu zakresu potrzebujesz
   move/copy/rename, transformacji klas lub AST.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh

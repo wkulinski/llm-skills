@@ -6,6 +6,9 @@ description: >-
   Użyj, gdy potrzebujesz ustrukturyzowanych dowodów przed implementacją, review
   lub analizą błędu.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/scripts/env-load.sh

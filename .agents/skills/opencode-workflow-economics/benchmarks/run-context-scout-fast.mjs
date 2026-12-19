@@ -7,6 +7,7 @@ import {spawnSync} from "../../_shared/scripts/file-process.mjs";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
+import {createContextManifest} from "../../_shared/scripts/context-manifest.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -308,18 +309,12 @@ async function hashSnapshotDir(snapshotDir) {
     return {fileCount: files.length, sha256: hash.digest("hex")};
 }
 
-async function materializeBenchmarkInputs(options, source) {
+export async function materializeBenchmarkInputs(options) {
     const inputRoot = join(options.outputDir, "inputs");
     if (existsSync(inputRoot)) { throw new Error(`Benchmark input directory already exists: ${inputRoot}`); }
     await mkdir(inputRoot, {recursive: true});
     const sourceManifest = JSON.parse(await readFile(join(options.fixtureRoot, "manifest.json"), "utf8"));
-    const manifest = {
-        ...sourceManifest,
-        repository: source.repository || sourceManifest.repository,
-        branch: source.branch,
-        head: source.head,
-        generated_at: new Date().toISOString(),
-    };
+    const manifest = createContextManifest(sourceManifest, options.repoDir);
     const manifestPath = join(inputRoot, "manifest.json");
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, {mode: 0o600});
     const variantHashes = {};
@@ -652,7 +647,7 @@ export async function runBenchmark(options) {
         cmm_reason: cmm.reason,
     };
     await writeFile(join(options.outputDir, "snapshot.json"), `${JSON.stringify(snapshotMetadata, null, 2)}\n`, {mode: 0o600});
-    await materializeBenchmarkInputs(options, source);
+    await materializeBenchmarkInputs(options);
     const jobs = options.variants.flatMap((variant) => Array.from({length: options.repetitions}, (_, index) => ({variant, repetition: index + 1})));
     const results = await runPool(jobs, options, snapshot);
     const after = await hashSnapshotDir(snapshotDir);

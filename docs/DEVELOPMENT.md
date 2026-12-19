@@ -8,7 +8,7 @@ This page is for contributors to **llm-skills**. Start with this repository's
 - `.agents/skills/<name>/SKILL.md` is the authored skill source.
 - A skill may own `scripts/`, `references/`, templates and assets; common runtime
   dependencies live in `_shared`.
-- `.opencode/agents/` contains native context-role adapters; `.opencode/plugins/`
+- `.opencode/agents/` contains the native scout adapter; `.opencode/plugins/`
   contains project plugins.
 - `distribution/` owns the bounded Linux/OpenCode reference delivery.
 - `tests/skills/` and `tests/distribution/` test helper and delivery contracts.

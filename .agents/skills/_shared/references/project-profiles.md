@@ -44,14 +44,19 @@ a configuration change, resolve the profile again in a fresh shell and refresh
 the context.
 
 When active standards conflict, precedence is (highest first): the CQRS override,
-the stack baseline, the runtime rules (`runtime-collaboration-guidelines.md`,
+the stack baseline, the runtime rules (`runtime-core.md`, `runtime-collaboration-guidelines.md`,
 `runtime-quality-procedures.md`). The position of standards relative to the
 user's command, repository rules and `SKILL.md` is defined by
 `./skill-structure-contract.md`.
 
 ## Consumption and tools
 
-Read and apply only the standards activated above. `shared_files` remains a
+Resolve the profile on every context refresh. Read only activated standards,
+always in Full and in Quick before any dependent technical assessment, technical
+planning, implementation or review. Apply the same deadline when reusing context.
+Read active standards before QA or project edits as well.
+
+`shared_files` remains a
 declaration of availability: keep the baseline, the override, this reference and
 `env-load.sh` in the distribution of the skills that use them; being listed does
 not activate a standard.

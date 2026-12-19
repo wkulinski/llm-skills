@@ -2,6 +2,10 @@
 name: gh-issues-triage
 description: "Przygotowuje lub odświeża raport issues GitHub: oczekujące w dynamicznych kategoriach, blokowane z wyjaśnieniami i pominięte według statusów. Użyj do przeglądu backlogu, usterek, uwag po testach albo wyboru zadań według filtrów użytkownika; nie zastępuje review kodu ani procedury zmiany statusów."
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - gh-issues-triage/references/github-reads.md
   - gh-issues-triage/references/classification.md
   - gh-issues-triage/references/packages.md

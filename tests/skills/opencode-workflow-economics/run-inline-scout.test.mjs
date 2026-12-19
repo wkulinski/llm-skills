@@ -1,6 +1,7 @@
+import {checkScoutManifest} from "./scout-manifest-fixture.mjs";
 import {describe, expect, it} from "vitest";
 
-import {buildInlinePrompt, isInlineValid} from "../../../.agents/skills/opencode-workflow-economics/benchmarks/run-inline-scout.mjs";
+import {buildInlinePrompt, isInlineValid, prepareInlineManifest} from "../../../.agents/skills/opencode-workflow-economics/benchmarks/run-inline-scout.mjs";
 
 const prompt = buildInlinePrompt({
     promptPath: "/tmp/prompt.txt",
@@ -43,4 +44,8 @@ describe("inline scout validity gate", () => {
         expect(result.valid).toBe(false);
         expect(shouldFail).toBe(true);
     });
+});
+
+it("generates v2 with the actual project profile and worktree", async () => {
+    await checkScoutManifest(async options => (await prepareInlineManifest(options)).manifestPath);
 });

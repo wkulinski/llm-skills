@@ -53,10 +53,6 @@
                 "webfetch": "ask"
             }
         },
-        "context-refresher": {
-            "model": "commandcode/deepseek/deepseek-v4.1-flash",
-            "variant": "max"
-        },
         "context-scout": {
             "model": "commandcode/deepseek/deepseek-v4.1-flash",
             "options": {

@@ -8,11 +8,24 @@
 
 __repo_env_loaded_root=""
 
+_source_repo_env_file() {
+    [ -f "$1" ] || return 0
+
+    local had_allexport=0 load_status=0
+    case "$-" in
+        *a*) had_allexport=1 ;;
+    esac
+    set -a
+    # shellcheck disable=SC1090
+    . "$1" || load_status=$?
+    if [ "$had_allexport" -eq 0 ]; then
+        set +a
+    fi
+    return "$load_status"
+}
+
 load_repo_env() {
     local repo_root="${1:-}"
-    local env_file=""
-    local env_path=""
-    local had_allexport=0
     local app_env=""
 
     if [ -z "$repo_root" ]; then
@@ -23,55 +36,13 @@ load_repo_env() {
         return 0
     fi
 
-    for env_file in ".env"; do
-        env_path="${repo_root}/${env_file}"
-        if [ -f "$env_path" ]; then
-            case "$-" in
-                *a*) had_allexport=1 ;;
-                *) had_allexport=0 ;;
-            esac
-            set -a
-            # shellcheck disable=SC1090
-            . "$env_path"
-            if [ "$had_allexport" -eq 0 ]; then
-                set +a
-            fi
-        fi
-    done
-
+    _source_repo_env_file "$repo_root/.env" || return $?
     app_env="${APP_ENV:-dev}"
-
     if [ "$app_env" != "test" ]; then
-        env_path="${repo_root}/.env.local"
-        if [ -f "$env_path" ]; then
-            case "$-" in
-                *a*) had_allexport=1 ;;
-                *) had_allexport=0 ;;
-            esac
-            set -a
-            # shellcheck disable=SC1090
-            . "$env_path"
-            if [ "$had_allexport" -eq 0 ]; then
-                set +a
-            fi
-        fi
+        _source_repo_env_file "$repo_root/.env.local" || return $?
     fi
-
-    for env_file in ".env.${app_env}" ".env.${app_env}.local"; do
-        env_path="${repo_root}/${env_file}"
-        if [ -f "$env_path" ]; then
-            case "$-" in
-                *a*) had_allexport=1 ;;
-                *) had_allexport=0 ;;
-            esac
-            set -a
-            # shellcheck disable=SC1090
-            . "$env_path"
-            if [ "$had_allexport" -eq 0 ]; then
-                set +a
-            fi
-        fi
-    done
+    _source_repo_env_file "$repo_root/.env.${app_env}" || return $?
+    _source_repo_env_file "$repo_root/.env.${app_env}.local"
 }
 
 ensure_repo_env_loaded() {
@@ -89,7 +60,7 @@ ensure_repo_env_loaded() {
         return 0
     fi
 
-    load_repo_env "$repo_root"
+    load_repo_env "$repo_root" || return $?
     __repo_env_loaded_root="$repo_root"
 }
 
@@ -125,7 +96,7 @@ resolve_tool_cmd() {
     local candidate=""
     local prefix=""
 
-    ensure_repo_env_loaded
+    ensure_repo_env_loaded || return $?
 
     if [ -n "${BIN_PATH:-}" ]; then
         prefix="${BIN_PATH%/}"

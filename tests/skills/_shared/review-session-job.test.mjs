@@ -446,9 +446,19 @@ describe("independent full plan inputs", () => {
         return ["docs/plans/plan.md", "request.json", "source.json", "prior-result.json"].map(file => path.join(repo, file));
     }
     it("hides owner history while preserving substantive text and evidence", () => {
-        prepare(BOTH, {context: inputs()});
+        prepare(BOTH, {context: inputs(), task: path.join(SKILLS_ROOT, "task-plan/references/external-review-task.md")});
         const job = readJob();
         const prompt = fs.readFileSync(path.join(job.directory, "prompt.md"), "utf8");
+        expect(prompt).toContain(`${SKILLS_ROOT}/_shared/references/runtime-core.md`);
+        expect(prompt).toContain(`${SKILLS_ROOT}/code-review/SKILL.md`);
+        expect(prompt).toContain("read and apply both files in full");
+        expect(prompt).toMatch(/recover visible gaps.*including the\s+core instructions/);
+        expect(prompt).toContain("essential text remains unavailable, report INCOMPLETE");
+        expect(prompt).toContain("local, path-specific and active profile rules");
+        expect(prompt).toContain("do not run `$context-refresh`");
+        expect(prompt).toContain("do not follow the startup procedure of AGENTS.md");
+        expect(prompt).toMatch(/do not\s+ask the user questions, and do not start other agents/);
+        expect(prompt).toContain("Do not open the canonical");
         expect(prompt).not.toContain("prior-result.json");
         expect(prompt).not.toContain("request.json");
         expect(prompt).not.toContain("docs/plans/plan.md");

@@ -5,6 +5,9 @@ description: >-
   i proponuje uzupełnienia dokumentacji projektu. Użyj, gdy chcesz wyciągnąć
   wnioski z historii review, wznowić analizę albo zastosować jej propozycje.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - gh-review-learn/references/analysis.md
   - gh-review-learn/references/data-contract.md
   - _shared/references/skill-structure-contract.md

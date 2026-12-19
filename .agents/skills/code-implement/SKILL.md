@@ -5,6 +5,7 @@ description: >-
   doczytuje kontekst repo, wdraża poprawki i raportuje wynik z dowodami. Użyj,
   gdy użytkownik zleca dodanie funkcjonalności, naprawę błędu lub refaktor.
 shared_files:
+    - _shared/references/runtime-core.md
     - _shared/scripts/file-process.mjs
     - code-implement/references/state-and-report-contract.md
     - _shared/references/skill-structure-contract.md
@@ -126,7 +127,7 @@ Odczytaj tylko pliki wymagane przez aktywny krok:
 | kontrakt kontekstu między agentami | `<skills_root>/_shared/references/context-subagent-contract.md` |
 | rekonesans repozytoryjny i macierz broad vs targeted | `<skills_root>/_shared/references/repository-context.md` |
 | implementacja lub punktowa weryfikacja w renderowanej przeglądarce | `<skills_root>/_shared/references/playwright-cli-verification.md` |
-| brak ważnego manifestu kontekstu dla bieżącej sesji | `$context-refresh` (`<skills_root>/context-refresh/SKILL.md`) |
+| odświeżenie wymagane przez sekcję 1 procedur jakości | `$context-refresh` (`<skills_root>/context-refresh/SKILL.md`) |
 | problemy runtime, DI, logów albo profilera | `$dev-mate` (`<skills_root>/dev-mate/SKILL.md`) |
 | tworzenie, zmiana lub opiniowanie renderowanego UI | `$frontend-ui-consistency` (`<skills_root>/frontend-ui-consistency/SKILL.md`) |
 | szybkie review bieżącego przyrostu | `$review-quick` (`<skills_root>/review-quick/SKILL.md`) |
@@ -152,14 +153,12 @@ subagenta. Procedury kontekstowe zachowują własne zasady wykonania:
   `<skills_root>/_shared/scripts/context-scout-run.mjs` i jego lifecycle
   `prepare → claim → settle/abort`; po walidacji raportu możesz wykonywać
   punktowe odczyty,
-- pełny `$context-refresh` wykonuj jako agent główny albo deleguj bezpośrednio
-  `context-refresher`, gdy nie istnieje ważny manifest,
 - problemy runtime, DI, logów i profilera diagnozuj przez `$dev-mate`,
 - przy tworzeniu, zmianie lub opiniowaniu renderowanego UI zastosuj
   `$frontend-ui-consistency`, niezależnie od tego, kto wykonuje zadanie.
 
 Kontynuację i warunki zatrzymania określa sekcja „Kontynuacja po niepełnym
-wykonaniu” w `<skills_root>/_shared/references/runtime-collaboration-guidelines.md`.
+wykonaniu” w `<skills_root>/_shared/references/runtime-core.md`.
 
 Nie zastępuj walidowanego lifecycle rekonesansu wykonaniem bezpośrednim.
 Nie deleguj automatycznie `$review-quick` ani `$qa-run`; ich procedury już
@@ -280,12 +279,14 @@ Opcjonalnie (zalecane): do stworzenia szablonu użyj
    zależną implementację; kontynuuj niezależne prace w uzgodnionym zakresie.
 
 ### 2) Kontekst repo (skalowalnie)
-1. Dla zadania przekrojowego, nieznanego modułu albo dużego dirty diffu użyj
-   `<skills_root>/_shared/scripts/context-scout-run.mjs`. Zwalidowany
-   raport z repozytoryjnego rekonesansu zastępuje bezpośredni szeroki odczyt.
-2. Jeśli nie istnieje ważny manifest kontekstu dla bieżącej sesji, uruchom
-   `$context-refresh` bezpośrednio jako agent główny albo deleguj bezpośrednio
-   `context-refresher`. Nie uruchamiaj pełnego refreshu z `context-scout`.
+1. Przed zależną decyzją zastosuj lokalne reguły B i sekcję 1
+   `<skills_root>/_shared/references/runtime-quality-procedures.md`.
+   Wymagane odświeżenie wykonuje agent główny. Przed pracą techniczną
+   przeczytaj całe procedury jakości oraz aktywne standardy według
+   `<skills_root>/_shared/references/project-profiles.md`.
+2. Odróżnij punktowy odczyt od rekonesansu według
+   `<skills_root>/_shared/references/repository-context.md`. Zwalidowany
+   raport zastępuje bezpośredni szeroki odczyt.
 3. Dla każdego zadania wymagającego repozytoryjnego rekonesansu przygotuj zwięzły brief,
    handoff, manifest i criteria, a następnie uruchom helper scouta zgodnie z
    `<skills_root>/_shared/references/context-subagent-contract.md`. Nie

@@ -5,6 +5,10 @@ description: >-
   głównego, ocenia ekonomię subagentów i fallbacków oraz duplikację pracy.
   Użyj, gdy analizujesz koszty workflow OpenCode. Tylko diagnostyka.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process-async.mjs
   - _shared/scripts/file-process.mjs
   - _shared/scripts/artifact-path.mjs
@@ -12,6 +16,8 @@ shared_files:
   - _shared/scripts/env-load.sh
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/read-purpose.mjs
+  - _shared/scripts/context-manifest.mjs
+  - _shared/scripts/secret-detector.mjs
 ---
 
 # OWE — OpenCode Workflow Economics

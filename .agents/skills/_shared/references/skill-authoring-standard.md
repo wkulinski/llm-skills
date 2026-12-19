@@ -36,7 +36,9 @@ i planu, nie do audytu.
 
 - Korzeń `SKILL.md` jest routerem: cel, workflow, twarde bramki i tabela
   routingu referencji. Szczegóły żyją w plikach referencyjnych ładowanych
-  warunkowo, zgodnie z aktywnym krokiem.
+  warunkowo, zgodnie z aktywnym krokiem. Projektuj warunki tak, aby można
+  je było ocenić przed pobraniem referencji zgodnie z
+  [regułą pełnego odczytu](./runtime-core.md#pełny-odczyt-przed-działaniem).
 - Tabela routingu wiąże warunek użycia z plikiem; brak warunku oznacza, że plik
   jest zbędny albo korzeń go nie potrzebuje.
 - Przeniesienie treści nie może osłabić bramki bezpieczeństwa.
@@ -113,7 +115,7 @@ Reguły wydzielania do referencji:
 Wymiar obowiązuje każdy artefakt objęty standardem.
 
 Przy ocenie, czy instrukcja przekazuje kontekst potrzebny odbiorcy, stosuj
-sekcję [„2.1. Zrozumiała komunikacja z użytkownikiem”](./runtime-collaboration-guidelines.md#21-zrozumiała-komunikacja-z-użytkownikiem).
+[zasady komunikacji z rdzenia](./runtime-core.md#zrozumiała-komunikacja-z-użytkownikiem).
 
 - Bez powtórzeń: ta sama reguła, definicja albo lista nie występuje w dwóch
   miejscach artefaktu, także wyrażona innymi słowami. Jedno kanoniczne miejsce

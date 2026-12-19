@@ -18,7 +18,7 @@ not just the selector names. The delivered set contains:
   standards (activated only by the [stack profile](CONFIGURATION.md#stack-profile-and-tool-entrypoints));
 - the three conditional specialist branches (`dev-mate`,
   `frontend-ui-consistency`, `php-structure-refactor`), for 15 skills total;
-- the `context-refresher` and `context-scout` role adapters;
+- the `context-scout` adapter for repository discovery;
 - `.opencode/plugins/session-model-env.js` (automatically loaded project plugin);
 - OpenCode and env **templates** plus the license, placed under
   `.agents/skills-templates/`, not over the consumer's active configuration.
@@ -32,6 +32,13 @@ Consumer-owned files (`AGENTS.md`, documentation, QA matrix,
 OpenCode/MCP/provider config, permissions and secrets) are never copied. On first
 installation even an existing byte-identical payload file is a conflict, because
 its ownership cannot be inferred; this includes an existing role adapter or plugin.
+
+For a selective installation, keep each chosen skill directory and its
+`shared_files` under the same skills root. Include the skills for the workflows
+you invoke. For example, `context-refresh` with its declarations suffices for
+the [first context check](FIRST-USE.md#invoke-the-first-skill). Its cache,
+inventory and manifest helpers run from the consumer root. The scout adapter
+is for separate repository discovery.
 
 The optional [`multienv` skill](../.agents/skills/multienv/SKILL.md) is outside
 the default skill set above. A selective installer delivers its directory and
@@ -118,8 +125,9 @@ defines these rules. Shared binaries and instructions are allowed; each
 environment owns its data, tool state and connections as described in
 [consumer configuration](CONFIGURATION.md#private-tool-contexts).
 
-The client must discover the shared skills, register the context roles and
-permit reading A's instructions plus writing B's attempt file. OpenCode 1.19.5
+The client must discover the shared skills and allow reads from A.
+For delegated discovery, also register `context-scout` and allow it to write
+B's attempt file. OpenCode 1.19.5
 was exercised with shared adapters loaded through `OPENCODE_CONFIG_DIR`, with A
 outside the session opened in B, and with B accessed from a session in A.
 An actual permission denial belongs to client configuration; moving B under A
@@ -220,9 +228,9 @@ first run, use the context preflight below. It does not require the QA matrix.
 - In a fresh Bash shell at B's root, source
   `<skills_root>/_shared/scripts/env-load.sh` from A, run `ensure_repo_env_loaded`, then
   `resolve_stack_profile`; require the intended result and no error.
-- Inspect `opencode debug agent context-refresher` and `context-scout`: both
-  roles must load, with the intended profiles and read-only
-  scout permissions, including the profile's native `write` or `apply_patch`
+- Before delegated discovery, inspect `opencode debug agent context-scout`.
+  Check the intended profile and
+  read-only scout permissions, including the profile's native `write` or `apply_patch`
   tool and read-only shell access only when file tools are unavailable. Only query Codebase Memory after the
   environment owner confirms its private store, runtime and index readiness;
   otherwise use the documented file fallback. Check Serena's private context
@@ -249,7 +257,8 @@ lists and source diff before copying. For example:
 node "$NEW_SOURCE/distribution/reference-copy.mjs" list "$NEW_SOURCE" > "$WORK/new-files.json"
 diff -u "$WORK/files.json" "$WORK/new-files.json"
 node "$NEW_SOURCE/distribution/reference-copy.mjs" copy "$NEW_SOURCE" "$CONSUMER"
-# Review the candidate source diff and all planned operations, then:
+# Save local configuration and review the planned removals as described below.
+# After reviewing the source diff and all operations, apply the update.
 node "$NEW_SOURCE/distribution/reference-copy.mjs" copy "$NEW_SOURCE" "$CONSUMER" --apply
 node "$NEW_SOURCE/distribution/reference-copy.mjs" verify "$NEW_SOURCE" "$CONSUMER"
 ```
@@ -257,16 +266,37 @@ node "$NEW_SOURCE/distribution/reference-copy.mjs" verify "$NEW_SOURCE" "$CONSUM
 Updates replace or remove **only** files from the previous receipt whose content
 and executable flags still match it; a missing or edited managed file blocks the
 whole batch. A new path must not collide with an unmanaged file, and extra
-consumer files are left untouched. Compare new templates and integrate
-configuration changes manually, then restart OpenCode and repeat the preflight.
-When a role disappears from the manifest, also remove its consumer `agent`
-override; otherwise OpenCode recreates the role with defaults.
+consumer files are left untouched.
+
+### Moving to main-agent refresh
+
+1. Before applying the preview above, save the consumer's instructions and
+   active configuration. Look for `.opencode/agents/context-refresher.md` in
+   the old `.agents/skills-delivery.json` and a matching `remove` operation.
+   If a local edit blocks the update, keep it and reconcile it with the owner
+   before restoring the receipt version and previewing again. An adapter
+   outside the receipt needs separate review and retirement by its owner.
+2. After applying and verifying, before starting another session, merge the
+   [startup block](CONFIGURATION.md#ownership-and-skill-paths) into the
+   consumer's `AGENTS.md`. Replace the old section 2.1 link and any instruction
+   to delegate refresh. Set all paths for the actual installation and run the
+   startup command from the consumer root. Confirm the full agreed text.
+3. Remove `agent.context-refresher` from active client settings. An override
+   can recreate the role. Keep the scout settings, local rules, active env
+   and QA matrix. Restart OpenCode, repeat the [preflight](#context-preflight)
+   and confirm the old role is absent. Run [Quick](FIRST-USE.md#invoke-the-first-skill)
+   to rebuild the manifest from current reads. Check for version 2, matching
+   Git and profile, available sources and no gaps in required reads.
+
+### Rolling back
 
 To roll back, run the same `copy OLD_SOURCE CONSUMER` preview/apply and
 `verify OLD_SOURCE CONSUMER` sequence. It restores the old set, deleting only
 unchanged receipt-owned files introduced by the newer set; it never removes
 unmanaged files or directories. Consumer-owned configuration is restored from
-your own snapshot.
+your own snapshot. Restore the matching startup links, delegation rules
+and client role configuration before restarting. Repeat the preflight and
+refresh with the restored version.
 
 ## Tests
 

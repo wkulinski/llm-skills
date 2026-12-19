@@ -5,18 +5,45 @@ Kroki poniżej wykonuj zawsze w odpowiednim momencie.
 Jeśli krok odwołuje się do skilla (`$...`), to skill jest źródłem prawdy dla procedury operacyjnej.
 
 ## 1. Przed rozpoczęciem pracy
-1. Przeczytaj prompt i ustal kryteria akceptacji.
-2. Sprawdź źródła reguł wymagane do implementacji:
-   - `./runtime-collaboration-guidelines.md`
-   - `./skill-routing-policy.md`
-   - `./project-profiles.md`: rozstrzygnij profil przed dalszą pracą i wczytaj wyłącznie aktywowane tam standardy; błąd konfiguracji zatrzymuje procedurę przed zmianami.
+### Decyzja agenta głównego
+
+1. Stosuj `./runtime-core.md`. Samo rozpoczęcie komunikacji i odpowiedź
+   niewymagająca wiedzy o repozytorium nie wywołują odświeżenia.
+2. Przy pracy z projektem przed zależną decyzją przeczytaj `AGENTS.md`
+   konsumenta B, lokalne reguły startowe i wskazane dokumenty zasad i procedur
+   (w tym skonfigurowane `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`).
+   Obowiązki z osobnych plików stosuj od razu, także przy ponownym użyciu
+   kontekstu. Brak wymaganego klucza blokuje korzystający z niego skill.
+3. Przed wyborem procedury zastosuj `./skill-routing-policy.md`. Agent główny
+   sam wykonuje `$context-refresh` na jawne żądanie, a przy pracy z projektem
+   także wtedy, gdy brakuje aktualnego kontekstu lub ważnego manifestu albo
+   zadanie jest nieznane lub przekrojowe. Użyj `Quick` domyślnie i przy
+   automatycznym odświeżeniu. `Full` wymaga wyraźnego żądania użytkownika.
+4. W pozostałych przypadkach korzystaj z aktualnego kontekstu i doczytuj
+   punktowo. Przed ponownym użyciem sprawdź manifest przez
+   `<skills_root>/_shared/scripts/context-manifest.mjs verify <manifest>`
+   w B, aktualność konfiguracji i dostępność wymaganych treści w swojej sesji.
+   Wersja 1 pozwala tylko sprawdzić Git. Przed nowym rozpoznaniem odtwórz
+   wersję 2. Samodzielnie sprawdź obowiązkowe instrukcje, także przy cudzym
+   wpisie `full`. Przy zmianie instalacji lub wątpliwości pobierz aktualny tekst.
+5. Przy większym rozpoznaniu stosuj kryteria z `./repository-context.md`.
+   Delegowane role działają według swoich poleceń i nie odświeżają kontekstu.
+
+### Przed pracą techniczną
+
+1. Ustal cel i kryteria akceptacji. Przeczytaj całość tych procedur jakości.
+   Przed zależną czynnością zastosuj odpowiednie wytyczne z
+   `./runtime-collaboration-guidelines.md`, w tym zasady konsultacji,
+   bezpiecznej edycji i weryfikacji. Przed pracą z kodem zastosuj
+   `./symbolic-navigation-and-editing-policy.md`.
+2. Rozstrzygnij profil i zastosuj aktywne standardy w terminach określonych
+   przez `./project-profiles.md`. Błąd konfiguracji zatrzymuje procedurę.
 3. Zweryfikuj entrypointy narzędzi projektu **wyłącznie** przez helper `.agents/skills/_shared/scripts/env-load.sh`:
    - wyznacz przez `resolve_tool_cmd` wyłącznie narzędzia potrzebne w wykonywanym kroku; nie wymagaj zestawu narzędzi PHP z samego wyboru workflow lub profilu,
    - nie wyprowadzaj ścieżek ręcznie z `BIN_PATH` i nie stosuj dodatkowych heurystyk,
    - `resolve_tool_cmd` ładuje aktywne pliki env repo automatycznie.
    - wyjątek: `$qa-run` w trybie macierzy JSON uruchamia komendy 1:1 z `.agents/qa-run.matrix.json` (bez discovery entrypointów).
    - punktowe testy i komendy diagnostyczne uruchamiaj wyłącznie przez kanoniczny entrypoint repozytorium; nie składaj równoległych komend, które tworzą inne środowisko niż kanoniczne, w tym inną tożsamość projektu Compose.
-4. Uruchom `$context-refresh` tylko wtedy, gdy brakuje ważnego manifestu kontekstu, kontekst jest nieaktualny albo zadanie jest przekrojowe lub nieznane; użytkownik może też jawnie zlecić odświeżenie kontekstu. Gdy ważny manifest istnieje, działaj na nim i wykonuj odczyty punktowe. Delegowane subagenty nie uruchamiają go automatycznie; stosują kontrakt swojego promptu i manifest przekazany przez agenta głównego. Wyjątkiem jest jawnie zlecony `context-refresher`.
 
 ## 2. Po utworzeniu nowego pliku
 1. Podejrzyj zawartość pliku i sprawdź, czy powstał poprawnie.

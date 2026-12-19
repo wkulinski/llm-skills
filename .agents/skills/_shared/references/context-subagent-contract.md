@@ -17,10 +17,10 @@ workflow; granice roli, izolacja wejść i walidacja raportu pozostają obowiąz
    wcześniejszych ustaleń. Rozstrzyga sprawę w granicach swoich uprawnień.
    Jeśli sam działa jako subagent, przekazuje nierozstrzygnięte pytanie dalej
    do swojego zleceniodawcy.
-3. Tylko agent główny pyta użytkownika zgodnie z sekcją 2.1
-   `runtime-collaboration-guidelines.md`. Może połączyć niezależne pytania
-   od kilku subagentów w jedną rundę. Po rozstrzygnięciu przekazuje odpowiedź
-   zainteresowanym subagentom, jeśli dalsza praca wymaga ich udziału.
+3. Agent główny zadaje pytania zgodnie z [rdzeniem](./runtime-core.md).
+   Może połączyć niezależne pytania od kilku subagentów w jedną rundę.
+   Po rozstrzygnięciu przekazuje odpowiedź zainteresowanym subagentom,
+   jeśli dalsza praca wymaga ich udziału.
 
 ## Role
 
@@ -72,13 +72,6 @@ Brak zgodnego gotowego indeksu lub błąd serwera oznacza narzędzia plikowe i
 konkretną przyczynę w ryzykach. Scout nie indeksują ani nie mutują CMM; każde
 wykorzystane twierdzenie i tak wymaga odczytu źródła w B.
 
-### `context-refresher`
-
-`context-refresher` jest jedyną delegowaną rolą, która może wykonać pełną
-procedurę `$context-refresh`. Używa się go jawnie przy inicjalizacji sesji lub
-świadomym odświeżeniu kontekstu. Zwraca zwarty manifest, a nie kopię treści
-dokumentacji.
-
 ### Reviewer w osobnej sesji
 
 Sesja uruchomiona według `<skills_root>/_shared/references/review-session-contract.md`
@@ -100,15 +93,18 @@ z promptu, a nie z rozmowy.
 
 Używa wyłącznie narzędzi i punktowego wyszukiwania/odczytu dostępnych w swojej
 roli. Może doczytać brakujący README modułu lub lokalną konwencję, jeśli wymaga
-tego brief, ale nie powinien ponownie czytać źródeł wymienionych w manifeście
-bez wyjaśnienia, dlaczego manifest jest niewystarczający.
+tego brief. Obowiązek osobistego odczytu lub potrzeba dowodu wystarczają
+do otwarcia źródła w granicach roli.
 
 ## Triggery routingu
 
 Lifecycle pojedynczego scouta, korektę raportu w tej samej rozmowie i wybór
 między rekonesansem a punktowym odczytem definiuje wyłącznie
 `<skills_root>/_shared/references/repository-context.md`. Nie ma automatycznego
-fallbacku. Scout przed pracą czyta playbook instalacji A wskazany przez kontroler.
+fallbacku. Kontroler wymaga od scouta pełnego odczytu wskazanego playbooka A
+oraz czterech wejść B (prompt, manifest, handoff, criteria) przed rekonesansem.
+Scout stosuje procedurę odzyskiwania z polecenia i playbooka. Nie wymaga
+startowego odczytu rdzenia.
 
 ## Handoff od agenta głównego
 
@@ -128,7 +124,7 @@ sekretów ani pełnych treści plików. Jeśli brakuje wymaganego pola, scout zg
 blokadę zamiast zgadywać.
 
 `task_brief` opisuje cel i zakres, a nie historię rozmowy. Repozytorium, branch,
-HEAD i `already_read` pochodzą wyłącznie z manifestu. Kryteria pochodzą wyłącznie
+HEAD i `sources` pochodzą wyłącznie z manifestu. Kryteria pochodzą wyłącznie
 z osobnego, walidowanego `criteria.json` i mają stabilne identyfikatory, np.
 `C1`, `C2`.
 
@@ -172,27 +168,51 @@ Scout waliduje wejście w tej kolejności:
 
 ## Manifest kontekstu
 
-Manifest jest zwięzłym indeksem kontekstu załadowanego przez agenta głównego
-albo `context-refresher`. Zawiera ścieżki i krótkie role źródeł, nie ich treść:
+Agent główny opisuje stan projektu i swoje odczyty podczas odświeżenia.
+Decyzje zadania przekaż osobno w handoffie. Przykład wejścia do `write`:
 
-```yaml
-version: 1
-role: primary | context-refresher
-repository: stabilny identyfikator repozytorium
-branch: bieżący branch
-head: opcjonalny hash commita
-stack_profile: generic | php-symfony-postgres (wynik resolve_stack_profile)
-rules: [ścieżki repo-relative]
-documentation: [ścieżki repo-relative]
-active_overrides: [krótkie nazwy i wartości, np. aktywny override CQRS]
-constraints: [krótkie inwarianty]
-already_read: [ścieżki repo-relative]
-omitted: [znane, celowo niezaładowane źródła]
+```json
+{
+  "version": 2,
+  "role": "primary",
+  "stack_profile": "generic",
+  "active_overrides": [],
+  "constraints": [],
+  "sources": [
+    {"origin":"project","path":"AGENTS.md","kind":"rules","status":"full"},
+    {"origin":"skills","path":"_shared/references/runtime-quality-procedures.md","kind":"rules","section":["QUALITY-PROCEDURES","1. Przed rozpoczęciem pracy"],"status":"full"}
+  ]
+}
 ```
 
-Manifest waliduj przez `<skills_root>/_shared/scripts/context-manifest.mjs`
-przed przekazaniem go scoutowi lub innemu delegowanemu subagentowi. Manifesty są lokalnymi artefaktami pod
-`CACHE_PATH` i nigdy nie mogą zawierać sekretów.
+- `origin` określa katalog bazowy. `project` to root B, `skills` to
+  `<skills_root>` instalacji A. Podaj względny `path` konkretnego pliku.
+  Nie używaj globów, kluczy mapy, opisów ani ścieżek wychodzących poza
+  katalog bazowy, również przez dowiązania.
+- `kind` to `rules` lub `documentation`. Zakresem jest plik albo jednoznaczna
+  ścieżka nagłówków `section` od nadrzędnego do wybranego. Podaj kolejne
+  tytuły z dokumentu, bez znaków składni Markdown. Zawieranie wymaga zgodności
+  całych kolejnych tytułów. Nie powtarzaj tego samego zakresu po normalizacji.
+- `full` obejmuje cały wskazany zakres wraz z podsekcjami. Nie oznaczaj jego
+  części jako `omitted`. Pełna sekcja nie potwierdza pełnego pliku.
+  Przy niejednoznacznym zakresie lub fragmencie pliku wpisz `partial` dla
+  pliku. `omitted` oznacza świadome pominięcie, np. nieaktywnej referencji.
+  `missing` oznacza niedostępność pliku i wyklucza deklarację jego odczytu.
+  Rozłączne sekcje mogą mieć różne stany.
+- `active_overrides` jest puste lub zawiera `CQRS_MONOLITH_STANDARD_OVERRIDES=1`
+  przy aktywnym rozszerzeniu profilu PHP. Helper zapisuje z B `repository`,
+  `branch`, `head`, `worktree` oraz diagnostyczny czas `generated_at`.
+  Dla odczytanych źródeł A dodaje `sha256` całego pliku do wykrywania zmian.
+  Skrót nie rozszerza zadeklarowanego zakresu.
+- Przechowuj manifest w cache B bez treści dokumentów, środowiska, rozmów
+  i sekretów. `validate` sprawdza strukturę i granice ścieżek. `verify` oraz
+  `summary` rozdzielają stan Git, zgodność konfiguracji i dostępność odczytanych
+  źródeł. Żadna z tych kontroli nie potwierdza kompletności obowiązków.
+- Wersja 1 (także dawny autor `context-refresher`) służy wyłącznie do
+  diagnostyki Git. Odczyty są niepotwierdzone. Sprzeczne `already_read`
+  i `omitted` lub niepełny stan Git wymagają odtworzenia. Przed nową próbą
+  przygotuj wersję 2 z rzeczywistych odczytów, bez przepisywania starych list,
+  historycznych wykonań ani wejść aktywnej próby.
 
 ## Polityka zbierania danych
 
@@ -278,10 +298,11 @@ Opcjonalne `read_coverage` opisuje read-set przekazywany rodzicowi:
 ```
 
 `covered` opisuje rzeczywiste odczyty; `follow_up` może wskazywać ten sam plik
-z powodem nazywającym nieodczytany zakres albo nierozstrzygniętą kwestię. Rodzic nie
-powinien ponownie czytać ścieżki z `covered`, poza punktowym guardem
+z powodem nazywającym nieodczytany zakres albo nierozstrzygniętą kwestię. Rodzic wykorzystuje
+zweryfikowany raport do rozpoznania kodu. Może otworzyć źródło ze względu
+na osobisty obowiązek, potrzebę dowodu lub punktowy guard
 `read-before-write`, gdy raport nie obejmuje bieżącej wersji lub zakresu patcha,
-zmianą snapshotu, luką w raporcie albo jawnym wymaganiem użytkownika. Sam status
+zmianę snapshotu, lukę w raporcie albo jawne wymaganie użytkownika. Sam status
 `dirty`/`untracked` nie unieważnia ważnego odczytu.
 
 `purpose` jest opcjonalną, deklarowaną etykietą celu odczytu. Jeśli pojawia się

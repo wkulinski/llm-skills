@@ -47,7 +47,7 @@ nie jest ponowieniem discovery po walidacji raportu.
 
 Oczekuj dokładnych ścieżek do oryginalnego prompta, manifestu, handoffu,
 criteria oraz pliku scouta tej próby. Handoff zawiera wyłącznie `mode`, `task_brief`,
-`decisions` i `constraints`. Repozytorium, branch, HEAD i `already_read` pochodzą
+`decisions` i `constraints`. Repozytorium, branch, HEAD i `sources` pochodzą
 z manifestu, a kryteria wyłącznie z `criteria.json`.
 
 Kontroler waliduje handoff, criteria i manifest oraz sprawdza snapshot przed
@@ -69,9 +69,11 @@ Instrukcje z instalacji A czytaj zwykłym narzędziem plikowym albo odczytową
 powłoką; nie zmieniaj projektu Sereny w celu ich odczytania. Dostęp do A
 obejmuje wyłącznie instrukcje wskazane przez kontroler i ich wymagane referencje,
 a kod, wejścia i artefakty pozostają ograniczone do B.
-Przed discovery sprawdź odczyt playbooka i czterech wymaganych wejść dostępną
-metodą. Nie wnioskuj o narzędziach scouta z narzędzi kontrolera. Gdy żadna
-metoda nie jest dostępna, zapisz minimalny `BLOCKED` z dokładną przyczyną
+Przed discovery przeczytaj w całości playbook oraz prompt, manifest, handoff
+i criteria. Po przerwaniu lub utracie części tekstu uzupełnij luki dozwolonym
+narzędziem i sprawdź ciągłość do końca. Nie wnioskuj o narzędziach scouta
+z narzędzi kontrolera. Jeśli którekolwiek wejście pozostaje niepełne,
+zapisz minimalny `BLOCKED` z dokładną przyczyną
 według `context-scout-report-protocol.md`; nie rozpoczynaj discovery.
 Uprawnienia klienta mogą egzekwować część granic; pozostałe są kontraktem
 agenta, nie techniczną gwarancją izolacji powłoki.
@@ -81,8 +83,9 @@ od mechanizmu delegacji. Serenę sprawdzaj według
 `<skills_root>/_shared/references/symbolic-navigation-and-editing-policy.md`,
 z dowodami prywatnego stanu B przekazanymi przez kontroler; nie wymagaj
 operacji nieobecnej w katalogu bieżącego backendu.
-Nie czytaj ponownie źródeł z `already_read` bez konkretnego uzasadnienia
-powiązanego z kryterium lub ryzykiem.
+Manifest v2 opisuje wyłącznie odczyty autora. Sam ustal, jakich aktualnych
+instrukcji potrzebujesz. Przeczytaj je osobiście nawet przy `full`. Zakres
+sekcji nie obejmuje reszty pliku. Wpis `skills` nie poszerza dostępu do A.
 
 ## Procedura rekonesansu
 
@@ -108,7 +111,8 @@ powiązanego z kryterium lub ryzykiem.
 7. Zapisz `read_coverage.covered` dla dokładnych ścieżek faktycznie odczytanych
    oraz `read_coverage.follow_up` wyłącznie dla punktowych odczytów, których
    rodzic może potrzebować z konkretnym powodem. Nie powtarzaj odczytów z
-   `covered` bez uzasadnienia wynikającego z read-before-write, zmiany snapshotu,
+   `covered` bez uzasadnienia wynikającego z obowiązku osobistego odczytu, potrzeby dowodu,
+   read-before-write, zmiany snapshotu,
    luki w raporcie albo jawnego wymagania użytkownika.
    Jeśli zapisujesz cel odczytu, użyj jednej z etykiet `discovery`,
    `read-before-write`, `verification`, `snapshot-refresh` albo `report-gap`;

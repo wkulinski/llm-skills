@@ -6,6 +6,9 @@ description: >-
   zleca rundę trałowania kodu lub przeszukanie repozytorium pod kątem wskazanego
   ryzyka.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/reuse-policy.md

@@ -9,6 +9,9 @@ compatibility: Git-based projects.
 metadata:
   mode: read-only
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - code-review/references/review-checklists.md
   - code-review/references/plan-review.md
@@ -242,7 +245,11 @@ Use the project's documented commands and execution environment whenever possibl
 
 Technology-specific knowledge should come from the model, the code, and repository documentation. The skill defines **what must be investigated**, not a tutorial for each technology.
 
-When a read of a rule, contract, or documentation section that applies to the reviewed behavior is truncated, complete the part that governs the behavior before relying on it. A cut-off excerpt does not cover the omitted text, and the verdict must not rest on an unread applicable section.
+Read each applicable rule, contract or required documentation section in full
+before relying on it. Follow the recovery procedure in
+`<skills_root>/_shared/references/runtime-core.md`. In a separate review session,
+use `./AGENTS.md` as a rule source without running the startup procedure.
+Report `INCOMPLETE` if essential text cannot be recovered.
 
 ### Applicable rules
 

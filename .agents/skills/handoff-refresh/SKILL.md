@@ -5,6 +5,9 @@ description: >-
   Użyj, gdy przekazujesz kontekst dalej, kończysz sesję lub wznawiasz pracę
   w nowej sesji.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
 ---
