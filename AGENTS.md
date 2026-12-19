@@ -78,26 +78,28 @@ Notes:
 
 ## Zrozumiała komunikacja
 
-Przed pierwszą odpowiedzią dla użytkownika odczytaj i stosuj
-[sekcję „2.1. Zrozumiała komunikacja z użytkownikiem”](.agents/skills/_shared/references/runtime-collaboration-guidelines.md#21-zrozumiała-komunikacja-z-użytkownikiem).
-Obowiązek dotyczy agenta przygotowującego odpowiedź, niezależnie od aktywnego
-skilla i wykonania refreshu przez subagenta. Jeśli bieżąca wersja sekcji została
-już wczytana w jego kontekście, nie odczytuj jej ponownie. Sam odczyt tej sekcji
-nie wymaga uruchamiania pełnego `$context-refresh`.
+Jako agent główny przed pierwszą decyzją lub merytoryczną odpowiedzią osobiście
+odczytaj i stosuj cały rdzeń, niezależnie od skilla i delegacji. Jeśli klient
+wymaga wcześniejszej zapowiedzi, zapowiedz wyłącznie rozpoczęcie pracy.
+Jeśli masz już pełny aktualny tekst, nie pobieraj go ponownie. W przeciwnym
+razie wykonaj poniższe polecenie z katalogu głównego projektu jako jedyną
+operację pierwszego wywołania narzędzia.
 
-## Role agentów i lifecycle kontekstu
+```bash
+cat .agents/skills/_shared/references/runtime-core.md
+```
 
-Agent główny odpowiada za rozmowę z użytkownikiem, interpretację issue, kryteria
-akceptacji i lifecycle kontekstu projektu. Właścicielem procedury startowej jest
+Przed dalszą pracą uzupełnij widoczne braki mniejszymi ciągłymi zakresami
+aż do końca pliku. Jeśli pliku brakuje lub nie możesz
+odzyskać całości, wskaż brak i wstrzymaj zależne kroki. Sam odczyt rdzenia
+nie uruchamia `$context-refresh`.
+
+## Kontekst projektu
+
+Jako agent główny przed wyborem procedury zastosuj
+`.agents/skills/_shared/references/skill-routing-policy.md`. Przy pracy
+z projektem lub na żądanie odświeżenia stosuj sekcję 1
 `.agents/skills/_shared/references/runtime-quality-procedures.md`.
-
-Przy rozpoczęciu sesji agenta głównego uruchom `$context-refresh` wyłącznie, gdy
-brakuje ważnego manifestu kontekstu, kontekst jest nieaktualny albo zadanie jest
-przekrojowe lub nieznane. Gdy ważny manifest istnieje, działaj na nim i wykonuj
-odczyty punktowe zamiast powtarzać pełny refresh.
-
-Delegowane subagenty **nie** uruchamiają automatycznie `$context-refresh`.
-Otrzymują zwarty handoff/manifest zamiast kopii treści issue lub pełnej
-dokumentacji i działają zgodnie z kontraktem swojego promptu. Jedyną delegowaną
-rolą, która może wykonać pełny refresh, jest `context-refresher`, gdy agent
-główny jawnie ją wybierze.
+Uwzględnij lokalne obowiązki przed zależną decyzją. Przed pracą techniczną
+przeczytaj całe procedury jakości. Za rozmowę, interpretację issue, kryteria
+akceptacji i odświeżenie odpowiada agent główny.

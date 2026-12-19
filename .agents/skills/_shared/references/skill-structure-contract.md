@@ -75,10 +75,21 @@ po wyborze obowiązuje powyższa kolejność dla procedur wykonawczych.
 Kolejność priorytetów jest stała — zmiana należy do właściciela tego kontraktu,
 a nie do pojedynczego skilla.
 
+## Aktywacja procedury
+
+Przy każdym wyborze skilla stosuj [regułę pełnego odczytu](./runtime-core.md#pełny-odczyt-przed-działaniem).
+Obejmuje ona cały aktywny `SKILL.md` oraz obowiązkowe wejścia bieżącego kroku.
+
 ## Semantyka `shared_files`
 
 - `shared_files` to płaska lista wpisów w frontmatterze `SKILL.md`. Wpisy są
   relative względem `skills_root` z powodów kompatybilności z toolingiem repo.
+- Każdy skill deklaruje w `shared_files` pliki startowe z katalogu
+  `_shared/references/` używane przez wzór `AGENTS.md` konsumenta:
+  `runtime-core.md`, `skill-structure-contract.md`, `skill-routing-policy.md`
+  i `runtime-quality-procedures.md`. Dla wywoływanych procedur zainstaluj
+  również ich skille z własnymi deklaracjami, np. `context-refresh`
+  do odświeżania kontekstu projektu.
 - Deklaracja znaczy „plik jest zadeklarowany i dostępny dla tego skilla”, a nie
   „każdy wpis trzeba przeczytać w całości przed startem”. Pliki z listy czyta się
   na żądanie, gdy aktywny krok workflow faktycznie ich potrzebuje.
@@ -109,5 +120,6 @@ a nie do pojedynczego skilla.
 ## Powiązania
 
 - Routing nadrzędnego workflow: `skill-routing-policy.md`.
-- Zasady współpracy i wykonania technicznego: `runtime-collaboration-guidelines.md`.
+- Zasady startowe: `runtime-core.md`.
+- Techniczne zasady współpracy i wykonania: `runtime-collaboration-guidelines.md`.
 - Egzekwowanie reguł MUST: `skills-shared-files.test.mjs`.

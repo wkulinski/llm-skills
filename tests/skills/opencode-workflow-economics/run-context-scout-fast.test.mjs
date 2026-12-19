@@ -1,7 +1,9 @@
+import {checkScoutManifest} from "./scout-manifest-fixture.mjs";
 import {readFileSync} from "node:fs";
 import {describe, expect, it} from "vitest";
 
 import {
+    materializeBenchmarkInputs,
     buildFallbackPrompt,
     buildScoutPrompt,
     isReportValid,
@@ -217,4 +219,8 @@ describe("summarizeResult gates", () => {
         expect(summary.gates.fallback_rate).toBe(0.5);
         expect(summary.session_ids).toEqual(["f1", "p1", "p2"]);
     });
+});
+
+it("generates v2 with the actual project profile and worktree", async () => {
+    await checkScoutManifest(materializeBenchmarkInputs);
 });

@@ -1,22 +1,44 @@
 #!/usr/bin/env node
+import {createHash} from "node:crypto";
 import {createWriteStream, existsSync} from "node:fs";
 import {mkdir, readFile, writeFile} from "node:fs/promises";
 import {spawn} from "../../_shared/scripts/file-process-async.mjs";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
+import {createContextManifest, verifyContextManifest} from "../../_shared/scripts/context-manifest.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 const VALIDATOR = join(REPO_ROOT, ".agents/skills/_shared/scripts/context-scout-report.mjs");
 
+export async function prepareInlineManifest(options) {
+    const input = join(options.fixtureRoot, "manifest.json");
+    const bytes = await readFile(input);
+    const template = JSON.parse(bytes);
+    if (options.manifestHash !== undefined) {
+        if (createHash("sha256").update(bytes).digest("hex") !== options.manifestHash) {
+            throw new Error("Benchmark manifest changed between arms");
+        }
+        const result = verifyContextManifest(template, options.repoDir);
+        if (!result.valid || template.version !== 2) {
+            throw new Error(`Expected verified v2 benchmark manifest: ${result.errors.join("; ")}`);
+        }
+        return {manifest: template, manifestPath: input};
+    }
+    const manifest = createContextManifest(template, options.repoDir);
+    const manifestPath = join(options.outputDir, "inline-manifest.json");
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n", {mode: 0o600});
+    return {manifest, manifestPath};
+}
+
 async function main() {
     const options = parseArgs(process.argv.slice(2));
     if (options.concurrency > 2) { throw new Error("--concurrency cannot exceed 2"); }
     await mkdir(options.outputDir, {recursive: true});
-    const manifest = JSON.parse(await readFile(join(options.fixtureRoot, "manifest.json"), "utf8"));
+    const {manifest, manifestPath} = await prepareInlineManifest(options);
     if (options.snapshotDir) { options.repoDir = options.snapshotDir; }
-    const jobs = options.variants.flatMap((variant) => Array.from({length: options.repetitions}, (_, index) => ({variant, repetition: index + 1, manifest})));
+    const jobs = options.variants.flatMap((variant) => Array.from({length: options.repetitions}, (_, index) => ({variant, repetition: index + 1, manifest, manifestPath})));
     const results = await runPool(jobs, options);
     const summary = {arm: "inline", repetitions: options.repetitions, concurrency: options.concurrency, variants: options.variants, repo_dir: options.repoDir, results};
     await writeFile(join(options.outputDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, {mode: 0o600});
@@ -44,7 +66,7 @@ async function runJob(job, options) {
     const logPath = join(outputDir, "stderr.log");
     const prompt = buildInlinePrompt({
         promptPath: join(fixtureDir, "prompt.txt"),
-        manifestPath: join(options.fixtureRoot, "manifest.json"),
+        manifestPath: job.manifestPath,
         handoffPath: join(fixtureDir, "handoff.json"),
         criteriaPath: join(fixtureDir, "criteria.json"),
         reportPath,
@@ -122,6 +144,7 @@ function parseArgs(args) {
         const key = args[index];
         const value = args[index + 1];
         if (key === "--fixture-root") { options.fixtureRoot = resolve(value); }
+        else if (key === "--manifest-hash") { options.manifestHash = value; }
         else if (key === "--output-dir") { options.outputDir = resolve(value); }
         else if (key === "--repo-dir") { options.repoDir = resolve(value); }
         else if (key === "--snapshot-dir") { options.snapshotDir = resolve(value); }

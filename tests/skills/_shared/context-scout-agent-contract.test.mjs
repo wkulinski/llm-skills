@@ -32,7 +32,10 @@ describe("single scout adapter contract", () => {
             expect(config).toContain(`"${role.slice(0, -3)}": {`);
         }
         const distribution = JSON.parse(read("distribution/linux-opencode/manifest.json"));
-        expect(distribution.requiredRoles).toEqual(["context-refresher", "context-scout"]);
+        expect(distribution.requiredRoles).toEqual(["context-scout"]);
+        expect(config).not.toContain('"context-refresher"');
+        const template = JSON.parse(read("distribution/linux-opencode/opencode.json.dist"));
+        expect(Object.keys(template.agent)).toEqual(distribution.requiredRoles);
     });
     it("makes the policy portable and separates numeric quotas from source validity", () => {
         const policy = read(".agents/skills/_shared/references/repository-context.md");

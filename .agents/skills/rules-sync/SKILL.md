@@ -5,6 +5,8 @@ description: >-
   usuwa duplikaty z `AGENTS.md` i docs, zostawia lokalne nadpisania i raportuje
   je jawnie. Użyj, gdy porządkujesz zasady po synchronizacji skilli.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/runtime-quality-procedures.md
@@ -70,6 +72,7 @@ Fallback resolve ścieżek:
   - `quality_procedures_doc_path` (resolved z klucza lub fallbacku od `MAIN_DOC`).
 - Źródła porównania:
   - wszystkie `<skills_root>/*/SKILL.md` (z pominięciem `<skills_root>/_shared/` i tego skilla),
+  - `<skills_root>/_shared/references/runtime-core.md`,
   - `<skills_root>/_shared/references/runtime-collaboration-guidelines.md`,
   - `<skills_root>/_shared/references/runtime-quality-procedures.md`,
   - wyłącznie standardy aktywowane według `<skills_root>/_shared/references/project-profiles.md` (także przy czytaniu odwołań ze skilli).

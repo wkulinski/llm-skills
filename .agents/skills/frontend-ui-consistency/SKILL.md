@@ -7,6 +7,10 @@ description: >-
   widoki przed implementacją.
 compatibility: Wymaga Bash, Node.js, Git, Playwright CLI oraz narzędzia do odczytu screenshotów jako obrazów.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - _shared/references/playwright-cli-verification.md
   - _shared/references/symfony-ux-twig-components.md

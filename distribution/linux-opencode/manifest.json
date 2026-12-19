@@ -22,10 +22,6 @@
     ],
     "files": [
         {
-            "source": ".opencode/agents/context-refresher.md",
-            "target": ".opencode/agents/context-refresher.md"
-        },
-        {
             "source": ".opencode/agents/context-scout.md",
             "target": ".opencode/agents/context-scout.md"
         },
@@ -52,7 +48,6 @@
         ".agents/qa-run.matrix.json"
     ],
     "requiredRoles": [
-        "context-refresher",
         "context-scout"
     ],
     "requiredMcp": [

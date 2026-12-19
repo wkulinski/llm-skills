@@ -5,6 +5,8 @@ description: >-
   `AGENTS.md`. Użyj, gdy lista skilli, ich opisy lub tabela triggerów wymagają
   odświeżenia.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/env-load.sh
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md

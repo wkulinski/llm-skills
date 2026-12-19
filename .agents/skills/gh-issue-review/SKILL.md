@@ -4,6 +4,9 @@ description: >-
   Wypycha gałąź, otwiera PR do domyślnej gałęzi repo, ustawia status In review
   i opcjonalnie przydziela reviewera. Użyj, gdy issue jest gotowe do review.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/references/skill-structure-contract.md

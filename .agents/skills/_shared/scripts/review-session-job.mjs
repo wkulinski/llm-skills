@@ -221,6 +221,11 @@ ask the user questions, and do not start other agents or harness sessions. Do no
 or delete repository files; your own temporary artifacts may go only under
 ${job.cache_root}.
 
+Before assessment, recover visible gaps in any required input, including the
+core instructions themselves. After truncation or interruption use smaller
+contiguous ranges with permitted tools and verify continuity through the end.
+If essential text remains unavailable, report INCOMPLETE with the reason.
+
 Job: ${job.job_id}
 binding_sha256: ${job.binding_sha256}
 Response file: {{RESPONSE_PATH}}

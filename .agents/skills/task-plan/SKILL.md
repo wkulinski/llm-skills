@@ -5,6 +5,8 @@ description: >-
   zweryfikowany plan wykonawczy: rozdziela fakty, hipotezy i decyzje. Użyj, gdy
   potrzebujesz planu wykonawczego przed implementacją.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-structure-contract.md
   - _shared/scripts/file-process.mjs
   - _shared/scripts/file-process-async.mjs
   - _shared/references/task-plan-contract.md
@@ -606,8 +608,8 @@ zapytaj, czy punkt utrzymać, przeformułować czy wykluczyć.
 
 #### Obowiązkowy kanał interakcji
 
-W każdej rundzie, także przed pierwszym zapisem planu, stosuj sekcję 2.1
-`<skills_root>/_shared/references/runtime-collaboration-guidelines.md`.
+W każdej rundzie, także przed pierwszym zapisem planu, stosuj zasady pytań z
+`<skills_root>/_shared/references/runtime-core.md`.
 Gdy wykonujesz skill jako subagent, przekaż rundę agentowi zlecającemu zgodnie
 z sekcją „Pytania i blokady podczas delegacji” w
 `<skills_root>/_shared/references/context-subagent-contract.md`.

@@ -5,6 +5,8 @@ description: >-
   `COMMIT_MESSAGE_DIR/commit-message.txt`. Użyj, gdy chcesz przygotować commit
   message przed `$git-commit`.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md

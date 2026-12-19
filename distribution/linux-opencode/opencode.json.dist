@@ -6,10 +6,6 @@
         ]
     },
     "agent": {
-        "context-refresher": {
-            "model": "YOUR_PROVIDER/YOUR_FAST_MODEL",
-            "variant": "YOUR_VARIANT"
-        },
         "context-scout": {
             "model": "YOUR_PROVIDER/YOUR_SCOUT_MODEL",
             "variant": "YOUR_VARIANT"

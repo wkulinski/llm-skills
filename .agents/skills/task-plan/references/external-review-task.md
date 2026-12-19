@@ -4,9 +4,16 @@ bound inputs, the repository and the running dev application.
 
 ## Method
 
-Read and follow `<skills_root>/code-review/SKILL.md` for the `plan` target,
-including its reference routing for continuation reviews. Read the files directly;
-do not wait for a skill tool. The plan contract is
+Before assessment, read and apply both files in full from this installation:
+- `<skills_root>/_shared/references/runtime-core.md`
+- `<skills_root>/code-review/SKILL.md` for the `plan` target, including its
+  reference routing for continuation reviews.
+
+Read each file directly with a separate `cat` or the permitted file tool.
+Do not wait for a skill tool. Under section 3, use the consumer's `AGENTS.md`
+as a source of rules without running its startup procedure. Read all applicable
+rules in full, including local, path-specific and active profile rules.
+The plan contract is
 `<skills_root>/_shared/references/task-plan-contract.md`.
 
 Bound inputs depend on scope:

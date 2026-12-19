@@ -13,6 +13,8 @@ not need to be a PHP application: this example uses the generic core.
 
 1. Follow [installation](INSTALLATION.md) steps 1–2 to deliver the starter files.
 2. In the consumer, merge the [minimal AGENTS/docs_map block](CONFIGURATION.md#ownership-and-skill-paths).
+   Run the startup command in that block from the consumer root and confirm
+   that you can read the entire file before starting a session.
    The example points `MAIN_DOC` to the consumer's root `README.md`; create a
    short project description there if needed. Add `var/agent/` to the
    consumer's `.gitignore` so cache and durable work state stay local.
@@ -28,8 +30,9 @@ not need to be a PHP application: this example uses the generic core.
    Replace an existing `/docs/plans/` rule with the last two lines; leaving the
    parent directory ignored would also hide its publications. The publisher
    reports ignored outputs instead of editing `.gitignore` or forcing staging.
-3. Complete the [OpenCode role/MCP configuration](CONFIGURATION.md#opencode-agent-runtime-model--thinking),
-   replacing all template placeholders with local values. Restart OpenCode.
+3. Register the installed skills path in [OpenCode](CONFIGURATION.md#opencode-agent-runtime-model--thinking).
+   Configure the scout and its tools before delegated discovery. You can run
+   the first refresh without them. Restart OpenCode.
 4. Run the [context preflight](INSTALLATION.md#context-preflight).
    This context-only run needs no plan or QA matrix.
 
@@ -60,11 +63,15 @@ $context-refresh Quick. Load this project's context and report the manifest path
 and any missing configuration. Do not edit application code, run full QA, or commit.
 ```
 
-Expected outcome:
+The main agent runs Quick by default. Request Full explicitly for a wider
+document review. Neither mode delegates the refresh to the discovery scout.
+See [context-refresh](../.agents/skills/context-refresh/SKILL.md) for the selection rules.
+
+Expected outcome for a complete refresh:
 
 - a short context summary;
 - the `docs_map` keys and documents used, including your `MAIN_DOC`;
-- a change inventory and a validated context manifest under `CACHE_PATH`
+- a change inventory and a validated and verified v2 context manifest under `CACHE_PATH`
   (default `var/agent/cache/`); use the returned paths;
 - a list of missing files or tools, if any.
 

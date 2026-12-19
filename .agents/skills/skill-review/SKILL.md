@@ -8,6 +8,8 @@ description: >-
 metadata:
   mode: read-only
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - skill-review/references/conformance-checklist.md
   - skill-review/references/catalog-checklist.md
@@ -198,7 +200,7 @@ repozytorium.
 ## Przykłady
 
 - `$skill-review` — zaudytuj `.agents/skills/code-implement/SKILL.md` w trybie `conformance`.
-- `$skill-review` — zaudytuj `.opencode/agents/context-refresher.md` pod kątem frontmattera, opisu i relacji z konfiguracją.
+- `$skill-review` — zaudytuj `.opencode/agents/context-scout.md` pod kątem frontmattera, opisu i relacji z konfiguracją.
 - `$skill-review` — sprawdź `AGENTS.md` i bloki instrukcji w `README.md` (target `rules`).
 - `$skill-review` — zaudytuj cały katalog (target `catalog`, `--run-mode full`) i oceń relacje oraz triangulację.
 - `$skill-review` — zgłoś `standard-gap` dla wymiaru, którego standard nie opisuje.

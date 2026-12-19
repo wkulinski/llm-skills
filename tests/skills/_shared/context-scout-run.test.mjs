@@ -5,21 +5,25 @@ import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {afterEach, test} from "vitest";
 import {prepareScout, claimScout, settleScout, abortScout} from "../../../.agents/skills/_shared/scripts/context-scout-run.mjs";
-import {enrichContextManifest} from "../../../.agents/skills/_shared/scripts/context-manifest.mjs";
+import {createContextManifest} from "../../../.agents/skills/_shared/scripts/context-manifest.mjs";
 
 const temp = [];
 afterEach(() => { for (const root of temp.splice(0)) { fs.rmSync(root, {recursive: true, force: true}); } });
-function fixture(worktree = false) {
+function fixture(worktree = false, profile = "generic") {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "single-scout-")); temp.push(root);
     const git = (cwd, ...args) => execFileSync("git", args, {cwd, stdio: "pipe"});
     git(root, "init", "-q"); git(root, "config", "user.name", "Fixture"); git(root, "config", "user.email", "fixture@example.test");
     fs.writeFileSync(path.join(root, "AGENTS.md"), "Repository Guidelines\n".repeat(140));
-    fs.writeFileSync(path.join(root, ".gitignore"), "var/\n"); git(root, "add", "."); git(root, "commit", "-qm", "fixture");
+    fs.writeFileSync(path.join(root, ".env"), "APP_ENV=dev\nSKILLS_STACK_PROFILE=generic\nCQRS_MONOLITH_STANDARD_OVERRIDES=0\n");
+    fs.writeFileSync(path.join(root, ".gitignore"), "var/\n.env.local\n"); git(root, "add", "."); git(root, "commit", "-qm", "fixture");
     let cwd = root;
     if (worktree) { cwd = path.join(root, "issue"); git(root, "worktree", "add", "--detach", cwd); }
     const dir = path.join(cwd, "var/agent/cache/scout"); fs.mkdirSync(dir, {recursive: true});
     const write = (name, value) => { const file = path.join(dir, name); fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value)); return file; };
-    const manifest = enrichContextManifest({version: 1, role: "primary", stack_profile: "generic", rules: ["AGENTS.md"], documentation: [], active_overrides: [], constraints: [], already_read: [], omitted: []}, {cwd});
+    fs.writeFileSync(path.join(cwd, ".env.local"), `SKILLS_STACK_PROFILE=${profile}\n`);
+    const manifest = createContextManifest({constraints: [], sources: [
+        {origin: "project", path: "AGENTS.md", kind: "rules", status: "full"},
+    ]}, cwd);
     const args = {
         "prompt-file": write("prompt.txt", "Map repository rules."), manifest: write("manifest.json", manifest),
         handoff: write("handoff.json", {mode: "cross-layer", task_brief: "Map rules.", decisions: [], constraints: []}),
@@ -40,7 +44,21 @@ function start(f) { const claim = claimScout(f.common); return {...claim, args: 
 test("one scout finalizes a complete report with unbounded valid ranges in an external consumer", () => {
     const f = fixture(); const c = start(f);
     assert.equal(c.dispatch.subagent_type, "context-scout");
-    assert.match(c.dispatch.prompt, /no numeric limits/);
+    const prompt = c.dispatch.prompt;
+    const playbook = path.resolve(import.meta.dirname, "../../../.agents/skills/_shared/references/repository-context-scout-playbook.md");
+    assert.ok(prompt.includes(playbook));
+    for (const key of ["prompt", "manifest", "handoff", "criteria"]) {
+        assert.ok(prompt.includes(`Read immutable ${key}: ${f.args[key === "prompt" ? "prompt-file" : key]}`));
+    }
+    assert.match(prompt, /Before discovery, read the entire playbook and all four immutable inputs/);
+    assert.match(prompt, /interruption.*middle or end.*recover missing text.*allowed tools/);
+    assert.match(prompt, /input remains incomplete, write BLOCKED with the reason/);
+    assert.doesNotMatch(prompt, /runtime-core/);
+    assert.match(prompt, /Read only the consumer project and the supplied installation instructions/);
+    assert.match(prompt, /Never execute .*helpers or validators/);
+    assert.match(prompt, /Do not delegate/);
+    assert.match(prompt, /Read required instructions personally.*even when marked full or covered/);
+    assert.match(prompt, /no numeric limits/);
     assert.doesNotMatch(c.dispatch.prompt, /CLAIM_FALLBACK|effective_file_budget|at most/);
     fs.writeFileSync(c.scoutPath, JSON.stringify(report()));
     const result = settleScout(c.args);
@@ -94,10 +112,10 @@ test("wrong mode is repaired even when its JSON envelope is otherwise valid", ()
     assert.equal(settleScout(c.args).validation.diagnostics.stage, "report-mode");
     fs.writeFileSync(c.scoutPath, JSON.stringify(report())); assert.equal(settleScout(c.args).finalized.complete, true);
 });
-for (const changed of ["prompt", "source"]) {
+for (const changed of ["prompt", "manifest", "source"]) {
     test(`changed ${changed} aborts the run instead of accepting stale evidence`, () => {
         const f = fixture(); const c = start(f);
-        fs.writeFileSync(changed === "prompt" ? f.args["prompt-file"] : path.join(f.cwd, "AGENTS.md"), "changed\n");
+        fs.writeFileSync(changed === "source" ? path.join(f.cwd, "AGENTS.md") : f.args[changed === "prompt" ? "prompt-file" : "manifest"], "changed\n");
         assert.throws(() => settleScout(c.args), /changed/);
         assert.equal(JSON.parse(fs.readFileSync(f.prepared.statePath)).phase, "ABORTED");
     });
@@ -123,3 +141,44 @@ test("JSON null is returned for report repair instead of crashing the controller
     assert.equal(result.next.action, "REPAIR_REPORT"); assert.equal(result.validation.diagnostics.stage, "scout-status");
     abortScout(f.common);
 });
+
+test("prepare requires regeneration of legacy manifests before discovery", () => {
+    const f = fixture();
+    const {sources, ...manifest} = JSON.parse(fs.readFileSync(f.args.manifest));
+    f.write("old.json", {...manifest, version: 1, role: "context-refresher", rules: [], documentation: [], already_read: [], omitted: []});
+    assert.throws(() => prepareScout({...f.args, manifest: path.join(path.dirname(f.args.manifest), "old.json")}, f.cwd), /MANIFEST_REGENERATION_REQUIRED/);
+    abortScout(f.common);
+});
+
+for (const stage of ["claim", "settle", "repair"]) {
+    test(`ignored configuration change aborts ${stage} with unchanged Git and inputs`, () => {
+        const f = fixture(false, stage === "claim" ? "generic" : "php-symfony-postgres");
+        const before = fs.readFileSync(f.args.manifest);
+        const c = stage === "claim" ? null : start(f);
+        if (stage === "repair") {
+            fs.writeFileSync(c.scoutPath, "null");
+            assert.equal(settleScout(c.args).phase, "REPAIR_REQUIRED");
+        }
+        if (c) { fs.writeFileSync(c.scoutPath, JSON.stringify(report())); }
+        const config = stage === "repair" ? "SKILLS_STACK_PROFILE=invalid" :
+            "SKILLS_STACK_PROFILE=php-symfony-postgres" + (c ? "\nCQRS_MONOLITH_STANDARD_OVERRIDES=1" : "");
+        fs.writeFileSync(path.join(f.cwd, ".env.local"), config + "\n");
+        assert.throws(() => c ? settleScout(c.args) : claimScout(f.common), /git=matched; profile:/);
+        const state = JSON.parse(fs.readFileSync(f.prepared.statePath));
+        assert.equal(state.phase, "ABORTED");
+        assert.equal(state.snapshot_changed, false);
+        assert.deepEqual(fs.readFileSync(f.args.manifest), before);
+        assert.throws(() => prepareScout(f.args, f.cwd), /git=matched; profile:/);
+    });
+}
+
+for (const stage of ["claim", "settle"]) {
+    test(`malformed active env aborts ${stage} instead of matching the default profile`, () => {
+        const f = fixture();
+        const claim = stage === "settle" ? start(f) : null;
+        if (claim) { fs.writeFileSync(claim.scoutPath, JSON.stringify(report())); }
+        fs.writeFileSync(path.join(f.cwd, ".env.local"), 'SKILLS_STACK_PROFILE="php-symfony-postgres\n');
+        assert.throws(() => claim ? settleScout(claim.args) : claimScout(f.common), /git=matched; profile: configuration unavailable/);
+        assert.equal(JSON.parse(fs.readFileSync(f.prepared.statePath)).phase, "ABORTED");
+    });
+}

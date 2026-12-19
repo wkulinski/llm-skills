@@ -5,6 +5,9 @@ description: >-
   ról, punktów wejścia, powiązań i API modułów oraz odnośników do `MAIN_DOC`.
   Użyj, gdy zmienia się struktura lub dokumentacja modułów.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/symbolic-navigation-and-editing-policy.md

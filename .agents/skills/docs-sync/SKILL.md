@@ -5,6 +5,8 @@ description: >-
   usuwa rozbieżności, aktualizuje odwołania i sprawdza spójność. Użyj, gdy
   dokumenty wymagają przeglądu po zmianach w kodzie lub strukturze.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/runtime-quality-procedures.md
@@ -107,7 +109,7 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
 6. (Faza domenowa) Opcjonalnie (jeśli dotyczy i zdefiniowano `TESTS_README`): README testów:
    - jeśli zmiana dotyczy sposobu uruchamiania testów lub infrastruktury testów, zaktualizuj opis tak, by odpowiadał stanowi repo.
 7. (Faza proceduralna / skills-first) Ustal mapę źródeł prawdy:
-   - sprawdź zawartość `<skills_root>/` oraz dokumenty proceduralne shared (`<skills_root>/_shared/references/runtime-collaboration-guidelines.md`, `<skills_root>/_shared/references/runtime-quality-procedures.md`),
+   - sprawdź zawartość `<skills_root>/` oraz dokumenty proceduralne shared (`<skills_root>/_shared/references/runtime-core.md`, `<skills_root>/_shared/references/runtime-collaboration-guidelines.md`, `<skills_root>/_shared/references/runtime-quality-procedures.md`),
    - dla procedur operacyjnych przyjmij skille jako nadrzędne (skills-first),
    - przykładowe mapowanie (jeśli te skille istnieją w repo):
      - QA/linty/testy → `$qa-run` (`<skills_root>/qa-run/SKILL.md`)

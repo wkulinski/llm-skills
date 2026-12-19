@@ -292,6 +292,14 @@ Granicę „tylko odczyt plików repozytorium” wyznacza prompt; zmiana powiąz
 wejścia jest wykrywana przy `accept`, ale nie jest cofana. Konsekwencje opisuje
 `SECURITY.md`.
 
+## Obowiązkowe wejścia recenzenta
+
+Plik zadania wskazuje cały rdzeń i aktywny `SKILL.md` przez `<skills_root>`
+instalacji A. Polecenie wymaga odzyskania braków przed oceną, także w rdzeniu.
+Nieodzyskany niezbędny tekst oznacza `INCOMPLETE`. Recenzent stosuje właściwe
+reguły projektu B bez uruchamiania procedury startowej ani odświeżania
+kontekstu. Nie kontaktuje się z użytkownikiem i nie deleguje pracy.
+
 ## Widok niezależnego plan-review
 
 Dla `kind: plan-review` z żądaniem `review_scope: full` helper zachowuje

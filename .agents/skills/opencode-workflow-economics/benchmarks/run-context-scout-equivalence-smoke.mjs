@@ -15,7 +15,7 @@ import {
     settleScout,
 } from "../../../skills/_shared/scripts/context-scout-run.mjs";
 import {assertArtifactPath} from "../../../skills/_shared/scripts/artifact-path.mjs";
-import {validateContextManifest} from "../../../skills/_shared/scripts/context-manifest.mjs";
+import {createContextManifest} from "../../_shared/scripts/context-manifest.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 const INLINE_RUNNER = join(REPO_ROOT, ".agents/skills/opencode-workflow-economics/benchmarks/run-inline-scout.mjs");
@@ -54,19 +54,6 @@ export function parseArgs(args) {
     return options;
 }
 
-function gitValue(repoDir, args) {
-    const result = spawnSync("git", args, {cwd: repoDir, encoding: "utf8"});
-    return result.status === 0 ? result.stdout.trim() : "";
-}
-
-function gitMetadata(repoDir) {
-    return {
-        repository: gitValue(repoDir, ["config", "--get", "remote.origin.url"]).replace(/^git@[^:]+:/, "").replace(/\.git$/, ""),
-        branch: gitValue(repoDir, ["branch", "--show-current"]) || "detached",
-        head: gitValue(repoDir, ["rev-parse", "HEAD"]),
-    };
-}
-
 function hashFile(filePath) {
     return crypto.createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
@@ -84,20 +71,13 @@ function workspaceHash(repoDir) {
     return {file_count: files.length, sha256: hash.digest("hex")};
 }
 
-async function createInputs(options) {
+export async function createInputs(options) {
     const inputRoot = join(options.outputDir, "inputs");
     await mkdir(inputRoot, {recursive: true});
-    const metadata = gitMetadata(options.repoDir);
     const sourceManifest = JSON.parse(await readFile(join(options.fixtureRoot, "manifest.json"), "utf8"));
-    const manifest = {
-        ...sourceManifest,
-        repository: metadata.repository || sourceManifest.repository,
-        branch: metadata.branch,
-        head: metadata.head,
-        generated_at: new Date().toISOString(),
-    };
-    const validation = validateContextManifest(manifest);
-    if (!validation.valid) { throw new Error(`Generated manifest invalid: ${validation.errors.join("; ")}`); }
+    const manifest = createContextManifest(sourceManifest, options.repoDir);
+    const {repository, branch, head} = manifest;
+    const metadata = {repository, branch, head};
     const manifestPath = join(inputRoot, "manifest.json");
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, {mode: 0o600});
     for (const variant of options.variants) {
@@ -206,11 +186,12 @@ async function runCanonicalJob(options, inputs, variant, repetition) {
     }
 }
 
-async function runInline(options, inputs) {
+async function runInline(options, inputs, manifestHash) {
     const outputDir = join(options.outputDir, "inline");
     const result = spawnSync(process.execPath, [
         INLINE_RUNNER,
         "--fixture-root", inputs.inputRoot,
+        "--manifest-hash", manifestHash,
         "--output-dir", outputDir,
         "--repo-dir", options.repoDir,
         "--opencode", options.opencode,
@@ -254,7 +235,7 @@ export async function runSmoke(options) {
             scout.push(await runCanonicalJob(options, inputs, variant, repetition));
         }
     }
-    const inline = await runInline(options, inputs);
+    const inline = await runInline(options, inputs, inputHashes.manifest);
     const comparisons = [];
     for (const result of scout) {
         const inlineResult = inline.results.find((item) => item.variant === result.variant && item.repetition === result.repetition);

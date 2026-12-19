@@ -31,6 +31,23 @@ describe("skill shared_files contract", () => {
         expect(failures, ["Invalid shared_files references:", ...failures].join("\n")).toEqual([]);
     });
 
+    it("includes the startup rules in every standalone skill installation", () => {
+        for (const skillFile of skillFiles()) {
+            const declared = parseSharedFiles(fs.readFileSync(skillFile, "utf8"), skillFile);
+            for (const name of ["runtime-core", "skill-structure-contract", "skill-routing-policy", "runtime-quality-procedures"]) {
+                expect(declared, skillFile).toContain(`_shared/references/${name}.md`);
+            }
+        }
+    });
+
+    it("ships the cache, inventory and manifest helpers with context-refresh alone", () => {
+        const file = path.join(SKILLS_ROOT, "context-refresh/SKILL.md");
+        const declared = parseSharedFiles(fs.readFileSync(file, "utf8"), file);
+        for (const name of ["artifact-path", "change-inventory", "context-manifest"]) {
+            expect(declared).toContain(`_shared/scripts/${name}.mjs`);
+        }
+    });
+
     it("declares local dependencies of every shared file", () => {
         const failures = [];
 

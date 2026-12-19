@@ -35,8 +35,3 @@ test("OpenCode resolves the single scout with read-only discovery and report-onl
     assert.equal(agent.tools.write === true || agent.tools.apply_patch === true, true);
     assert.equal(agent.tools.bash, true);
 });
-test("OpenCode refresher still reads shared installation and writes only context artifacts", () => {
-    const agent = debugAgent("context-refresher");
-    assert.equal(actionFor(agent, "external_directory", "/outside/project/*"), "allow");
-    assert.equal(actionFor(agent, "edit", "/outside/project/source.mjs"), "deny");
-});

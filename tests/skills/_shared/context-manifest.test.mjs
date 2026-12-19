@@ -1,11 +1,12 @@
 import {execFileSync, spawnSync} from "node:child_process";
-import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {mkdtempSync, mkdirSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {describe, expect, it} from "vitest";
 
 import {
+    createContextManifest,
     enrichContextManifest,
     getWorktreeFingerprint,
     renderContextManifestSummary,
@@ -84,7 +85,7 @@ describe("context manifest", () => {
         try {
             const manifest = enrichContextManifest({...validManifest, repository: "", branch: "", head: ""}, {cwd: repo});
             expect(manifest.repository).toBe(`local/${path.basename(repo)}`);
-            expect(verifyContextManifest(manifest, repo)).toEqual({valid: true, errors: []});
+            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", sources: "unconfirmed"}});
         } finally {
             rmSync(repo, {recursive: true, force: true});
         }
@@ -252,7 +253,7 @@ describe("context manifest", () => {
                 branch: "",
                 head: "",
             }, {cwd: repo});
-            expect(verifyContextManifest(manifest, repo)).toEqual({valid: true, errors: []});
+            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", sources: "unconfirmed"}});
 
             const metadataStale = verifyContextManifest({...manifest, branch: "other-branch", head: "0".repeat(64)}, repo);
             expect(metadataStale.valid).toBe(false);
@@ -287,7 +288,7 @@ describe("context manifest", () => {
                 encoding: "utf8",
             });
             expect(current.status).toBe(0);
-            expect(current.stdout).toContain("context manifest: current");
+            expect(current.stdout).toContain("git=matched profile=unchecked sources=unconfirmed");
 
             writeFileSync(path.join(repo, "untracked.txt"), "drift\n");
             const stale = spawnSync(process.execPath, [MANIFEST_TOOL, "verify", manifestPath], {
@@ -300,5 +301,82 @@ describe("context manifest", () => {
             rmSync(manifestPath, {force: true});
             rmSync(repo, {recursive: true, force: true});
         }
+    });
+});
+
+describe("manifest v2", () => {
+    const file = {origin: "project", path: "tracked.txt", kind: "rules", status: "full"};
+    const section = (status, ...headings) => ({...file, status, section: headings});
+    const v2 = sources => ({
+        version: 2, role: "primary", stack_profile: "generic", active_overrides: [], constraints: [],
+        repository: "local/test", branch: "main", head: "abc", worktree: validManifest.worktree,
+        generated_at: "2026-12-18T00:00:00Z", sources,
+    });
+
+    it("separates file, contained headings, siblings and origins", () => {
+        const five = section("full", "5");
+        const nested = section("omitted", "5", "5.1");
+        for (const sources of [[file, nested], [five, nested], [nested, five],
+            [five, section("missing", "6")], [file, {...file, path: "./tracked.txt"}],
+            [five, section("partial", " 5 ")]]) {
+            expect(validateContextManifest(v2(sources)).valid).toBe(false);
+        }
+        for (const sources of [[], [five, section("omitted", "6")], [five, {...file, status: "partial"}],
+            [file, {...file, origin: "skills"}]]) {
+            expect(validateContextManifest(v2(sources)).valid).toBe(true);
+        }
+        expect(renderContextManifestSummary(v2([five]))).toContain("Completeness and personal reads are not verified");
+    });
+
+    it("rejects malformed entries, legacy fields, globs and paths outside either root", () => {
+        for (const patch of [{section: []}, {section: [""]}, {section: "5"}, {status: "read"}, {origin: "other"},
+            {kind: "code"}, {contents: "private"}, ...["../other", "/tmp/file", "D:/file", "x/../../file", "docs/*.md", "MAIN_DOC"].map(path => ({path}))]) {
+            expect(validateContextManifest(v2([{...file, ...patch}])).valid).toBe(false);
+        }
+        for (const patch of [{role: "context-refresher"}, {rules: []}, {omitted: []}, {already_read: []}, {documentation: []}]) {
+            expect(validateContextManifest({...v2([]), ...patch}).valid).toBe(false);
+        }
+        const secret = "ghp_example_secret_value";
+        const result = validateContextManifest(v2([section("full", "GH_TOKEN=" + secret)]));
+        expect(result.valid).toBe(false);
+        expect(result.errors.join()).not.toContain(secret);
+    });
+
+    it("retains diagnostic v1 but rejects contradictory normalized reads", () => {
+        expect(validateContextManifest({...validManifest, role: "context-refresher"}).valid).toBe(true);
+        expect(validateContextManifest({...validManifest, omitted: ["docs/../AGENTS.md"]}).errors.join()).toContain("already_read conflicts");
+    });
+
+    it("does not infer completeness from an empty list or accept an unreadable Git state", () => {
+        const repo = makeGitRepo();
+        try {
+            const manifest = createContextManifest({sources: [], constraints: []}, repo);
+            expect(verifyContextManifest(manifest, repo).checks.sources).toBe("no-reads");
+            unlinkSync(path.join(repo, ".git/HEAD"));
+            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: false, checks: {git: "failed"}});
+        } finally { rmSync(repo, {recursive: true, force: true}); }
+    });
+
+    it("checks external installation and ignored project files independently of Git", () => {
+        const repo = makeGitRepo();
+        try {
+            const skills = {...file, origin: "skills", path: "_shared/references/runtime-core.md"};
+            symlinkSync(path.dirname(MANIFEST_TOOL), path.join(repo, "escape"));
+            for (const name of ["escape/context-manifest.mjs", "escape/absent", "escape/../tracked.txt"]) {
+                expect(validateContextManifest(v2([{...file, path: name}]), repo).valid).toBe(false);
+            }
+            writeFileSync(path.join(repo, ".gitignore"), "ignored.md\n.env.local\n");
+            writeFileSync(path.join(repo, ".env"), "APP_ENV=dev\nSKILLS_STACK_PROFILE=generic\nCQRS_MONOLITH_STANDARD_OVERRIDES=0\n");
+            writeFileSync(path.join(repo, "ignored.md"), "present");
+            const manifest = createContextManifest({constraints: [], sources: [
+                skills, {...file, path: "ignored.md", status: "partial"}, {...file, path: "absent", status: "missing"},
+            ]}, repo);
+            expect(verifyContextManifest(manifest, repo).valid).toBe(true);
+            expect(manifest.sources[0].sha256).toMatch(/^[a-f0-9]{64}$/);
+            unlinkSync(path.join(repo, "ignored.md"));
+            expect(verifyContextManifest(manifest, repo).checks).toEqual({git: "matched", profile: "matched", sources: "failed"});
+            writeFileSync(path.join(repo, ".env.local"), "SKILLS_STACK_PROFILE=php-symfony-postgres\n");
+            expect(verifyContextManifest(manifest, repo).checks).toEqual({git: "matched", profile: "changed", sources: "failed"});
+        } finally { rmSync(repo, {recursive: true, force: true}); }
     });
 });

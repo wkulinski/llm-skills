@@ -8,7 +8,7 @@ provider settings and permissions instead of replacing them with catalog files.
 
 | Owner | Content |
 | --- | --- |
-| Catalog | Skill instructions, shared runtime rules and helper scripts, role adapters, session plugin, configuration templates |
+| Catalog | Skill instructions, shared runtime rules and helper scripts, scout adapter, session plugin, configuration templates |
 | Consumer | `AGENTS.md`, documentation paths, active env, tool entrypoints, QA matrix, OpenCode/MCP config and trust |
 
 In your `AGENTS.md`, point the agent at the delivered path contract. A minimal
@@ -21,15 +21,51 @@ path resolution and instruction priority. Follow the selected SKILL.md and
 project rules. Runtime configuration comes from this project, not the catalog.
 
 ## Communication
-Before the first reply to the user, read and apply section
-"2.1. Zrozumiała komunikacja z użytkownikiem" of
-./.agents/skills/_shared/references/runtime-collaboration-guidelines.md,
-regardless of the active skill. Reading it does not require a full
-`$context-refresh`; do not re-read it when its current version is already
-in context.
+As the main agent, personally read and apply the entire startup file before
+your first decision or substantive reply, regardless of skill or delegation.
+If the client requires an earlier message, only announce that work is starting.
+Skip the read if you already have the complete current text. Otherwise run
+this command from the project root as the only operation in the first tool call:
+
+cat .agents/skills/_shared/references/runtime-core.md
+
+Before continuing, recover visible gaps in smaller contiguous ranges through
+the end of the file. If the file is absent
+or recovery fails, report the gap and pause dependent steps. Reading this
+file alone does not trigger `$context-refresh`.
+
+Before choosing a workflow, apply the installation's
+`.agents/skills/_shared/references/skill-routing-policy.md`. For project work
+or a refresh request, follow section 1 of
+`.agents/skills/_shared/references/runtime-quality-procedures.md`.
+Apply local obligations before dependent decisions. Read the full quality
+procedures before technical work. The main agent handles context refresh.
 
 ## Documentation paths
 ```
+
+For a shared installation, use the quoted absolute path chosen at installation
+time. Replace the command above with one like this.
+
+```bash
+cat "/absolute/path/to/shared/skills/_shared/references/runtime-core.md"
+```
+
+Use the same installation for the routing policy, quality procedures and
+skill structure contract. Replace their local path prefix as well. Never guess a
+home directory or commit a personal path to a shared `AGENTS.md`. Use a
+shared path only after checking it in every supported environment. From each
+project root, run the exact proposed command and compare its full output with
+the file from the agreed revision. For example, with `SOURCE` set to that
+reviewed export, substitute the same absolute path in both commands below.
+
+```bash
+cat "/absolute/path/to/shared/skills/_shared/references/runtime-core.md"
+cmp "/absolute/path/to/shared/skills/_shared/references/runtime-core.md" "$SOURCE/.agents/skills/_shared/references/runtime-core.md"
+```
+
+Both commands must succeed. If the file is absent or differs, align the
+installations or use the local layout before sharing the instructions.
 
 Append the following YAML as a fenced `yaml` block in the same `AGENTS.md`:
 
@@ -129,13 +165,10 @@ The [delivered template](../distribution/linux-opencode/opencode.json.dist) is a
 merge example, **not ready-to-run config**. In the consumer's `opencode.jsonc`:
 
 - register the actual local or shared skills path under `skills.paths`;
-- configure the two delivered roles under `agent`, using the adapter filename
-  without `.md` as the key;
-- choose available provider/model IDs and reasoning settings for the refresher
-  and the single `context-scout`; there is no automatic fallback;
-- use `variant` for role reasoning as supported by the provider;
-- allow the main agent to delegate the context roles and keep the scout
-  adapters' read-only code permissions. Each scout may write its complete JSON
+- configure `agent.context-scout` with an available provider/model ID and
+  a reasoning `variant` supported by the provider. There is no automatic fallback.
+- allow the main agent to delegate discovery to the scout and preserve its
+  read-only code permissions. The scout may write its complete JSON
   only to the exact attempt path supplied by the controller, through the native
   `write` or `apply_patch` tool exposed by its profile; read-only shell access is permitted only when file tools are unavailable,
   under the shared playbook boundaries.

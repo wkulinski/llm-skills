@@ -7,6 +7,9 @@ description: >-
   użytkownika. Użyj, gdy zadanie dotyczy kanałów, osób, wiadomości lub plików
   Slacka.
 shared_files:
+  - _shared/references/runtime-core.md
+  - _shared/references/skill-routing-policy.md
+  - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-structure-contract.md
 ---

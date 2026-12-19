@@ -1,23 +1,27 @@
 {
-  "version": 1,
+  "version": 2,
   "role": "primary",
   "repository": "wkulinski/llm-skills",
   "branch": "skills-sync/publish-20260712T203324-4c696388",
   "head": "a8e197ecc919f7b19c36a09eb6487e5d2f4d296a",
-  "rules": ["AGENTS.md"],
-  "documentation": [
-    ".agents/skills/_shared/references/repository-context-hybrid.md",
-    ".agents/skills/_shared/references/repository-context-scout-playbook.md"
-  ],
   "active_overrides": [],
-  "constraints": ["Read-only reconnaissance", "Use the canonical hybrid lifecycle"],
-  "already_read": ["AGENTS.md"],
-  "omitted": [],
+  "constraints": [
+    "Read-only reconnaissance"
+  ],
   "worktree": {
     "staged_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "unstaged_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "untracked_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "combined_sha256": "b486d4482dc02622a91318f38badfdcbbd3b08f0fe866e745bbb979cdcc7e606"
+    "combined_sha256": "eb94ac58d8b3eaa517ac0ad165a057ef3f097663f870f92425086ab598100cde"
   },
-  "generated_at": "2026-07-28T12:31:42.279Z"
+  "generated_at": "2026-07-28T12:31:42.279Z",
+  "stack_profile": "generic",
+  "sources": [
+    {
+      "origin": "project",
+      "path": "AGENTS.md",
+      "kind": "rules",
+      "status": "omitted"
+    }
+  ]
 }
