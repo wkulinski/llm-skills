@@ -276,7 +276,7 @@ Fingerprint cache obejmuje:
 - nazwę sekcji i komendę `cmd`,
 - hash pełnej macierzy QA,
 - resolved `section.patterns` po rozwinięciu pattern setów,
-- hashe plików widocznych dla Git (`tracked` + `untracked` nieignorowane), które pasują do resolved `section.patterns`,
+- hashe plików widocznych dla Git (`tracked` + `untracked` nieignorowane), które pasują do resolved `section.patterns`; link symboliczny jest hashowany po ścieżce celu, a link do zwykłego pliku dodatkowo po treści tego pliku (cache unieważnia się także po edycji pliku za linkiem; zawartość katalogu za linkiem nie jest hashowana),
 - wartości zmiennych z `envKeys`.
 
 Wbudowane pattern sety:

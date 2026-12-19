@@ -1,10 +1,10 @@
 import {spawnSync} from "../../../../_shared/scripts/file-process.mjs";
-import {existsSync, readFileSync} from "node:fs";
+import {lstatSync, readFileSync, readlinkSync, statSync} from "node:fs";
 import path from "node:path";
 
 import {requireRepositoryRoot} from "../../../../_shared/scripts/repo-root.mjs";
 import {SNAPSHOT_VERSION} from "./snapshot.mjs";
-import {hashBuffer} from "../shared/hashing.mjs";
+import {hashBuffer, hashJson} from "../shared/hashing.mjs";
 
 export function run(command, args, options = {}) {
     return spawnSync(command, args, {
@@ -45,12 +45,54 @@ export function detectChangedFiles(repoRoot) {
     return [...new Set([...trackedUnstaged, ...trackedStaged, ...untracked])].sort();
 }
 
-export function fingerprintDirtyFile(repoRoot, filePath) {
+function readStatsOrNull(readStats, absPath) {
+    try {
+        return readStats(absPath);
+    } catch (error) {
+        if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+function readSymlinkTargetFileHash(absPath) {
+    try {
+        const targetStats = statSync(absPath);
+        return targetStats.isFile() ? hashBuffer(readFileSync(absPath)) : null;
+    } catch (error) {
+        // A cyclic link chain cannot resolve to a regular file; treat it like a dangling link.
+        if (error && (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP")) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+/**
+ * Symlinks are fingerprinted by their stored target path. With
+ * includeSymlinkTargetContent, a link to a regular file also includes the
+ * target file content, so callers can react to edits behind the link.
+ */
+export function fingerprintDirtyFile(repoRoot, filePath, options = {}) {
     const absPath = path.join(repoRoot, filePath);
-    if (!existsSync(absPath)) {
+    const stats = readStatsOrNull(lstatSync, absPath);
+    if (!stats) {
         return {
             exists: false,
             hash: null,
+        };
+    }
+
+    if (stats.isSymbolicLink()) {
+        const target = readlinkSync(absPath, {encoding: "utf-8"});
+        const material = {target, type: "symlink"};
+        if (options.includeSymlinkTargetContent) {
+            material.targetContentHash = readSymlinkTargetFileHash(absPath);
+        }
+        return {
+            exists: true,
+            hash: hashJson(material),
         };
     }
 

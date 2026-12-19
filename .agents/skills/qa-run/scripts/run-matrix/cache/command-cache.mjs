@@ -50,7 +50,7 @@ export function buildCommandCacheFingerprint(repoRoot, section, command, config)
     const inputFiles = collectPatternFiles(repoRoot, section.resolvedPatterns);
     const inputFingerprints = {};
     for (const filePath of inputFiles) {
-        inputFingerprints[filePath] = fingerprintDirtyFile(repoRoot, filePath);
+        inputFingerprints[filePath] = fingerprintDirtyFile(repoRoot, filePath, {includeSymlinkTargetContent: true});
     }
     const env = {};
     for (const key of section.cache.envKeys) {

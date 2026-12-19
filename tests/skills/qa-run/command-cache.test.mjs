@@ -1,4 +1,4 @@
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -76,6 +76,62 @@ describe("run-matrix command cache", () => {
         expect(first.cacheKey).not.toBe(second.cacheKey);
         expect(first.inputFilesHash).not.toBe(second.inputFilesHash);
         expect(first.envHash).toBe(second.envHash);
+    });
+
+    it("fingerprints symlinked inputs by target path and target file content", () => {
+        const repoTempRoot = mkdtempSync(path.join(repoRoot, "qa-run-cache-unit-"));
+        tempRoots.push(repoTempRoot);
+        const outsideRoot = mkdtempSync(path.join(os.tmpdir(), "qa-run-cache-target-"));
+        tempRoots.push(outsideRoot);
+        const repoTempName = path.basename(repoTempRoot);
+        const firstTarget = path.join(outsideRoot, "first.txt");
+        const secondTarget = path.join(outsideRoot, "second.txt");
+        const targetDir = path.join(outsideRoot, "dir");
+        const linkPath = path.join(repoTempRoot, "input.txt");
+        writeFileSync(firstTarget, "same\n", "utf-8");
+        writeFileSync(secondTarget, "same\n", "utf-8");
+        mkdirSync(targetDir);
+        symlinkSync(firstTarget, linkPath);
+
+        const section = {
+            cache: {envKeys: []},
+            name: "CACHE_CHANGED",
+            resolvedPatterns: {includeGitVisible: false, patternSets: [], patterns: [`${repoTempName}/**/*.txt`]},
+        };
+        const command = {cmd: "node -e \"console.log('ok')\""};
+        const config = {raw: {sectionOrder: ["CACHE_CHANGED"]}};
+        const fingerprint = () => buildCommandCacheFingerprint(repoRoot, section, command, config).cacheKey;
+
+        const initial = fingerprint();
+        expect(fingerprint()).toBe(initial);
+
+        writeFileSync(firstTarget, "changed\n", "utf-8");
+        const contentChanged = fingerprint();
+        expect(contentChanged).not.toBe(initial);
+
+        writeFileSync(firstTarget, "same\n", "utf-8");
+        unlinkSync(linkPath);
+        symlinkSync(secondTarget, linkPath);
+        const retargeted = fingerprint();
+        expect(retargeted).not.toBe(initial);
+
+        unlinkSync(linkPath);
+        symlinkSync(targetDir, linkPath);
+        const directoryLink = fingerprint();
+        expect(directoryLink).not.toBe(retargeted);
+
+        unlinkSync(linkPath);
+        symlinkSync(path.join(outsideRoot, "missing.txt"), linkPath);
+        const missingLink = fingerprint();
+        expect(missingLink).not.toBe(directoryLink);
+
+        unlinkSync(linkPath);
+        symlinkSync("loop-b", path.join(repoTempRoot, "loop-a"));
+        symlinkSync("loop-a", path.join(repoTempRoot, "loop-b"));
+        symlinkSync("loop-a", linkPath);
+        const cyclicLink = fingerprint();
+        expect(cyclicLink).not.toBe(missingLink);
+        expect(fingerprint()).toBe(cyclicLink);
     });
 
     it("ignores invalid cache files and builds cache-hit results", () => {
