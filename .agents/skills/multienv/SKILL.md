@@ -37,6 +37,7 @@ shared_files:
   - _shared/scripts/multienv/git.mjs
   - _shared/scripts/multienv/initialization.mjs
   - _shared/scripts/multienv/lifecycle.mjs
+  - _shared/scripts/multienv/project-runtime.mjs
   - _shared/scripts/multienv/lock.mjs
   - _shared/scripts/multienv/naming.mjs
   - _shared/scripts/multienv/ports.mjs
@@ -95,6 +96,7 @@ node <skill_dir>/scripts/cli.mjs check-config
 | --- | --- |
 | Włączenie TEST, DEV albo dodanie plików Compose | [Konfiguracja stosu v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
 | Konfiguracja bazy PostgreSQL lub publikacji szablonu | [Bazy, publikacje i edge v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
+| Dostęp narzędzi projektu do issue | [Operacje projektu](references/configuration.md#operacje-projektu) przez `<skill_dir>/scripts/project-runtime.mjs` |
 | Dodanie polecenia, hooka lub instalatora | [Adapter v2](references/configuration.md#adapter-v2-kolejność-i-pliki-środowiska) oraz [polecenia i dowody instalatorów (wspólne dla v1 i v2)](references/configuration.md#polecenia-i-dowody-instalatorów) |
 | Włączenie planów, edge lub prywatnych narzędzi | [Integracje v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
 | Uruchomienie przykładowego projektu z PostgreSQL i HTTP | [Instrukcja przykładu](examples/project/README.md) |

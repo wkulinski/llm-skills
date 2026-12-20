@@ -119,7 +119,7 @@ export function createTeardown(dependencies, configuration) {
     async function resourceModel(environment, issue, kind) {
         if (!environment?.worktree || !existsSync(environment.worktree)) { return recordedResourceModel(configuration, environment, issue, kind); }
         const paths = managementPaths(environment.worktree), edgeEnabled = dependencies.registry.readConfig(paths).tailscaleEnabled;
-        return composeModel(environment.worktree, issue, kind, edgeEnabled);
+        return composeModel(environment.worktree, issue, kind, edgeEnabled, {profiles: ["*"]});
     }
 
     async function issueResources(issue) {
@@ -128,7 +128,7 @@ export function createTeardown(dependencies, configuration) {
         return result;
     }
 
-    async function actOnResource(snapshot, operation, {issue, installationId, environment, log, cleanup = false}) {
+    async function actOnResource(snapshot, operation, {issue, installationId, environment, log, cleanup = false, stopTimeout = "2"}) {
         if (!cleanup) { assertNotAborted(); }
         assertLocksHeld();
         let current = await inspectResource(snapshot.type, snapshot.id);
@@ -140,7 +140,7 @@ export function createTeardown(dependencies, configuration) {
             if (attached.stdout.trim()) { throw new Error(`Volume ${current.id} remains attached.`); }
         }
         if (current.type === "network" && Object.keys(current.value.Containers ?? {}).length) { throw new Error(`Network ${current.id} remains attached.`); }
-        const args = operation === "stop" ? ["stop", "--time", "2", current.id]
+        const args = operation === "stop" ? ["stop", "--time", stopTimeout, current.id]
             : current.type === "container" ? ["rm", current.id] : [current.type, "rm", current.id];
         if (operation === "stop" && !current.value.State?.Running) { return; }
         if (!cleanup) { assertNotAborted(); }
@@ -307,14 +307,18 @@ export function createTeardown(dependencies, configuration) {
         return {containers, inspectionErrors};
     }
 
-    async function assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind = "test", selectedModel = null) {
+    function databaseGeneration(environment, issue, kind, subject) {
         const overlay = environment?.worktree ? readDatabaseGeneration(environment.worktree, issue, kind) : null;
         const recorded = environment?.databases?.[kind]?.generation;
         const checkpoint = recorded && hasResourceIdentity(recorded.labels) ? completionMarker(recorded).generation : null;
         if (overlay && checkpoint && Object.entries(checkpoint).some(([field, value]) => overlay[field] !== value)) {
-            throw new Error(`Conflicting database generation proof for container:${item.id}.`);
+            throw new Error(`Conflicting database generation proof for ${subject}.`);
         }
-        const generation = overlay ?? checkpoint;
+        return overlay ?? checkpoint;
+    }
+
+    async function assertTestDatabaseGeneration(item, issue, installationId, environment, role, kind = "test", selectedModel = null) {
+        const generation = databaseGeneration(environment, issue, kind, `container:${item.id}`);
         if (!generation) { throw new Error(`Missing database generation proof for container:${item.id}.`); }
         const binding = configuration.version === 2
             ? databaseBinding(configuration, selectedModel ?? await resourceModel(environment, issue, kind), issue, kind)
@@ -502,9 +506,9 @@ export function createTeardown(dependencies, configuration) {
 
     // A pending TEST activation records new storage before CI exec. Never defer
     // proof for an existing volume, a renamed recorded volume or the database.
-    async function localCiModel(worktree, issue, kind, edgeEnabled, environment, beforeActivation) {
+    async function localInventory(worktree, issue, kind, edgeEnabled, environment, beforeActivation) {
         const saved = recordedResourceModel(configuration, environment, issue, kind), identity = environment.runtimeResources[kind];
-        const validateLocal = selection => validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, selection);
+        const validateLocal = selection => validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, {...selection, profiles: ["*"]});
         const local = beforeActivation
             ? await dependencies.docker.withVariantOverlay(worktree, issue, kind, edgeEnabled, {}, validateLocal, {refresh: true})
             : await validateLocal();
@@ -527,8 +531,11 @@ export function createTeardown(dependencies, configuration) {
         const owner = state.installationId;
         if (!owner || !environment) { throw new Error("Compose requires a registered installation and environment."); }
         const identity = environment.runtimeResources?.[kind];
+        // A named service can use storage outside the active profiles. Widen
+        // only the inspection, never the arguments passed to Compose for execution.
         const model = starting
-            ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, options)
+            ? await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null,
+                configuration.version === 2 ? {...options, profiles: ["*"]} : options)
             : await composeModel(worktree, issue, kind, edgeEnabled, options);
         if (starting || action === "exec") {
             if (configuration.version === 2) {
@@ -539,11 +546,23 @@ export function createTeardown(dependencies, configuration) {
         }
         let local;
         if ((action === "exec" || action === "config") && options.mode === "ci" && configuration.version === 2 && identity) {
-            local = await localCiModel(worktree, issue, kind, edgeEnabled, environment, preparingTest && kind === "test" && action === "exec");
+            local = await localInventory(worktree, issue, kind, edgeEnabled, environment, preparingTest && kind === "test" && action === "exec");
         }
+        const omitted = item => {
+            if (item.type === "volume") { return !Object.values(model.volumes ?? {}).some(volume => volume.name === item.id); }
+            return item.type === "network" && !Object.values(model.networks ?? {}).some(network => network.name === item.value.Name);
+        };
         const proof = item => {
             if (!local) { return model; }
-            if (item.type === "volume" && !Object.values(model.volumes ?? {}).some(volume => volume.name === item.id)) { return local; }
+            if (omitted(item)) {
+                if (item.type === "network") {
+                    const saved = recordedResourceModel(configuration, environment, issue, kind);
+                    if (!Object.values(saved.networks ?? {}).some(network => network.name === item.value.Name)) {
+                        throw new Error("Unrecorded private Compose network.");
+                    }
+                }
+                return local;
+            }
             const service = item.labels["com.docker.compose.service"];
             if (item.type === "container" && !model.services[service]) {
                 if (!local.services[service]) { throw new Error("Unconfirmed local service."); }
@@ -555,6 +574,12 @@ export function createTeardown(dependencies, configuration) {
         for (const item of await issueResources(issue)) {
             if (item.labels["com.docker.compose.project"] === project
                 || item.labels[`${configuration.labelPrefix}kind`] === kind && !item.labels["com.docker.compose.project"]) { snapshots.set(key(item), item); }
+        }
+        // A disabled profile can still own storage from activation. Verify
+        // omitted resources against the recorded inventory and the full local
+        // model without enabling those services for the requested command.
+        if (!local && configuration.version === 2 && identity && [...snapshots.values()].some(omitted)) {
+            local = await localInventory(worktree, issue, kind, edgeEnabled, environment, false);
         }
         for (const [type, definitions, shared] of [["volume", {...local?.volumes, ...model.volumes}, policy.sharedVolumes], ["network", model.networks, policy.sharedNetworks]]) {
             for (const [name, definition] of Object.entries(definitions ?? {})) {
@@ -614,5 +639,5 @@ export function createTeardown(dependencies, configuration) {
             environment: snapshot.inspectionErrors.length ? "unknown" : residuals.length ? "partial" : running.length ? "running" : "stopped"};
     }
 
-    return {inspectResource, resourceGeneration, sameGeneration, assertOwnedResource, assertCurrentResource, issueResources, actOnResource, directoryEvidence, withinApprovedDirectory, inspectIssueContainers, assertCurrentGeneration, assertTestProjectOwned, assertComposeExecOwned, assertComposeProjectOwned, containerProjectKind, issueContainerStatus};
+    return {databaseGeneration, inspectResource, resourceGeneration, sameGeneration, assertOwnedResource, assertCurrentResource, issueResources, actOnResource, directoryEvidence, withinApprovedDirectory, inspectIssueContainers, assertCurrentGeneration, assertTestProjectOwned, assertComposeExecOwned, assertComposeProjectOwned, containerProjectKind, issueContainerStatus};
 }

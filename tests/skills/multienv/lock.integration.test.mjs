@@ -1,4 +1,9 @@
-import {mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {privateRuntime} from "../../fixtures/multienv/private-runtime.mjs";
+import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
+import {projectOperation} from "../../../.agents/skills/_shared/scripts/multienv/project-runtime.mjs";
+import {git, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {withProjectRuntime} from "../../../.agents/skills/multienv/scripts/project-runtime.mjs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
@@ -60,7 +65,6 @@ it("allows exactly two slot owners, admits a waiter when either is free, and rel
 
 it.each(["capture", "inherit"])("retains the lease until a protected %s child has closed after its callback returns", async stdio => {
     const {exec} = await import("../../../.agents/skills/_shared/scripts/multienv/exec.mjs");
-    const {existsSync} = await import("node:fs");
     const lock = filename(), marker = `${lock}.closed`;
     let entered, task;
     const started = new Promise(resolve => { entered = resolve; });
@@ -73,3 +77,106 @@ it.each(["capture", "inherit"])("retains the lease until a protected %s child ha
     await Promise.all([owner, waiter]);
     expect((await task).code).toBe(0);
 });
+
+it("binds first prepare to a durable installation without Docker and never repairs during reads", async () => {
+    const f = await projectRuntime({}, [7, 8]);
+    const file = path.join(f.engine.paths.directory, "installation-id");
+    const registry = f.engine.modules.registry.registryPath(f.engine.paths);
+    const read = () => withProjectRuntime({callerRoot: f.worktree, operation: "identity"}, info => info);
+    const state = () => [readFileSync(file, "utf8"), readFileSync(registry, "utf8")];
+    mkdirSync(path.join(f.root, ".agents/config"), {recursive: true});
+    writeFileSync(path.join(f.root, ".agents/config/multienv.json"), readFileSync(new URL("../../fixtures/multienv/config.json", import.meta.url)));
+    await f.prepare();
+    const before = state(), id = before[0].trim();
+    expect(JSON.parse(before[1]).installationId).toBe(id);
+    for (let i = 0; i < 2; i++) {
+        expect(await read()).toEqual({installationId: id, issue: 7, edge: false});
+        expect(state()).toEqual(before);
+    }
+    await f.prepare();
+    await f.engine.run("prepare", 8, {branch: "issue/8-other"});
+    expect((await read()).installationId).toBe(id);
+    expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
+    const saved = state();
+    git(f.worktree, "switch", "-qc", "foreign");
+    await expect(read()).rejects.toThrow(/branch/i);
+    expect(state()).toEqual(saved);
+    git(f.worktree, "switch", "-q", "issue/7-test");
+    writeFileSync(file, "99999999-1111-2222-3333-444444444444");
+    const conflict = state();
+    await expect(read()).rejects.toThrow(/identity/);
+    await expect(f.prepare()).rejects.toThrow(/identity/);
+    expect(state()).toEqual(conflict);
+    rmSync(file);
+    await f.prepare();
+    expect((await read()).installationId).toBe(id);
+    const legacy = JSON.parse(saved[1]);
+    delete legacy.installationId;
+    writeFileSync(registry, JSON.stringify(legacy));
+    await f.prepare();
+    expect((await read()).installationId).toBe(id);
+    writeFileSync(registry, JSON.stringify(legacy));
+    rmSync(file);
+    await expect(read()).rejects.toThrow(/prepare/);
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(registry, "utf8")).toBe(JSON.stringify(legacy));
+    await f.prepare();
+    expect((await read()).installationId).toBeTruthy();
+    rmSync(file);
+    legacy.environments[1].infrastructureAttempted = true;
+    writeFileSync(registry, JSON.stringify(legacy));
+    await expect(read()).rejects.toThrow(/provenance/);
+    await expect(f.prepare()).rejects.toThrow(/provenance/);
+    expect(existsSync(file)).toBe(false);
+}, 30000);
+
+it("holds the issue lease through a failed write and lets destroy proceed only afterwards", async () => {
+    const f = await privateRuntime();
+    await f.engine.run("up", 7);
+    git(f.worktree, "push", "-q", "origin", "HEAD:refs/heads/issue/7-test");
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    let finished = false;
+    const start = Promise.withResolvers();
+    const removal = start.promise.then(() => f.engine.run("destroy", 7)).then(() => { finished = true; });
+    await expect(projectOperation(engine, {operation: "write", kind: "dev"}, async runtime => {
+        const app = runtime.containers.find(item => item.labels["com.docker.compose.service"] === "app");
+        expect(app).toBeDefined();
+        start.resolve();
+        await sleep(100);
+        expect(finished).toBe(false);
+        expect(f.record().removal).toBeUndefined();
+        await runtime.control(app.id, runtime.labels, "stop");
+        await runtime.control(app.id, runtime.labels, "remove");
+        expect(f.execute.mock.calls.filter(([cmd, args]) => cmd === "docker" && ["stop", "rm"].includes(args[0])).map(([, args]) => args)).toEqual([
+            ["stop", "--time", "-1", app.id], ["rm", app.id],
+        ]);
+        expect(f.fake.containers.has(app.id)).toBe(false);
+        throw new Error("project callback failed");
+    })).rejects.toThrow("project callback failed");
+    await removal;
+    expect(finished).toBe(true);
+    expect(f.record()).toBeNull();
+}, 30000);
+
+it("resumes first prepare after persisting the ID and before publishing the prepared record", async () => {
+    const f = await projectRuntime();
+    const registry = f.engine.modules.registry;
+    const records = () => registry.readRegistry(f.engine.paths);
+    const file = path.join(f.engine.paths.directory, "installation-id");
+    const note = path.join(f.worktree, "user.txt");
+    vi.spyOn(f.engine.modules.commands, "environmentFiles").mockImplementationOnce(async () => {
+        writeFileSync(note, "keep");
+        throw new Error("interrupted after ID");
+    });
+    await expect(f.prepare()).rejects.toThrow("interrupted after ID");
+    const id = readFileSync(file, "utf8").trim();
+    expect(records().installationId).toBe(id);
+    expect(f.record().runtimeMode).toBeUndefined();
+    await f.prepare();
+    expect(records().installationId).toBe(id);
+    expect(readFileSync(file, "utf8").trim()).toBe(id);
+    expect(records().environments).toHaveLength(1);
+    expect(f.record()).toMatchObject({worktree: f.worktree, branch: "issue/7-test", runtimeMode: "prepared"});
+    expect(readFileSync(note, "utf8")).toBe("keep");
+    expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
+}, 30000);

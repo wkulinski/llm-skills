@@ -570,13 +570,54 @@ co inspekcja modelu i operacje silnika. Komenda przekazuje stdin, stdout,
 stderr i terminal procesu wywołującego; wynik jest strumieniowany, a kod
 zakończenia i sygnały zachowują znaczenie procesu potomnego.
 
-Dla wersji 2 `stack.kinds.<kind>.composeFiles.local` określa pliki bazowe,
+Dla wersji 2 bez `composeBase` pole `stack.kinds.<kind>.composeFiles.local` określa pliki bazowe,
 `worktree` nakładki issue dla trybu lokalnego, `ci` pliki zamiast bazowych,
 a `edge` nakładki aktywnego edge. Nazwany `variants.<nazwa>` dodaje swoje
 `composeFiles` i `profiles`. Po nich konstruktor dołącza zweryfikowane
 nakładki tożsamości i generacji bazy. Wersja 1 zachowuje pełne jawne listy.
 Wybór `--env-file` zastępuje pierwszy bazowy plik env; pozostałe lokalne
 nakładki zachowują kolejność i pierwszeństwo. Jawny brakujący plik jest błędem.
+
+**Opcjonalny wybór bazowy w wersji 2**
+
+Zaufany moduł `hooks.module` może eksportować synchroniczną funkcję
+`composeBase(declaration, request)`. Użyj `loadProjectConfiguration` tak jak dla
+pozostałych funkcji adaptera. Silnik sprawdza położenie modułu w zarządzającym
+checkoucie. Przekazuje zamrożoną deklarację wybraną także przez `--config`,
+przed przekształceniem pól stosu. Nie trzeba ponownie czytać pliku domyślnego.
+Wersja 1 zachowuje własny wybór.
+
+Żądanie zawiera bezwzględny katalog `worktree`, rodzaj `kind` (`dev` lub `test`),
+numer `issue` (wartość `null` dla głównego checkoutu), `mode` (`local` lub `ci`)
+oraz opcjonalne `variant` i `envFile`. Funkcja wybiera dane bez uruchamiania
+procesów i bez zapisu. Silnik zachowuje wybór dla tego samego żądania i stanu
+edge w ramach instancji silnika. Wartości z plików i prywatne nakładki odczytuje
+przy budowaniu wywołania. Nie przekazuj w wyniku wartości środowiska ani haseł.
+
+| Pole wyniku | Wymagania |
+| --- | --- |
+| `kind`, `main` | Rodzaj z żądania i wartość logiczna `issue === null`. |
+| `project` | Wymagane tylko w głównym checkoucie. Nazwa pasuje do `^[a-z0-9][a-z0-9_-]*$` i nie zaczyna się od `<namespace>-`. Nie może też odpowiadać nazwie DEV ani TEST wyliczonej dla issue z własnych wzorów `names`. Dla issue pomiń pole. Nazwę nadaje silnik. |
+| `files` | Bezwzględne ścieżki z listy dla wybranego trybu w kolejności deklaracji. Zachowaj pierwszy plik i dopisz wszystkie pliki wybranego wariantu. Pusta lista CI oznacza wybór lokalny. |
+| `environmentFiles` | Bezwzględne ścieżki w kolejności deklaracji. Dla issue zachowaj pełną listę. W głównym checkoucie pomiń pliki przeznaczone tylko dla issue. Jawny `envFile` zastępuje pierwszy wpis i jest rozwiązywany względem `worktree`. |
+| `profiles` | Profile rodzaju i wariantu w kolejności deklaracji, bez powtórzeń. |
+| `imageKey`, `unsetEnvironment` | Nazwa zmiennej obrazu rodzaju, w dalszej kolejności stosu lub `APP_IMAGE`. Lista usuwanych zmiennych pochodzi z `stack.unsetEnvironment` (domyślnie pusta). Dla głównego DEV zwróć pustą listę. |
+| `passwordEnvironment`, `filesToCheck` | Przy skonfigurowanym haśle szablonu podaj nazwę zmiennej `database.templatePasswordEnvironment`. Opcjonalne `filesToCheck` zawiera pierwotne i wybrane pliki środowiska bez powtórzeń. Silnik zawsze sam sprawdza oba zestawy dla zastrzeżonej zmiennej. |
+
+W issue silnik wstawia przed plikami wariantu `composeFiles.worktree` zarówno
+lokalnie, jak i w CI, następnie pliki aktywnego edge. Sam dodaje nakładki
+tożsamości i generacji. Podgląd, kontrola konfiguracji, aktywacja i wykonanie
+korzystają z tego wyboru. Przy nadawaniu etykiet, kontroli źródeł środowiska,
+sprawdzaniu magazynu danych przed startem i ustalaniu gotowości TEST silnik
+uwzględnia też usługi z nieaktywnych profili. Compose może uruchomić taką
+usługę po nazwie. Samo sprawdzenie nie włącza dodatkowych profili. Sieć
+pominięta przez bieżący profil musi należeć do zapisanego wykazu zasobów
+i pełnego lokalnego modelu.
+
+Błędny eksport, obietnica zamiast danych, obce pola, niezgodne ścieżki, role,
+profile lub nazwa z zarządzanej przestrzeni powodują odmowę. Wybór modelu podaj
+przez opcje launchera. Próba przekazania w wyniku funkcji dodatkowych argumentów
+Compose kończy się błędem bez przejścia do starszego mechanizmu.
 
 Opcję `--dry-run` podaj przed separatorem, np.
 `compose --env test --dry-run -- exec -T app bin/console about`.
@@ -602,7 +643,7 @@ domyślnych nazwach wybór `APP_IMAGE_TEST` trafia do `APP_IMAGE` w Compose.
 W issue pierwszeństwo ma obraz z plików środowiska danego rodzaju.
 Gdy brak ustawień, obowiązuje wartość domyślna Compose.
 
-Moduł `hooks.module` podaje nazwy projektów głównego checkoutu przez
+Bez `composeBase` moduł `hooks.module` podaje nazwy projektów głównego checkoutu przez
 `export const mainProjects = {dev: "example-dev", test: "example-test"}`.
 Główny checkout nie tworzy issue, rejestru ani overlayów issue. W formacie 2
 nie otrzymuje plików `composeFiles.worktree` ani lokalnych env środowiska issue.
@@ -628,3 +669,71 @@ wybór odbywa się opcjami launchera i deklaracją projektu. Przed komendą Comp
 można przekazać opcje prezentacji `--ansi`, `--progress` i `--parallel`.
 Hooki wersji 1 mogą dodatkowo przekazać `--profile` przed podkomendą.
 Silnik dołącza te profile do profili stosu przy kontroli i wykonaniu polecenia.
+
+## Operacje projektu
+
+Moduł `multienv/scripts/project-runtime.mjs` eksportuje
+`capabilities = {composeBase: 1, projectRuntime: 1}`. Adapter sprawdza obie
+wersje przed użyciem. Przekazuje katalog główny worktree jako `callerRoot`.
+Silnik odnajduje checkout zarządzający przez Git. Domyślnie czyta jego manifest.
+Jeżeli launcher przygotowuje deklarację dla worktree, przekaż ten sam tekst JSON
+jako `configJson` i nazwę launchera jako `launcherName`. Obowiązują te same
+reguły walidacji i zaufania do modułu co w CLI. Błąd deklaracji nie powoduje
+powrotu do manifestu zarządcy. Rejestr i blokady pozostają u zarządcy.
+
+```js
+const identity = await withProjectRuntime({callerRoot, operation: "identity"}, info => info);
+await withProjectRuntime({callerRoot, kind: "dev", operation: "write", variant: "jobs"},
+    async runtime => runtime.compose(["up", "-d"]));
+```
+
+- `identity` zwraca do funkcji projektu wyłącznie `issue`, `installationId` i
+  `edge`. Działa po `prepare`, bez Dockera. Silnik sprawdza wspólną tożsamość
+  rejestru i pliku oraz katalog, numer, gałąź i stan usuwania. Obsługuje
+  starsze opisy bez trybu i obecne opisy z trybem. Pierwsze przygotowanie
+  utrwala UUID. Gdy w starszej instalacji brakuje potwierdzenia, ponów
+  `prepare` dla przygotowanego issue. Jeśli są ślady aktywacji, najpierw
+  ustal pochodzenie zasobów. Odczyt nie naprawia tożsamości.
+- `preview` sprawdza aktywację `kind`, wariant i tożsamość z plików pod
+  blokadą współdzieloną. Zwraca dane `identity` oraz nazwę `project`, bez
+  wywołania Dockera, inspekcji zasobów ani uprawnień do wykonania polecenia.
+- `read` wymaga aktywnego `kind` (`dev` lub `test`). Udostępnia nazwę
+  `project`, etykiety generacji, ograniczony `model`, listę `containers`
+  i metody `list()`, `inspect(id, labels)` oraz
+  `processInfo(id, labels, "logs" | "top")`. Oba odczyty trzymają
+  współdzieloną blokadę issue.
+- W TEST `compare({service, field, healthCommand})` renderuje definicje
+  `dev`, `test` i listę `defaultServices` DEV z plików. Nie uruchamia DEV.
+  `distinct` potwierdza różne, obecne wartości pola środowiska usługi.
+  `healthcheck.matches` sprawdza obecność argumentu w teście zdrowia.
+  Wartości środowiska i treść polecenia pozostają wewnątrz silnika.
+- `write` zakłada blokadę wyłączną. Dodatkowo udostępnia `compose(argv)`
+  dla `up`, `run` i `exec`, `control(id, labels, "stop" | "remove")`
+  oraz `exec(id, labels, argv, input)`. Używaj pełnych ID i potwierdzaj
+  etykiety specyficzne dla projektu. Operacja `stop` czeka na zakończenie
+  procesu bez wymuszania zatrzymania po upływie limitu. Wariant wybiera pole `variant` z nazwą
+  zadeklarowaną dla danego stosu. Surowe opcje profilu są niedozwolone.
+- W TEST `withNetwork(peerId, peerLabels, callback)` podłącza potwierdzony
+  kontener projektu do prywatnej sieci domyślnej na czas wywołania.
+  Projekt odpowiada za identyfikację tego kontenera. Silnik dodaje do połączenia
+  unikalny alias. Jeśli Docker nie potwierdzi wyniku podłączenia, silnik
+  sprawdza alias i identyfikatory kontenera oraz sieci przed odłączeniem.
+  Po pierwszym sygnale przerwania kończy podłączanie i sprząta połączenie.
+  Opcjonalne
+  `dockerSocket` to bezwzględna ścieżka lokalnego gniazda. Wszystkie
+  wywołania Docker i Compose tej operacji używają tego samego celu unix.
+  Błąd połączenia przerywa operację.
+
+Własne blokady projektu zakładaj wewnątrz funkcji po blokadzie issue.
+Nie wywołuj tam ponownie CLI ani operacji wymagającej tej samej blokady.
+Poczekaj na zakończenie poleceń. Po powrocie funkcji uchwyty wygasają.
+
+### Kroki wymagające historii generacji
+
+W adapterze v2 krok zależności lub przygotowania bazy może użyć
+`{run: seed, when: "cold", requiresJournal: true}`. Dla pustej bazy
+silnik wymaga dziennika bieżącej generacji przed pierwszym zapisem kroku.
+Pomija zakończony krok i kopię szablonu. Przy braku dziennika lub
+niepotwierdzonym wyniku zatrzymuje wykonanie. Sprawdź pochodzenie bazy
+i odtwórz kopię w izolacji według instrukcji projektu. Nie dopisuj
+historii ręcznie. Bez tej opcji obowiązuje dotychczasowe zachowanie.

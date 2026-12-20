@@ -209,6 +209,20 @@ describe("multienv configuration v2", () => {
         templates: {kinds: {dev: {imageComposeFile: "compose.dev.yaml"}, test: {imageComposeFile: "compose.test.yaml"}}}, edge: {enabled: false},
     });
 
+    it("binds only a v2 function to an immutable snapshot of the chosen declaration", () => {
+        const input = declaration();
+        expect(() => normalizeConfiguration(input, {projectHooks: {composeBase: "bad"}})).toThrow("$.hooks.composeBase");
+        const composeBase = vi.fn();
+        const config = normalizeConfiguration(input, {projectHooks: {composeBase}});
+        input.stack.kinds.test.composeFiles.local[0] = "changed.yaml";
+        expect(config.composeDeclaration.stack.kinds.test.composeFiles.local).toEqual(["compose.test.yaml"]);
+        expect(Object.isFrozen(config.composeDeclaration.stack.kinds.test)).toBe(true);
+        expect(config.composeBase).toBe(composeBase);
+        expect(composeBase).not.toHaveBeenCalled();
+        expect(normalizeConfiguration(raw(), {projectHooks: {composeBase}}).composeBase).toBeUndefined();
+        expect(normalizeConfiguration(input).composeBase).toBeUndefined();
+    });
+
     it("accepts adapter seed paths only in v2 and preserves historical paths", () => {
         const data = declaration();
         const seed = {source: "adapter", path: "templates/dev.yaml"};

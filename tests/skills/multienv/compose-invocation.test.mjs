@@ -9,9 +9,10 @@ const kinds = Object.fromEntries(["dev", "test"].map(kind => [kind, {
     profiles: kind === "dev" ? ["tools"] : [],
     variants: {logging: {composeFiles: ["logging.yaml"], profiles: ["logging"]}},
 }]));
-const config = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
+const declaration = {version: 2, namespace: "example", git: {baseRef: "origin/main"},
     ports: {base: 20000, issueStep: 10, bindings: {http: {offset: 0, kinds: ["dev", "test"]}}},
-    stack: {image: {tag: "example:{kind}"}, services: {database: "db", application: "app", web: "web"}, unsetEnvironment, kinds}});
+    stack: {image: {tag: "example:{kind}"}, services: {database: "db", application: "app", web: "web"}, unsetEnvironment, kinds}};
+const config = normalizeConfiguration(declaration);
 
 describe("one Compose invocation", () => {
     it.each(["dev", "test"])("removes the %s template credential after merging all inputs", kind => {
@@ -100,4 +101,62 @@ describe("one Compose invocation", () => {
         expect(() => composeSelection(config, {worktree: "/project", issue: 7, kind: "test", variant: "unknown"})).toThrow("Unknown");
         expect(() => composeSelection(config, {worktree: "/project", issue: null, kind: "dev"})).toThrow("mainProjects");
     });
+});
+
+describe("v2 project Compose selection", () => {
+    const request = {worktree: "/root", issue: 7, kind: "test", mode: "ci", edgeEnabled: true};
+    const base = {files: ["/root/test.ci.yaml"], main: false, kind: "test", imageKey: "APP_IMAGE", unsetEnvironment,
+        environmentFiles: ["/root/.env.test", "/root/.env.worktree.local"], profiles: []};
+    const select = (override, options = {}) => composeSelection({...config, composeBase: () => ({...base, ...override})}, {...request, ...options});
+
+    it("adds worktree before edge in CI only for a project selector", () => {
+        expect(composeSelection(config, request).files).toEqual(["/root/test.ci.yaml", "/root/test.edge.yaml"]);
+        expect(select({})).toMatchObject({project: "example-i7-test",
+            files: ["/root/test.ci.yaml", "/root/test.worktree.yaml", "/root/test.edge.yaml"]});
+        const environmentFiles = ["/elsewhere/explicit.env", "/root/.env.worktree.local"];
+        const selected = select({environmentFiles, files: [...base.files, "/root/logging.yaml"], profiles: ["logging"]},
+            {envFile: environmentFiles[0], variant: "logging"});
+        expect(selected.files.at(-1)).toBe("/root/logging.yaml");
+        expect(selected.environmentFiles).toEqual(environmentFiles);
+        const {env} = composeInvocation(config, selected, {environment: {APP_ENV: "host", APP_IMAGE_TEST: "host"},
+            projectValues: {APP_IMAGE_TEST: "generated"}});
+        expect(env.APP_ENV).toBeUndefined();
+        expect(env.APP_IMAGE).toBe("generated");
+        expect(env.COMPOSE_PROFILES).toBe("logging");
+    });
+
+    it.each([{files: []}, {files: ["/outside"]}, {files: ["/root/dev.ci.yaml"]}, {files: [...base.files, "/root/test.worktree.yaml"]},
+        {kind: "dev"}, {main: true}, {project: "other"}, {args: ["--project-name", "foreign"]}, {profiles: ["--file"]},
+        {environmentFiles: ["/foreign"]}, {unsetEnvironment: []}, {imageKey: "HOME"}, {passwordEnvironment: "PATH"}])
+    ("rejects foreign roles, paths and model overrides (%#)", override => {
+        expect(() => select(override)).toThrow("composeBase");
+    });
+
+    it.each([
+        {projectName: "managed-{issue}-{kind}"},
+        {envAlias: "work{issue}", projectBase: "dev-{alias}", projectName: "{projectBase}-{kind}-{issue}"},
+    ])("reserves issue names across both kinds for custom templates %j", names => {
+        const custom = normalizeConfiguration({...declaration, names});
+        const main = project => composeSelection({...custom, composeBase: () => ({...base, main: true, project})},
+            {...request, issue: null, edgeEnabled: false});
+        for (const kind of ["dev", "test"]) {
+            expect(() => main(custom.projectName(27, kind))).toThrow("composeBase");
+        }
+        expect(main("managed-main-test").project).toBe("managed-main-test");
+    });
+
+    it("refuses a main name in the managed namespace and rejects an asynchronous hook", () => {
+        expect(() => select({main: true, project: "example-i7-test"}, {issue: null, edgeEnabled: false})).toThrow("composeBase");
+        expect(() => composeSelection({...config, composeBase: async () => base}, request)).toThrow("composeBase");
+    });
+});
+
+it("protects the selected model without interpreting action flags or application arguments as global options", () => {
+    const parse = args => composeOperation(args, {fixedModel: true});
+    for (const flag of ["-pother", "-fother", "--env-file=other", "--project-name", "--file", "--profile=other", "--project-directory"]) {
+        expect(() => parse(["up", flag])).toThrow("launcher options");
+    }
+    for (const args of [["rm", "-f", "-s", "db"], ["logs", "-f"], ["exec", "app", "tool", "--file"], ["run", "-p", "80", "app"]]) {
+        expect(parse(args).args).toEqual(args);
+    }
 });

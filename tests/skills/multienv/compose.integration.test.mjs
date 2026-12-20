@@ -1,9 +1,13 @@
+import {privateRuntime} from "../../fixtures/multienv/private-runtime.mjs";
+import {withProjectRuntime} from "../../../.agents/skills/multienv/scripts/project-runtime.mjs";
+import {projectOperation, socketExecutor} from "../../../.agents/skills/_shared/scripts/multienv/project-runtime.mjs";
 import {execFileSync, spawn, spawnSync} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, expect, it, vi} from "vitest";
+import {loadProjectConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
@@ -106,7 +110,6 @@ it("uses the adapter's own keys and the selected files for issue interpolation",
     writeFileSync(path.join(f.root, "hooks.mjs"), `export const environmentFiles = v => ({
         ".env.worktree.local": {WEB_PORT: v["port.http"], ADDRESS: v.defaultUri, HOST_BIND_IP: "127.0.0.1"}
     });`);
-    const {loadProjectConfiguration} = await import("../../../.agents/skills/_shared/scripts/multienv/config.mjs");
     const configuration = await loadProjectConfiguration(f.config, {managementRoot: f.root});
     const engine = createEngine(configuration, {managementRoot: f.root, callerRoot: f.root});
     writeFileSync(path.join(f.root, ".env.worktree.local"), "WEB_PORT=20070\nADDRESS=https://edge\nHOST_BIND_IP=127.0.0.1\nOTHER=file\nAPP_IMAGE=image:issue\n");
@@ -369,3 +372,281 @@ it("launches the exact constructor selection for eight issue contexts", async ()
         }
     }
 });
+
+const selector = `
+import path from "node:path";
+export function composeBase({stack}, {worktree, kind, issue, mode}) {
+    const section = stack.kinds[kind], main = issue === null;
+    return {main, kind, ...(main ? {project: "standalone"} : {}),
+        files: section.composeFiles[mode].map(name => path.resolve(worktree, name)),
+        environmentFiles: section.environmentFiles.map(name => path.resolve(worktree, name)),
+        profiles: section.profiles ?? [], imageKey: "APP_IMAGE", unsetEnvironment: stack.unsetEnvironment};
+}`;
+
+it("uses the adapter in preview and execution, rejects an invalid result before Docker", () => {
+    const f = mainFixture(), module = path.join(f.root, "hooks.mjs");
+    const run = args => spawnSync(process.execPath, args, {cwd: f.root, env: f.env, encoding: "utf8"});
+    writeFileSync(module, selector);
+    const preview = run([...parameters(f).slice(0, -2), "--dry-run", "--", "run", "app", "private"]);
+    expect(preview.status).toBe(0);
+    expect(preview.stdout).toContain("--project-name standalone run app '***'");
+    expect(preview.stdout).not.toContain("private");
+    expect(existsSync(f.env.TRACE)).toBe(false);
+    expect(run(parameters(f)).status).toBe(0);
+    const trace = JSON.parse(readFileSync(f.env.TRACE));
+    expect(trace.args).toContain("standalone");
+    expect(trace.dbHost).toBeUndefined();
+    expect(trace.image).toBe("image:test");
+    writeFileSync(module, selector.replace("standalone", "example-i7-test"));
+    writeFileSync(f.env.TRACE, "unused");
+    const failed = run(parameters(f));
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain("composeBase");
+    expect(readFileSync(f.env.TRACE, "utf8")).toBe("unused");
+});
+
+function configureMainDatabase(f, data) {
+    data.database = {expectedEnvironmentFiles: {test: ".env.test"}, passwordEnvironment: "DB_PASS",
+        fields: {host: "HOST", port: "PORT", role: "ROLE", database: "DATABASE"}};
+    writeFileSync(f.config, JSON.stringify(data));
+    writeFileSync(path.join(f.root, "hooks.mjs"), selector);
+    writeFileSync(path.join(f.root, ".env.test"), "HOST=db\nPORT=5432\nROLE=app\nDATABASE=demo\n");
+    git(f.root, "add", ".env.test");
+    git(f.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "database expectations");
+    return loadProjectConfiguration(f.config, {managementRoot: f.root});
+}
+
+it.skipIf(spawnSync("docker", ["compose", "version"]).status !== 0)("checks TEST local and CI with the database mount only in the worktree overlay", async () => {
+    const f = mainFixture(), data = JSON.parse(readFileSync(f.config));
+    delete data.stack.kinds.dev;
+    const test = data.stack.kinds.test;
+    test.composeFiles = {local: ["local.yaml"], ci: ["ci.yaml"], worktree: ["issue.yaml"]};
+    test.profiles = ["tools"];
+    delete test.variants;
+    const config = await configureMainDatabase(f, data);
+    for (const name of ["local.yaml", "ci.yaml"]) {
+        writeFileSync(path.join(f.root, name), JSON.stringify({services: {
+            app: {image: "example:app", env_file: [".env.test"], environment: {DB_PASS: "fixture"}},
+            db: {image: "postgres:18"},
+        }}));
+    }
+    writeFileSync(path.join(f.root, "issue.yaml"), "services:\n  db:\n    volumes: [data:/var/lib/postgresql]\nvolumes:\n  data: {}\n");
+    const calls = [];
+    const engine = createEngine(config, {managementRoot: f.root, callerRoot: f.root, execute: (command, args, options) => {
+        if (command === "gh" || command === "docker" && args[0] === "info") { return Promise.resolve({code: 0}); }
+        if (command === "docker" && args.includes("config")) { calls.push(args); }
+        return exec(command, args, options);
+    }});
+    expect(await engine.run("checkConfig")).toMatchObject({status: "ok", stacks: ["test local", "test ci"]});
+    expect(calls.map(args => args.filter(arg => arg.endsWith(".yaml")).map(file => path.basename(file))))
+        .toEqual([["local.yaml", "issue.yaml"], ["ci.yaml", "issue.yaml"]]);
+    for (const args of calls) { expect(args).toContain("tools"); }
+});
+
+it.skipIf(spawnSync("docker", ["compose", "version"]).status !== 0)("checks all mounts before a named main run without enabling other profiles", async () => {
+    const f = mainFixture(), data = JSON.parse(readFileSync(f.config));
+    delete data.stack.kinds.dev;
+    const config = await configureMainDatabase(f, data);
+    const effects = [];
+    const engine = createEngine(config, {managementRoot: f.root, callerRoot: f.root, execute: (command, args, options) => {
+        if (command !== "docker" || args.includes("config")) { return exec(command, args, options); }
+        effects.push(args);
+        return Promise.resolve({code: 0});
+    }});
+    const worker = {image: "example:worker", profiles: ["jobs"], volumes: ["data:/example"]};
+    const run = () => {
+        writeFileSync(path.join(f.root, "test.yaml"), JSON.stringify({services: {
+            app: {image: "example:app", env_file: [".env.test"], environment: {DB_PASS: "fixture"}},
+            db: {image: "postgres:18", volumes: ["data:/var/lib/postgresql"]}, worker,
+        }, volumes: {data: {}}}));
+        return engine.run("compose", "test", ["run", "worker"]);
+    };
+    await expect(run()).rejects.toThrow("Conflicting PostgreSQL data mount");
+    expect(effects).toEqual([]);
+    worker.volumes = [];
+    await expect(run()).resolves.toMatchObject({code: 0});
+    expect(effects).toHaveLength(1);
+    expect(effects[0].slice(-2)).toEqual(["run", "worker"]);
+    expect(effects[0]).not.toContain("*");
+});
+
+it("pins the issue selection across preview, model inspection and process construction", async () => {
+    const f = mainFixture(), data = JSON.parse(readFileSync(f.config));
+    data.stack.kinds.test.profiles = ["tools"];
+    writeFileSync(f.config, JSON.stringify(data));
+    writeFileSync(path.join(f.root, "hooks.mjs"), "let calls = 0;\n" + selector.replace("const section", `
+        if (++calls > 1) throw new Error("selection changed");
+        const section`));
+    git(f.root, "add", ".env.test");
+    git(f.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test inputs");
+    const worktree = path.join(f.root, ".worktree/i7");
+    git(f.root, "worktree", "add", "-qb", "issue/7-test", worktree);
+    const config = await loadProjectConfiguration(f.config, {managementRoot: f.root});
+    const execute = vi.fn(async () => ({code: 0, stdout: '{"services":{"app":{}}}'}));
+    const engine = createEngine(config, {managementRoot: f.root, callerRoot: worktree, execute});
+    const preview = await engine.run("compose", "test", ["run", "app", "private"], {dryRun: true});
+    expect(preview.preview).not.toContain("private");
+    expect(execute).not.toHaveBeenCalled();
+    await expect(engine.run("compose", "test", ["up", "--project-name=other"])).rejects.toThrow("launcher options");
+    expect(execute).not.toHaveBeenCalled();
+    const {docker} = engine.modules;
+    await docker.composeModel(worktree, 7, "test", false);
+    await docker.compose(worktree, 7, "test", false, ["ps"]);
+    const [[, inspection, model], [, operation, child]] = execute.mock.calls;
+    expect(inspection.slice(0, -3)).toEqual(operation.slice(0, -1));
+    expect(child.env).toEqual(model.env);
+    expect(child.env).toMatchObject({COMPOSE_PROFILES: "tools", APP_IMAGE: "image:test"});
+    expect(preview.preview).toContain(operation.slice(1, -1).join(" "));
+});
+
+it("previews the caller's variant without Docker or access to live operations", async () => {
+    const f = await privateRuntime({extra: {composeFiles: [], profiles: ["jobs"]}});
+    const request = {callerRoot: f.worktree, operation: "preview", kind: "dev", variant: "extra",
+        configJson: JSON.stringify(f.declaration)};
+    const preview = options => withProjectRuntime(options, info => info);
+    await expect(preview(request)).rejects.toThrow(/not enabled/);
+    await f.engine.run("up", 7);
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    f.execute.mockClear();
+    const result = await projectOperation(engine, {operation: "preview", kind: "dev", variant: "extra"}, info => info);
+    expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
+    expect(Object.keys(result).sort()).toEqual(["edge", "installationId", "issue", "project"]);
+    await expect(preview(request)).resolves.toEqual(result);
+    delete f.declaration.stack.kinds.dev.variants.extra;
+    await expect(preview({...request, configJson: JSON.stringify(f.declaration)})).rejects.toThrow(/variant/);
+    await expect(preview({...request, configJson: "{}"})).rejects.toThrow();
+});
+
+it("keeps the v2 variant and explicit socket for every inspection and effect", async () => {
+    const f = await privateRuntime({extra: {composeFiles: ["extra.yaml"], profiles: ["jobs"]}});
+    await f.engine.run("up", 7);
+    const before = process.env.DOCKER_CONTEXT;
+    vi.stubEnv("DOCKER_CONTEXT", "other");
+    try {
+        const caller = run => createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree,
+            execute: socketExecutor("/tmp/explicit.sock", run)});
+        const engine = caller(f.execute);
+        const request = {operation: "write", kind: "dev", variant: "extra"};
+        f.execute.mockClear();
+        await expect(projectOperation(engine, {...request, variant: "unknown"}, vi.fn())).rejects.toThrow(/variant/);
+        expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
+        let expired;
+        await projectOperation(engine, request, async runtime => {
+            expired = runtime.list;
+            await expect(runtime.compose(["--profile", "other", "up"])).rejects.toThrow(/launcher options/);
+            await runtime.compose(["up", "-d"]);
+            await runtime.compose(["run", "--rm", "app", "true"]);
+            const app = (await runtime.list()).find(item => item.labels["com.docker.compose.service"] === "app");
+            await expect(runtime.inspect(app.id, {foreign: "1"})).rejects.toThrow(/ownership/);
+            expect((await runtime.inspect(app.id, runtime.labels)).running).toBe(true);
+        });
+        expect(expired).toThrow(/ended/);
+        const calls = f.execute.mock.calls.filter(([cmd]) => cmd === "docker");
+        expect(calls.some(([, args]) => args[0] === "inspect")).toBe(true);
+        for (const [, , options] of calls) {
+            expect(options.env.DOCKER_HOST).toBe("unix:///tmp/explicit.sock");
+            expect(options.env.DOCKER_CONTEXT).toBeUndefined();
+        }
+        expect(calls.some(([, args]) => args.includes("config") && args.includes(path.join(f.worktree, "extra.yaml"))
+            && args[args.indexOf("--profile") + 1] === "jobs")).toBe(true);
+        for (const action of ["up", "run"]) {
+            const [, args] = calls.find(([, argv]) => argv[0] === "compose" && argv.includes(action));
+            expect(args).toContain(path.join(f.worktree, "extra.yaml"));
+            expect(args[args.indexOf("--profile") + 1]).toBe("jobs");
+        }
+        const unavailable = vi.fn(async () => { throw new Error("unavailable"); });
+        await expect(projectOperation(caller(unavailable), request, vi.fn())).rejects.toThrow(/Compose model/);
+        expect(unavailable).toHaveBeenCalledTimes(1);
+        expect(unavailable.mock.calls[0][2].env.DOCKER_HOST).toBe("unix:///tmp/explicit.sock");
+        expect(process.env.DOCKER_CONTEXT).toBe("other");
+    } finally { vi.unstubAllEnvs(); }
+    expect(process.env.DOCKER_CONTEXT).toBe(before);
+}, 30000);
+
+it("compares only files of inactive DEV from TEST and denies DEV access", async () => {
+    const f = await projectRuntime();
+    await f.prepare();
+    await f.engine.run("testStart", 7);
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    const request = {operation: "read", kind: "test"};
+    await expect(projectOperation(engine, {...request, kind: "dev"}, vi.fn())).rejects.toThrow(/not enabled/);
+    await expect(projectOperation(engine, {operation: "preview", kind: "dev"}, vi.fn())).rejects.toThrow(/not enabled/);
+    await projectOperation(engine, request, async runtime => {
+        expect(runtime.compose).toBeUndefined();
+        expect(runtime.control).toBeUndefined();
+        f.execute.mockClear();
+        const result = await runtime.compare({service: "app", field: "MISSING"});
+        expect(result.distinct).toBe(false);
+        expect(result.dev.services.app.environment).toBeUndefined();
+        expect(result.defaultServices).toContain("app");
+        expect(f.execute.mock.calls.every(([, args]) => args.includes("config"))).toBe(true);
+    });
+    const record = f.record();
+    const file = path.join(f.worktree, "var/agent/database-test.compose.json");
+    const saved = readFileSync(file, "utf8"), changed = JSON.parse(saved);
+    changed["x-multienv-generation"].createdAt = "2020-01-01T00:00:00Z";
+    writeFileSync(file, JSON.stringify(changed));
+    await expect(projectOperation(engine, request, vi.fn())).rejects.toThrow(/Conflicting database generation/);
+    writeFileSync(file, saved);
+    record.runtimeResources.test.attemptId = "foreign";
+    await f.engine.modules.registry.upsertEnvironment(f.engine.paths, record);
+    await expect(projectOperation(engine, request, vi.fn())).rejects.toThrow(/ownership/);
+    await f.engine.modules.registry.upsertEnvironment(f.engine.paths, {issue: 7, removal: {stage: "intent"}});
+    await expect(projectOperation(engine, request, vi.fn())).rejects.toThrow(/removal/);
+}, 30000);
+
+it("disconnects the approved peer by ID on the selected daemon after a failed TEST probe", async () => {
+    const f = await projectRuntime();
+    await f.prepare();
+    await f.engine.run("testStart", 7);
+    await f.engine.modules.docker.compose(f.worktree, 7, "test", false, ["up", "-d"]);
+    const id = "e".repeat(64), labels = {"example.owner": "peer"};
+    f.fake.containers.set(id, {Id: id, Name: "/peer", Created: new Date().toISOString(), Config: {Labels: labels},
+        Mounts: [], State: {Running: true}, NetworkSettings: {Networks: {}}});
+    const run = vi.fn(async (command, args, options) => {
+        if (command === "docker" && (args[0] === "exec" || ["connect", "disconnect"].includes(args[1]))) {
+            return {code: 0, stdout: "ready"};
+        }
+        return f.execute(command, args, options);
+    });
+    const engine = createEngine(f.configuration, {managementRoot: f.root, callerRoot: f.worktree,
+        execute: socketExecutor("/tmp/peer.sock", run)});
+    await expect(projectOperation(engine, {operation: "write", kind: "test"}, async runtime => {
+        const app = runtime.containers.find(item => item.labels["com.docker.compose.service"] === "app");
+        await runtime.withNetwork(id, labels, async () => {
+            await runtime.exec(app.id, runtime.labels, ["true"]);
+            throw new Error("failed probe");
+        });
+    })).rejects.toThrow("failed probe");
+    const calls = run.mock.calls.filter(([cmd]) => cmd === "docker");
+    expect(calls.every(([, , options]) => options.env.DOCKER_HOST === "unix:///tmp/peer.sock")).toBe(true);
+    expect(calls.filter(([, args]) => ["connect", "disconnect"].includes(args[1])).map(([, args]) => [args[1], args.at(-1)]))
+        .toEqual([["connect", id], ["disconnect", id]]);
+    expect(calls.some(([, args]) => args[0] === "exec")).toBe(true);
+
+    const networks = f.fake.containers.get(id).NetworkSettings.Networks;
+    const enter = vi.fn();
+    for (const own of [true, false]) {
+        const effects = [];
+        run.mockImplementation(async (command, args, options) => {
+            if (command === "docker" && args[0] === "network" && ["connect", "disconnect"].includes(args[1])) {
+                expect(options.cleanup).toBe(true);
+                effects.push(args[1]);
+                const network = [...f.fake.networks.values()].find(item => item.Id === args.at(-2));
+                if (args[1] === "connect") {
+                    expect(args[2]).toBe("--alias");
+                    networks[network.Name] = {NetworkID: network.Id, Aliases: [own ? args[3] : "other"]};
+                    throw new Error("lost connect reply");
+                }
+                delete networks[network.Name];
+                return {code: 0};
+            }
+            return f.execute(command, args, options);
+        });
+        await expect(projectOperation(engine, {operation: "write", kind: "test"}, runtime =>
+            runtime.withNetwork(id, labels, enter))).rejects.toThrow("lost connect reply");
+        expect(enter).not.toHaveBeenCalled();
+        expect(effects).toEqual(own ? ["connect", "disconnect"] : ["connect"]);
+        expect(Object.keys(networks)).toHaveLength(own ? 0 : 1);
+    }
+}, 30000);

@@ -42,6 +42,7 @@ export function createCommands(dependencies, configuration) {
     async function validate(managementRoot) {
         const exports = await hooks.load(managementRoot);
         if (configuration.version === 2 && (exports?.lifecycle !== undefined && !configuration.adapterLifecycle
+            || exports?.composeBase !== undefined && exports.composeBase !== configuration.composeBase
             || exports?.environmentFiles !== undefined && configuration.projectEnvironmentFiles !== exports.environmentFiles)) {
             throw new Error("Load v2 adapter declarations with loadProjectConfiguration before executing the engine.");
         }
@@ -123,7 +124,11 @@ export function createCommands(dependencies, configuration) {
 
     async function run(operation, context, step = direct) {
         await validate(context.managementRoot ?? context.paths.main);
-        const commands = selected(operation, context.kind).filter(command => command.when !== "cold" || context.cold);
+        const candidates = selected(operation, context.kind);
+        if (!context.templateCopy && candidates.some(command => command.requiresJournal) && !context.initializationSteps) {
+            throw new Error("Missing database initialization journal. Verify provenance and restore a backup in isolation following the project recovery guide.");
+        }
+        const commands = candidates.filter(command => command.when !== "cold" || context.cold);
         const shared = evidence.start(commands, context);
         for (const command of commands) {
             const key = `${operation}:${command.id}`;

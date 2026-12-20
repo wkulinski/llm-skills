@@ -154,7 +154,7 @@ export function createLifecycle(dependencies, configuration) {
         const lease = heldLock(registry.issueLock(paths, issue));
         const edgeEnabled = runtimeConfig(paths).tailscaleEnabled;
         const binding = await docker.assertDatabaseMount(worktree, issue, kind, edgeEnabled);
-        const model = await docker.composeModel(worktree, issue, kind, edgeEnabled);
+        const model = await docker.composeModel(worktree, issue, kind, edgeEnabled, {profiles: ["*"]});
         for (const [name, {name: volume, labels = {}}] of privateVolumesForActivation(configuration, model, issue, kind)) {
             const isDatabase = name === binding.volumeKey;
             if (isDatabase && supportOnly) { continue; }
@@ -242,7 +242,7 @@ export function createLifecycle(dependencies, configuration) {
         const steps = state?.initializationSteps;
         validateInitializationSteps(steps);
         if (state?.identity?.role === "database-copy" || state?.origin === "template" || state?.copied === true) {
-            return {...context, cold: false};
+            return {...context, cold: false, templateCopy: true};
         }
         async function checkedState() {
             const current = databaseState(paths, issue, kind);
@@ -717,6 +717,8 @@ export function createLifecycle(dependencies, configuration) {
         if (intent && !intent.setupComplete) { await registry.checkpointIntent(paths, issue, "creation", {setupComplete: true}); }
         // A manual worktree has no creation record to pin the destination if stash is interrupted.
         if (options.moveChanges && !environment?.branch && !intent) {
+            // Persist identity before an interrupted stash can leave a branch-only record.
+            if (options.preparing && !environment) { await registry.installationId(paths, {preparing: true}); }
             await registry.upsertEnvironment(paths, {issue, worktree, branch});
         }
         return branch;
@@ -797,7 +799,7 @@ export function createLifecycle(dependencies, configuration) {
             let branch;
             let moved = [];
             if (existsSync(worktree)) {
-                branch = await existingWorktree(paths, worktree, issue, options);
+                branch = await existingWorktree(paths, worktree, issue, {...options, preparing: true});
                 const restored = registry.findEnvironment(registry.readRegistry(paths), issue);
                 if (restored && !purePrepared(restored) && (restored.runtimeMode || restored.infrastructureAttempted || restored.activation || restored.removal)) { throw prepareInfrastructureEnabled(issue); }
                 if (options.moveChanges) {
@@ -808,6 +810,7 @@ export function createLifecycle(dependencies, configuration) {
                 branch = result.metadata.branch;
                 moved = result.moved;
             }
+            await registry.installationId(paths, {preparing: true});
             if (capabilities.indexing) { prepareAgentDirectories(worktree); }
             if (configuration.features.phpactor) { await phase("configuration-phpactor", () => preparePhpactorConfig(paths, worktree, {log: progressLog()})); }
             const images = Object.fromEntries(["dev", "test"].filter(kind => capabilities[kind]).map(kind => [kind, docker.imageTag(worktree, kind)]));
@@ -1384,13 +1387,13 @@ export function createLifecycle(dependencies, configuration) {
         if (!["dev", "test"].includes(kind) || !capabilities[kind]) { throw new Error(`Disabled or invalid Compose kind: ${kind}.`); }
         // Only presentation flags may precede the command. Model-changing flags
         // must use the launcher options so inspection and execution agree.
-        const operation = composeOperation(args);
+        const operation = composeOperation(args, {fixedModel: Boolean(configuration.composeBase)});
         const {mutating, observing, onDemand, help} = operation;
         const main = dependencies.callerRoot === paths.main;
         const worktree = dependencies.callerRoot;
         const issue = main ? null : callerIssue(paths);
         const edgeEnabled = !main && runtimeConfig(paths).tailscaleEnabled;
-        if (main) {
+        if (main && !configuration.composeBase) {
             const hooks = await configurationHooks.load(paths.main);
             options.projectName = hooks?.mainProjects?.[kind];
         }
@@ -1895,5 +1898,5 @@ export function createLifecycle(dependencies, configuration) {
             && environment.runtimeMode === "prepared" && !environment.infrastructureAttempted && !environment.activation;
     }
 
-    return {worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, compose, guardRuntime, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
+    return {callerIssue, runtimeRecord, runtimeConfig, worktreePath, moveChangesToWorktree, createEnvironment, mainDirtyHint, prepare, up, down, destroy, resetDb, compose, guardRuntime, testReadiness, testStart, testStop, selectResolution, resolve, list, gc, edgeControl, buildIndex};
 }
