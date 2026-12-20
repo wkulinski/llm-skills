@@ -561,10 +561,14 @@ samego `Runtime` podaj jedną konkretną wartość. Wybór wykonawcy i porady na
 ## Publikacja do czytania
 
 Kanoniczny plik `docs/plans/<plan-id>.md` pozostaje lokalnym wejściem wykonania.
-`docs/plans/issue-<number>/plan.md` jest jednokierunkową kopią merytoryczną,
-oznaczoną stabilnym nagłówkiem z pełnym URL issue i ID oryginału. Nie jest nowym
-review, potwierdzeniem świeżo wykonanych testów ani wejściem `plan-execute`.
-Daty i Execution pochodzą z oryginału; kolejne wersje przechowuje Git.
+Publikacje trafiają do `docs/plans/issue-<number>/`: plan ze źródłem issue
+zapisuje `plan.md`, a inne powiązane plany zapisują plik z nazwą wyprowadzoną z
+tytułu albo podaną jawnie przez `bind --name <plik.md>`. Nazwa pliku jest stała
+od pierwszej publikacji, a rekord bez pola `output` oznacza `plan.md`. Każdy
+snapshot jest jednokierunkową kopią merytoryczną, oznaczoną stabilnym nagłówkiem
+z pełnym URL issue i ID oryginału. Nie jest nowym review, potwierdzeniem świeżo
+wykonanych testów ani wejściem `plan-execute`. Daty i Execution pochodzą z
+oryginału; kolejne wersje przechowuje Git.
 
 Task-plan udostępnia cienką fasadę `publish.mjs`; jedyna implementacja jest w
 `_shared/scripts/task-plan/publication.mjs`. Przykład dla syntetycznego issue,
@@ -572,6 +576,7 @@ uruchamiany z root repo (zastąp `<plan-id>` ID istniejącego kanonicznego planu
 
 ```bash
 node <skills_root>/task-plan/scripts/publish.mjs bind --path docs/plans/<plan-id>.md --issue https://github.com/owner/repo/issues/123
+node <skills_root>/task-plan/scripts/publish.mjs bind --path docs/plans/<linked-plan-id>.md --issue https://github.com/owner/repo/issues/123 --name <file.md>
 node <skills_root>/task-plan/scripts/publish.mjs assess --path docs/plans/<plan-id>.md --input - <<'JSON'
 {"confirm_current_inputs":true,"sources":[],"summaries":[],"replacements":[],"materials":[]}
 JSON
@@ -586,6 +591,24 @@ tylko wtedy, gdy plan nie ma raportów wymagających oceny ani nierozstrzygnięt
 lokalnych odniesień. Nie uruchamia modelu ani nie fabrykuje treści z hashy.
 `bind` jest jawne także dla GitHub; inne repo/issue niż źródło GitHub to konflikt.
 Źródła file/user zachowują `source_identity` przy jawnym wyborze issue.
+
+Wiązania planów jednego issue są wspólne i zapisane w rejestrze
+`var/agent/task-plan/.publication-issues/<owner>--<repo>--<number>.json`
+(`schema_version`, `issue`, `entries` z `plan_id`, `source_identity`, `output`,
+`readme` i `intent`). `plan.md` jest zarezerwowany dla planu ze źródła issue;
+nazwy pozostałych wyników muszą być wolne w rejestrze i folderze issue, a nazwa
+wybrana przy pierwszej publikacji nie zmienia się później bez jawnego uzgodnienia.
+Folder `docs/plans/issue-<number>/` zawiera generowany `README.md` — spis
+opublikowanych planów z tytułem, rolą, postępem i ID planu źródłowego. Spis jest
+chroniony przed ręczną zmianą: edycja `README.md` albo snapshotu innego planu
+tego issue kończy `check`, `publish` i `refresh-for-commit` błędem
+`PUBLICATION_OUTPUT_CONFLICT` przed zapisem i wymaga jawnego uzgodnienia.
+Odnośniki `docs/plans/<plan-id>.md` (także z prefiksem `./` i fragmentem `#...`)
+do planów z rejestru issue są przepisywane w opublikowanej kopii na ich pliki
+wynikowe z zachowanym fragmentem; jawne zamiany z oceny mają pierwszeństwo.
+Wzmianki w zwykłym tekście i pojedynczym kodzie inline stają się odnośnikami
+Markdown do pliku wynikowego, a bloki kodu ogrodzonego i wzmianki planów spoza
+rejestru pozostają bez zmian.
 
 ### Wejście oceny
 
@@ -617,10 +640,12 @@ manifesty, stan sesji i surowe QA nie są materiałami do kopiowania. Istotne
 uzasadnienie raportu można streścić bez kopiowania raportu. Przykłady fenced
 code są zachowywane jako przykłady, nie jako zamówienie pobrania plików.
 
-### Jeden lokalny rekord i aktualność
+### Stan publikacji i aktualność
 
-`var/agent/task-plan/<plan-id>/publication.json` jest jedynym lokalnym stanem
-publikacji (nie w cache). Zawiera `schema_version`, `rules_version`, `plan`,
+`var/agent/task-plan/<plan-id>/publication.json` przechowuje stan publikacji
+pojedynczego planu. Wspólny rejestr issue przechowuje przypisania nazw plików
+i stan generowanego `README.md`. Oba rodzaje rekordów pozostają poza cache.
+Rekord planu zawiera `schema_version`, `rules_version`, `plan`,
 `issue`, `assessment` (hash całego planu, reguł, selekcję/gotowe teksty i hashe
 ocenionych źródeł), `outputs` (ostatnie hashe zarządzanych wyników) i `intent`
 (stare/oczekiwane hashe przerwanego zapisu albo `null`). Nie zawiera kopii planu,
@@ -635,6 +660,12 @@ sam tekst, potwierdzając nowe hashe. Oceniaj końcowe bajty po review i
 ustalenia oznacz historycznie, a po ponownym zamknięciu potwierdź/skoryguj je dla
 nowych kryteriów. Niezmienione wejścia nie wymagają ponownej selekcji.
 
+Po aktualizacji reguł publikacji do wersji 5 każde istniejące powiązanie wymaga
+jednorazowego ponownego `assess` z `confirm_current_inputs: true` dla bieżących
+wejść, zanim `publish` albo `refresh-for-commit` znów zapisze wynik. Do tego
+czasu `check`, `publish` i `refresh-for-commit` kończą się błędem
+`ASSESSMENT_STALE` z powodem `rules changed`.
+
 ### Odświeżanie i konflikty
 
 Publish nie zmienia oryginału, pointerów, issue ani brancha, niczego nie usuwa,
@@ -648,7 +679,9 @@ rekonstrukcji i `force`. Publikacja nie staje się drugim planem do edycji.
 Kontrola obejmuje rzeczywiste bajty, ścieżki bez symlinków/traversal, reguły Git
 i wspólny heurystyczny detektor sekretów (nie jest on dowodem braku wszystkich
 sekretów). Identyczne pliki nie są zapisywane. Materiały powstają przed atomową
-podmianą `plan.md`. Po błędzie ponowienie kończy tylko zapis zgodny ze starymi
+podmianą snapshotu planu, a `README.md` issue jest odświeżany po nim z własnym
+`intent` w rejestrze; przerwanie między zapisem snapshotu a spisem dokańcza
+ponowny `publish`. Po błędzie ponowienie kończy tylko zapis zgodny ze starymi
 lub oczekiwanymi hashami `intent`; obce bajty blokują wznowienie. Po twardym
 przerwaniu pozostawiona blokada wymaga potwierdzenia, że writer już nie działa,
 i osobnego uzgodnienia — nie jest automatycznie przejmowana. Materiały, które
