@@ -11,12 +11,30 @@ node <skill_dir>/scripts/publish.mjs assess --path ./docs/plans/<plan-id>.md --i
 node <skill_dir>/scripts/publish.mjs publish --path ./docs/plans/<plan-id>.md
 ```
 
+Gdy z jednym issue wiążesz kilka planów, najpierw wykonaj `bind` dla wszystkich
+planów i pokaż użytkownikowi nazwy plików zwrócone przez `bind` (`output` i
+`path`). Dopiero potem oceniaj i publikuj każdy plan osobno. Dzięki temu
+odnośniki między planami są przepisywane już przy pierwszej publikacji. `bind`
+zapisuje wpis w rejestrze issue
+(`var/agent/task-plan/.publication-issues/<owner>--<repo>--<number>.json`):
+plan ze źródła issue trafia do `plan.md`, a plan powiązany dostaje nazwę z
+tytułu albo z `--name <plik.md>`; nazwa jest stała od pierwszej publikacji.
+Każda publikacja odświeża generowany `README.md` folderu issue, a ręczna zmiana
+spisu albo snapshotu innego planu zatrzymuje publikację jako konflikt przed
+zapisem.
+
 Ocenę początkowego planu zapisuj dla końcowych bajtów po wymaganym review i
 `record-review`. Przy odbiorze WP ocenę zapisuje właściciel po `complete-wp`,
 nie przed nim. Każda zmiana planu (także wspólnej decyzji, kryteriów lub
 technicznego front matter), reguł, selekcji albo ocenianego raportu wymaga
 jawnego potwierdzenia lub korekty całej oceny dla aktualnych wejść. Nie odczytuj
 ponownie raportów i nie streszczaj ich, gdy ocena pozostaje aktualna.
+
+Po aktualizacji reguł publikacji do wersji 5 każde istniejące powiązanie wymaga
+jednorazowego ponownego `assess` z `confirm_current_inputs: true` dla bieżących
+wejść, zanim `publish` albo `refresh-for-commit` znów zapisze wynik. Do tego
+czasu `check`, `publish` i `refresh-for-commit` kończą się błędem
+`ASSESSMENT_STALE` z powodem `rules changed`.
 
 Oceń jawnie także raporty pominięte jako duplikaty. Utrwal gotowe krótkie teksty
 albo jawny pusty wybór; `assess` zapisuje hashe, nie tworzy tekstu przez model.

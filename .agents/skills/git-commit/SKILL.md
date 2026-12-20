@@ -116,7 +116,9 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
      Przy nieaktualnej ocenie wróć do osobnej oceny właściciela
      `<skills_root>/task-plan/SKILL.md`; commit nie streszcza raportów i nie potwierdza
      nowych hashy za właściciela. Konflikt wyniku wymaga jawnego uzgodnienia użytkownika,
-     bez force/adopcji. Wygenerowany snapshot nie uruchamia nowego review planu ani
+     bez force/adopcji. Odświeżenie przelicza też `README.md` folderu issue, a ręczna
+     zmiana spisu albo snapshotu innego planu tego issue zatrzymuje workflow przed
+     stagingiem jak inne konflikty wyniku. Wygenerowany snapshot nie uruchamia nowego review planu ani
      osobnej sesji QA, tak jak zmiany dokumentacji po QA. Nie usuwa innych publikacji
      ze stagingu i nie generuje innych lokalnych planów.
 8. Krok akceptacji: jeśli od momentu snapshotu (krok 2) zaszły jakiekolwiek zmiany w repo, zaraportuj je do akceptacji (wyłącznie „delta od snapshotu”, niepełna lista wszystkich zmian w repo):

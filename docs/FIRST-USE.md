@@ -88,7 +88,10 @@ permission. For an existing plan, ask to execute its next WP.
 
 Optional publication is a separate task-plan operation: explicitly bind a
 canonical plan to a full GitHub issue URL, assess its final content (an explicit
-empty selection is valid), then publish it to `docs/plans/issue-<number>/plan.md`.
+empty selection is valid), then publish it to `docs/plans/issue-<number>/`. A
+plan sourced from the issue is published as `docs/plans/issue-<number>/plan.md`,
+other linked plans of the same issue get files named from their titles, and
+`README.md` is the generated index of published plans.
 See the [publication contract and command examples](../.agents/skills/_shared/references/task-plan-contract.md#publikacja-do-czytania)
 and the [task-plan workflow](../.agents/skills/task-plan/SKILL.md#ocena-i-publikacja-planu).
 
