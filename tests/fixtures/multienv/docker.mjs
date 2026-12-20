@@ -40,7 +40,7 @@ export function dockerProcess(configuration) {
                 value.networks[name] = {...value.networks[name], ...network};
             }
         }
-        return state.modelTransform ? state.modelTransform(value) : value;
+        return state.modelTransform ? state.modelTransform(value, args) : value;
     }
     function inspect(type, id) {
         const value = (type === "container" ? containers : type === "volume" ? volumes : networks).get(id)

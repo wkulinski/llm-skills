@@ -1,3 +1,5 @@
+import {createCommands} from "../../../.agents/skills/_shared/scripts/multienv/commands.mjs";
+import {loadProjectConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {mkdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {describe, expect, it, vi} from "vitest";
@@ -229,4 +231,51 @@ describe("engine database recovery", {timeout: 30_000}, () => {
             expect(await f.locked(f.recoverEmpty)).toEqual(permit ? {key: f.templateKey, image: f.image} : null);
             expect((await f.docker.inspectVolume(f.name)).status).toBe(permit ? "absent" : "present");
         });
+});
+
+describe("v2 cold hook journal", {timeout: 30000}, () => {
+    async function guarded(f, when = "cold") {
+        const file = path.join(f.root, "config.json");
+        writeFileSync(file, JSON.stringify({version: 2, namespace: "example", git: {baseRef: "origin/main"}, hooks: {module: "guard.mjs"}}));
+        writeFileSync(path.join(f.root, "guard.mjs"), `
+            export function seed({run}) { return run("true", []); }
+            export const lifecycle = {testDependencies: [{run: seed, when: ${JSON.stringify(when)}, requiresJournal: true}]};
+        `);
+        const configuration = await loadProjectConfiguration(file, {managementRoot: f.root});
+        const adapter = createCommands(f.engine.modules, configuration);
+        f.engine.modules.commands.run = adapter.run;
+        return f;
+    }
+    const calls = f => f.execute.mock.calls.filter(([binary]) => binary === "true");
+
+    it("validates the condition", async () => {
+        await expect(guarded(await projectRuntime(), "always")).rejects.toThrow(/requiresJournal/);
+    });
+
+    it("runs once on a new generation", async () => {
+        const f = await guarded(await projectRuntime());
+        await f.prepare();
+        await f.engine.run("testStart", 7);
+        await f.engine.run("testStart", 7);
+        expect(calls(f)).toHaveLength(1);
+        expect(f.record().databases.test.initializationSteps).toEqual({"testDependencies:seed": true});
+    });
+
+    it.each([void 0, {"testDependencies:seed": "in-progress"}])("refuses ambiguous history twice without writing steps %j", async steps => {
+        const f = await guarded(await generation({kind: "test", role: "database-empty", stage: "ready", exposed: true}));
+        await f.journal();
+        await f.engine.modules.registry.checkpointDatabase(f.engine.paths, 7, "test", {...f.record().databases.test, origin: "empty", initializationSteps: steps});
+        for (let retry = 0; retry < 2; retry++) {
+            await expect(f.engine.run("testStart", 7)).rejects.toThrow(/journal|unconfirmed/);
+            expect(f.record().databases.test.initializationSteps).toEqual(steps);
+        }
+        expect(calls(f)).toHaveLength(0);
+    });
+
+    it("skips a template generation without a journal", async () => {
+        const f = await guarded(await generation({kind: "test", stage: "ready", exposed: true}));
+        await f.journal();
+        await f.engine.run("testStart", 7);
+        expect(calls(f)).toHaveLength(0);
+    });
 });

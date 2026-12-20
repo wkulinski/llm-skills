@@ -331,4 +331,23 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
         expect(read(root, generation)).not.toBe(previous);
         expect(fs.existsSync(path.join(root, ".worktree"))).toBe(false);
     });
+
+    it("delivers the public module and reads both generations of worktree metadata", async () => {
+        const installed = installMultienv(temp), main = repository(), branch = "issue/7-delivery", worktree = path.join(main, ".worktree/i7");
+        const api = await import(pathToFileURL(path.join(installed, SKILL, "scripts/project-runtime.mjs")));
+        expect(api.capabilities).toEqual({composeBase: 1, projectRuntime: 1});
+        write(main, ".agents/config/multienv.json", read(ROOT, "tests/fixtures/multienv/config.json"));
+        git(main, "worktree", "add", "-qb", branch, worktree);
+        write(main, ".worktree/state/locks/issue-7.lock", "");
+        write(main, ".worktree/state/installation-id", UUID);
+        const identity = () => api.withProjectRuntime({callerRoot: worktree, operation: "identity"}, info => info);
+        for (const runtimeMode of [void 0, "prepared"]) {
+            const record = {issue: 7, worktree, branch, projectBase: "synthetic-i7", runtimeMode};
+            write(main, ".worktree/state/environments.json", JSON.stringify({version: 1, installationId: UUID, environments: [record]}));
+            write(worktree, "var/agent/env.json", JSON.stringify({version: 1, ...record}));
+            expect(await identity()).toEqual({installationId: UUID, issue: 7, edge: false});
+            write(worktree, "var/agent/env.json", JSON.stringify({version: 1, ...record, worktree: main}));
+            await expect(identity()).rejects.toThrow(/identity/);
+        }
+    });
 });

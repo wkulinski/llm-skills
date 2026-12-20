@@ -384,6 +384,18 @@ function namingPolicy(data) {
     const envAlias = issue => renderTemplate(data.names.envAlias, {issue: assertIssue(issue)});
     const projectBase = issue => renderTemplate(data.names.projectBase, {issue: assertIssue(issue), alias: envAlias(issue)});
     const projectName = (issue, kind) => renderTemplate(data.names.projectName, {issue: assertIssue(issue), alias: envAlias(issue), projectBase: projectBase(issue), kind: assertKind(kind)});
+    // Expand aliases before matching. Repeated placeholders must refer to the same issue.
+    const projectPatterns = ["dev", "test"].map(kind => {
+        const alias = data.names.envAlias;
+        const projectBase = renderTemplate(data.names.projectBase, {alias, issue: "{issue}"});
+        const template = renderTemplate(data.names.projectName, {alias, projectBase, kind, issue: "{issue}"});
+        const [prefix, ...suffix] = template.split("{issue}").map(escapeRegExp);
+        return new RegExp(`^${prefix}(?<issue>[1-9]\\d{0,15})${suffix.join("\\k<issue>")}$`);
+    });
+    const isManagedProject = name => projectPatterns.some(pattern => {
+        const match = pattern.exec(name);
+        return match && Number(match.groups.issue) <= data.maxIssue;
+    });
     const portFor = (issue, offset) => {
         const value = data.ports.base + assertIssue(issue) * data.ports.issueStep + offset;
         if (!Number.isSafeInteger(value) || value < 1 || value > 65535) { throw new Error(`Port ${value} for issue ${issue} is outside 1..65535.`); }
@@ -418,7 +430,7 @@ function namingPolicy(data) {
             ...Object.fromEntries(Object.entries(port).map(([name, value]) => [`port.${name}`, value]))};
         return data.workspace.environmentFiles.map(file => ({path: file.path, content: renderTemplate(file.template, values)}));
     };
-    return {assertIssue, envAlias, projectBase, projectName, portFor, ports, branchSlug, branchName: (issue, title) => renderTemplate(data.git.branchName, {issue: assertIssue(issue), slug: branchSlug(title)}),
+    return {assertIssue, envAlias, projectBase, projectName, isManagedProject, portFor, ports, branchSlug, branchName: (issue, title) => renderTemplate(data.git.branchName, {issue: assertIssue(issue), slug: branchSlug(title)}),
         matchesBranch, issueFromBranch, issueFromAlias, localAddress: issue => data.names.localAddress ? address(data.names.localAddress, issue) : null, tailnetAddress: (nodeName, issue) => {
             if (!nodeName) { throw new Error("Tailnet node name is required."); } return address(data.names.tailnetAddress, issue, nodeName);
         }, templateVolumeName, targetsTemplateProcess, isMigrationPath, migrationChanges, environmentFile};
@@ -532,12 +544,15 @@ function lifecycleCommands(commands, exports) {
                 continue;
             }
             const entry = typeof step === "function" ? {run: step} : step;
-            if (!object(entry) || Object.keys(entry).some(key => !["id", "run", "when"].includes(key)) || typeof entry.run !== "function") {
+            if (!object(entry) || Object.keys(entry).some(key => !["id", "run", "when", "requiresJournal"].includes(key)) || typeof entry.run !== "function") {
                 throw new Error(`Invalid lifecycle step in ${operation}.`);
+            }
+            if (entry.requiresJournal !== undefined && (entry.when !== "cold" || operation === "templateSeed" || typeof entry.requiresJournal !== "boolean")) {
+                throw new Error("requiresJournal requires a cold hook and a boolean value.");
             }
             const hook = entry.run.name;
             if (!predicates.identifier(hook) || exports[hook] !== entry.run) { throw new Error("Lifecycle functions must have named adapter exports."); }
-            result.push({id: entry.id ?? hook, operation, mode: "hook", hook, ...(entry.when !== undefined ? {when: entry.when} : {})});
+            result.push({id: entry.id ?? hook, operation, mode: "hook", hook, ...(entry.requiresJournal ? {requiresJournal: true} : {}), ...(entry.when !== undefined ? {when: entry.when} : {})});
         }
     }
     return result;
@@ -548,6 +563,10 @@ export function validateConfiguration(input, {commandPresets, launcherName, proj
     if (errors.length) { return {valid: false, configuration: null, errors}; }
     if (input.version === 2 && projectHooks?.environmentFiles && input.workspace?.environmentFiles?.length) {
         return {valid: false, configuration: null, errors: [{path: "$.workspace.environmentFiles", message: "Declare environment file values once, in the adapter mapping or in explicit templates."}]};
+    }
+    const composeBase = input.version === 2 ? projectHooks?.composeBase : undefined;
+    if (composeBase !== undefined && typeof composeBase !== "function") {
+        return {valid: false, configuration: null, errors: [{path: "$.hooks.composeBase", message: "Expected a synchronous Compose selection function."}]};
     }
     const expanded = expandPresets(input.version === 2 ? project : input, commandPresets, errors);
     if (errors.length) { return {valid: false, configuration: null, errors}; }
@@ -572,7 +591,7 @@ export function validateConfiguration(input, {commandPresets, launcherName, proj
         try { resolved.commands = lifecycleCommands(resolved.commands, projectHooks); }
         catch (error) { return {valid: false, configuration: null, errors: [{path: "$.hooks.lifecycle", message: error.message}]}; }
         const invalid = [];
-        resolved.commands.forEach((command, index) => inspect(command, schema.commands.array, `$.commands[${index}]`, invalid));
+        resolved.commands.forEach((command, index) => inspect(command, {...schema.commands.array, requiresJournal: optional("boolean")}, `$.commands[${index}]`, invalid));
         validateCommands(resolved, (path, message) => invalid.push({path, message}));
         if (invalid.length) { return {valid: false, configuration: null, errors: invalid}; }
     }
@@ -580,7 +599,10 @@ export function validateConfiguration(input, {commandPresets, launcherName, proj
     // Older declarations can still be read. GitHub is always built in.
     const {github: _legacyGitHub, ...features} = data.features;
     const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});
+    // Keep the selected declaration, before the v2 projection flattens stack defaults.
+    const declaration = composeBase && structuredClone(input);
     const configuration = freeze({...data, features, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
+        ...(composeBase ? {composeBase, composeDeclaration: declaration} : {}),
         ...(input.version === 2 && projectHooks?.lifecycle !== undefined ? {adapterLifecycle: true} : {}),
         ...(input.version === 2 && projectHooks?.environmentFiles ? {projectEnvironmentFiles: projectHooks.environmentFiles} : {}),
         assertIssue: naming.assertIssue, ports: naming.ports, projectName: naming.projectName, branchName: naming.branchName,
@@ -613,8 +635,8 @@ function validatePresetManifest(input) {
     if (errors.length) { throw new ConfigurationError(errors); }
 }
 // File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
-export async function loadProjectConfiguration(file, {managementRoot, launcherName}) {
-    const input = readConfiguration(file);
+export async function loadProjectConfiguration(file, {managementRoot, launcherName, configJson}) {
+    const input = configJson === undefined ? readConfiguration(file) : JSON.parse(configJson);
     if (!(input?.version === 2 && input.hooks?.module) && (!Array.isArray(input?.commands) || !input.commands.some(usesPreset))) { return normalizeConfiguration(input, {launcherName}); }
     validatePresetManifest(input);
     let exports;

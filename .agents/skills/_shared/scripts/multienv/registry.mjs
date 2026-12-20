@@ -92,19 +92,51 @@ export function createRegistry(dependencies, configuration) {
         }, {timeoutMs: METADATA_LOCK_TIMEOUT_MS, cleanup: cleanupIssue !== null});
     }
 
-    function installationId(paths) {
-        return updateRegistry(paths, registry => {
-        // Identity is not a resource registry: it survives loss of environment descriptions.
-            const filename = path.join(paths.directory, "installation-id");
-            if (existsSync(filename) && (lstatSync(filename).isSymbolicLink() || !lstatSync(filename).isFile())) {
-                throw new Error("Installation identity must be a regular file.");
-            }
-            const durable = existsSync(filename) ? readFileSync(filename, "utf8").trim() : null;
-            const id = durable ?? registry.installationId ?? randomUUID();
-            if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
-                || registry.installationId && registry.installationId !== id) {
+    function identitySources(paths, registry) {
+        const filename = path.join(paths.directory, "installation-id");
+        const stat = lstatSync(filename, {throwIfNoEntry: false});
+        if (stat && !stat.isFile()) { throw new Error("Installation identity must be a regular file."); }
+        const durable = stat && readFileSync(filename, "utf8").trim();
+        const recorded = registry.installationId;
+        for (const id of [durable, recorded]) {
+            if (id !== undefined && (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))) {
                 throw new Error("Invalid installation identity in environment registry.");
             }
+        }
+        if (durable && recorded && durable !== recorded) { throw new Error("Conflicting installation identity in environment registry."); }
+        const owner = durable ?? recorded;
+        if (owner && registry.environments.some(record => [
+            ...Object.values(record.runtimeResources ?? {}), ...Object.values(record.attempts ?? {}),
+            ...Object.values(record.databases ?? {}).map(state => state.identity),
+            ...Object.values(record.privateResources ?? {}).map(state => state.identity),
+            ...Object.values(record.legacyResources ?? {}),
+        ].some(identity => identity?.installationId !== undefined && identity.installationId !== owner))) {
+            throw new Error("Conflicting installation identity in resource metadata.");
+        }
+        return {filename, durable, recorded};
+    }
+
+    function preparedOnly(record) {
+        return (record.runtimeMode === "prepared" || (record.runtimeMode === undefined && record.creation?.stage === "complete" && !record.projectBase))
+            && !record.infrastructureAttempted && !record.activation && !record.removal
+            && !record.privateResources && !record.legacyResources && !record.runtimeResources && !record.attempts && !record.databases && !record.initialization
+            && !Object.values(record.templates ?? {}).some(Boolean);
+    }
+
+    function readInstallationId(paths, registry) {
+        const {durable, recorded} = identitySources(paths, registry);
+        if (durable && recorded) { return durable; }
+        if (registry.environments.every(preparedOnly)) { throw new Error("Incomplete installation identity. Repeat prepare from the managing checkout."); }
+        throw new Error("Missing installation identity after activation. Verify resource provenance before recovery.");
+    }
+
+    function installationId(paths, {preparing = false} = {}) {
+        return updateRegistry(paths, registry => {
+            const {filename, durable, recorded} = identitySources(paths, registry);
+            if (preparing && !durable && !recorded && !registry.environments.every(preparedOnly)) {
+                throw new Error("Missing installation identity after activation. Verify resource provenance before recovery.");
+            }
+            const id = durable ?? recorded ?? randomUUID();
             if (!durable) { atomicWrite(filename, `${id}\n`); }
             registry.installationId = id;
             return id;
@@ -283,5 +315,5 @@ export function createRegistry(dependencies, configuration) {
         return readdirSync(paths.worktrees).map(configuration.issueFromAlias).filter(issue => issue !== null).sort((a, b) => a - b);
     }
 
-    return {registryPath, configPath, issueLock, indexLock, indexBuildLock, cacheLock, atomicWrite, readRegistry, installationId, checkpointAttempt, findEnvironment, upsertEnvironment, removeEnvironment, checkpointDatabase, clearDatabaseCheckpoint, checkpointInitialization, initializationStatus, checkpointIntent, readConfig, writeConfig, indexStatePath, readIndexState, writeIndexState, ghCachePath, readGhCache, writeGhCache, environmentIssuesFromLabels, worktreeIssueNames};
+    return {registryPath, configPath, issueLock, indexLock, indexBuildLock, cacheLock, atomicWrite, readRegistry, readInstallationId, installationId, checkpointAttempt, findEnvironment, upsertEnvironment, removeEnvironment, checkpointDatabase, clearDatabaseCheckpoint, checkpointInitialization, initializationStatus, checkpointIntent, readConfig, writeConfig, indexStatePath, readIndexState, writeIndexState, ghCachePath, readGhCache, writeGhCache, environmentIssuesFromLabels, worktreeIssueNames};
 }

@@ -1,3 +1,4 @@
+import {fileURLToPath} from "node:url";
 import {existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import path from "node:path";
@@ -147,4 +148,18 @@ export function install(context) {
         await vi.waitFor(() => expect(existsSync(delayed)).toBe(true));
         expect(readFileSync(delayed, "utf8")).toContain("no longer active");
     });
+});
+
+it("loads composeBase from the verified v2 module with the explicit declaration", async () => {
+    const f = await projectRuntime();
+    const file = path.join(f.root, "custom.json");
+    const config = {version: 2, namespace: "selected", git: {baseRef: "origin/main"}, hooks: {module: "base.mjs"}};
+    writeFileSync(file, JSON.stringify(config));
+    writeFileSync(path.join(f.root, "base.mjs"), "export function composeBase(input) { return input.namespace; }");
+    const selected = await loadProjectConfiguration(file, {managementRoot: f.root});
+    expect(selected.composeBase(selected.composeDeclaration, {})).toBe("selected");
+    config.hooks.module = "outside.mjs";
+    symlinkSync(fileURLToPath(import.meta.url), path.join(f.root, config.hooks.module));
+    writeFileSync(file, JSON.stringify(config));
+    await expect(loadProjectConfiguration(file, {managementRoot: f.root})).rejects.toThrow("inside the managing checkout");
 });

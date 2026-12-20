@@ -1,4 +1,5 @@
 import path from "node:path";
+import {isDeepStrictEqual} from "node:util";
 
 const takesValue = new Set(["--env", "-e", "--user", "-u", "--workdir", "-w", "--index", "--entrypoint",
     "--cap-add", "--cap-drop", "--env-from-file", "--label", "-l", "--name", "--publish", "-p", "--pull",
@@ -6,12 +7,16 @@ const takesValue = new Set(["--env", "-e", "--user", "-u", "--workdir", "-w", "-
 
 // Compose stops parsing run/exec options at the service. In particular,
 // a program's own --help must retain the usual activation and ownership checks.
-function requestsHelp(action, args) {
+function requestsHelp(action, args, fixedModel) {
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === "--") { return false; }
         if (arg === "--help" || arg === "-h") { return true; }
         if (!arg.startsWith("-") && ["exec", "run"].includes(action)) { return false; }
+        if (fixedModel && (/^--(?:project-name|project-directory|profile|env-file|file)(?:=|$)/.test(arg)
+            || (action !== "run" && /^-p/.test(arg)) || (!["logs", "rm"].includes(action) && /^-f/.test(arg)))) {
+            throw new Error("Use launcher options to select the Compose model.");
+        }
         if (action === "run" && (/^--(?:volume|mount|volumes-from)(?:=|$)/.test(arg) || /^-[diTtPq]*v/.test(arg))) {
             throw new Error("Additional Compose run mounts cannot be verified.");
         }
@@ -20,7 +25,7 @@ function requestsHelp(action, args) {
     return false;
 }
 
-export function composeOperation(args, {allowProfiles = false} = {}) {
+export function composeOperation(args, {allowProfiles = false, fixedModel = false} = {}) {
     const prefix = [], profiles = [];
     let index = 0;
     while (index < args.length) {
@@ -38,7 +43,7 @@ export function composeOperation(args, {allowProfiles = false} = {}) {
     const action = args[index];
     if (!action || action.startsWith("-")) { throw new Error("Use launcher options to select the Compose model, followed by a Compose command."); }
     const operation = {action, profiles, args: [...prefix, ...args.slice(index)]};
-    if (requestsHelp(action, args.slice(index + 1))) {
+    if (requestsHelp(action, args.slice(index + 1), fixedModel)) {
         return {...operation, args: [...prefix, action, "--help"], help: true, starting: false, mutating: false, observing: false, onDemand: false};
     }
     const starting = ["up", "run", "create", "watch", "start", "restart", "scale", "unpause"].includes(action);
@@ -87,6 +92,58 @@ export function composePreview(invocation, {action, args}) {
     return words.map(shellWord).join(" ");
 }
 
+const baseFields = new Set(["files", "environmentFiles", "profiles", "project", "main", "kind",
+    "imageKey", "unsetEnvironment", "passwordEnvironment", "filesToCheck"]);
+
+function orderedSubset(files, allowed) {
+    if (!Array.isArray(files)) { return false; }
+    let previous = -1;
+    for (const file of files) {
+        previous = allowed.indexOf(file, previous + 1);
+        if (previous < 0) { return false; }
+    }
+    return true;
+}
+
+function projectSelection(configuration, request, selected, extra) {
+    const {worktree, issue, kind, envFile} = request;
+    const main = issue === null, stack = configuration.stack;
+    const resolve = file => path.resolve(worktree, file);
+    const invalid = () => { throw new Error("Invalid composeBase selection."); };
+    let base;
+    try {
+        const result = configuration.composeBase(configuration.composeDeclaration, Object.freeze(request));
+        if (result instanceof Promise) { result.catch(() => { /* Async selectors are rejected below. */ }); invalid(); }
+        base = structuredClone(result);
+    } catch { invalid(); }
+    if (!base || Object.getPrototypeOf(base) !== Object.prototype || Object.keys(base).some(key => !baseFields.has(key))
+        || base.kind !== kind || base.main !== main || !Array.isArray(base.files)
+        || base.imageKey !== stack.imageEnvironment[kind]
+        || !isDeepStrictEqual(base.unsetEnvironment, main && kind === "dev" ? [] : stack.unsetEnvironment)
+        || base.passwordEnvironment !== configuration.database?.kinds[kind]?.template?.passwordEnvironment) { invalid(); }
+    if (main) {
+        if (typeof base.project !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(base.project)
+            || base.project.startsWith(configuration.namespace + "-") || configuration.naming.isManagedProject(base.project)) { invalid(); }
+    } else if (Object.hasOwn(base, "project")) { invalid(); }
+
+    // Only the requested mode and variant may contribute project files.
+    const variantFiles = (extra?.composeFiles ?? []).map(resolve);
+    const count = base.files.length - variantFiles.length;
+    const files = base.files.slice(0, count);
+    if (count < 1 || files[0] !== resolve(selected[0]) || !orderedSubset(files, selected.map(resolve))
+        || !isDeepStrictEqual(base.files.slice(count), variantFiles)
+        || !isDeepStrictEqual(base.profiles, [...new Set([...stack.profiles[kind], ...(extra?.profiles ?? [])])])) { invalid(); }
+
+    const original = stack.environmentFiles[kind].map(resolve);
+    const expected = envFile === undefined ? original : [resolve(envFile), ...original.slice(1)];
+    if (!orderedSubset(base.environmentFiles, expected) || (!main && base.environmentFiles.length !== expected.length)
+        || (envFile !== undefined && base.environmentFiles[0] !== expected[0])
+        || (base.filesToCheck !== undefined && !isDeepStrictEqual(base.filesToCheck, [...new Set([...original, ...base.environmentFiles])]))) { invalid(); }
+    return {files, variantFiles, environmentFiles: base.environmentFiles, profiles: base.profiles,
+        project: main ? base.project : configuration.projectName(issue, kind), main, kind,
+        imageKey: base.imageKey, unsetEnvironment: base.unsetEnvironment};
+}
+
 // Pure selection shared by model inspection, protected operations and the public
 // launcher. Reading files and proving resource ownership remain with Docker.
 export function composeSelection(configuration, {worktree, kind, issue, edgeEnabled = false,
@@ -96,8 +153,16 @@ export function composeSelection(configuration, {worktree, kind, issue, edgeEnab
     const section = configuration.stack.kinds?.[kind];
     const definition = configuration.stack.composeFiles[kind];
     const selected = definition[mode].length ? definition[mode] : definition.local;
-    const extra = variant === undefined ? null : section?.variants?.[variant];
+    const extra = variant !== undefined && Object.hasOwn(section?.variants ?? {}, variant) ? section.variants[variant] : null;
     if (variant !== undefined && !extra) { throw new Error(`Unknown ${kind} Compose variant: ${variant}.`); }
+    if (configuration.composeBase) {
+        if (envFile !== undefined && (typeof envFile !== "string" || !envFile)) { throw new Error("Invalid Compose env-file."); }
+        if (projectName !== undefined || (main && edgeEnabled) || variant === "_comment" || !configuration.features[kind]) { throw new Error("Invalid Compose role."); }
+        const {variantFiles, ...base} = projectSelection(configuration, {worktree, issue, kind, mode, variant, envFile}, selected, extra);
+        const overlays = [...(main ? [] : definition.worktree ?? []), ...(edgeEnabled ? definition.edge : [])];
+        return {...base, files: [...base.files, ...overlays.map(file => path.resolve(worktree, file)), ...variantFiles],
+            environmentFiles: environmentFiles ?? base.environmentFiles, profiles: profiles ?? base.profiles};
+    }
     const files = [...selected, ...(!main && mode === "local" ? section?.composeFiles?.worktree ?? [] : []),
         ...(edgeEnabled ? definition.edge : []), ...(extra?.composeFiles ?? [])];
     let envFiles = environmentFiles ?? configuration.stack.environmentFiles[kind].map(file => path.resolve(worktree, file));
@@ -137,9 +202,9 @@ export function composeInvocation(configuration, selection, {environment = {}, v
     }
     delete env.COMPOSE_PROJECT_NAME;
     if (!main || kind === "test") {
-        for (const name of configuration.stack.unsetEnvironment) { delete env[name]; }
+        for (const name of selection.unsetEnvironment ?? configuration.stack.unsetEnvironment) { delete env[name]; }
     }
-    const imageKey = configuration.stack.imageEnvironment[kind];
+    const imageKey = selection.imageKey ?? configuration.stack.imageEnvironment[kind];
     const imageValue = key => (main ? env[key]?.trim() : projectValues[key]?.trim()) || values[key]?.trim();
     const testKey = `${imageKey}_TEST`;
     const image = kind === "test" ? imageValue(testKey) || imageValue(imageKey) : imageValue(imageKey);

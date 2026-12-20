@@ -303,6 +303,7 @@ describe("multienv process findings", {timeout: 30_000}, () => {
         if (mode === null) { await f.registry.removeEnvironment(f.paths, 7); }
         else { await f.registry.upsertEnvironment(f.paths, {issue: 7, runtimeMode: mode}); }
         const r = await runtime(f);
+        vi.spyOn(r.docker, "isPortFree").mockResolvedValue(true);
         r.dependencies.naming.migrationChanges.mockReturnValue({changed: true, files: ["dev.sql"]});
         const result = await r.lifecycle.up(f.paths, 7);
         expect(result).toMatchObject({cold_database: true, cold_database_reasons: ["dev.sql"]});

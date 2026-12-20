@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from "node:crypto";
 import {tmpdir} from "node:os";
-import {mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, lstatSync} from "node:fs";
+import {realpathSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, lstatSync} from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import process from "node:process";
@@ -46,9 +46,31 @@ export function createDocker(dependencies, configuration) {
     }
 
 
+    // One immutable base per engine and request. Generated inputs, credentials
+    // and generation overlays are deliberately read again under the issue lock.
+    const selections = new Map();
+    function select(worktree, issue, kind, edgeEnabled, options) {
+        const input = {...options, worktree, issue, kind, edgeEnabled};
+        if (!configuration.composeBase) { return composeSelection(configuration, input); }
+        const {mode = "local", variant, envFile, environmentFiles, profiles} = options;
+        if (options.projectName !== undefined) { throw new Error("Invalid Compose role."); }
+        const key = JSON.stringify({worktree, issue, kind, edgeEnabled, mode, variant, envFile});
+        if (!selections.has(key)) {
+            selections.set(key, composeSelection(configuration, {...input, environmentFiles: undefined, profiles: undefined}));
+        }
+        const base = selections.get(key);
+        const root = realpathSync(worktree);
+        for (const file of [...base.files, ...configuration.stack.environmentFiles[kind].map(name => path.resolve(worktree, name))]) {
+            if (existsSync(file) && !realpathSync(file).startsWith(root + path.sep)) {
+                throw new Error("Compose input resolves outside the selected checkout.");
+            }
+        }
+        return {...base, environmentFiles: environmentFiles ?? base.environmentFiles, profiles: profiles ?? base.profiles};
+    }
+
     function composeInvocation(worktree, issue, kind, edgeEnabled, {env = {}, includeEnvironment = true,
         includeDatabase = true, ...options} = {}) {
-        const selection = composeSelection(configuration, {worktree, issue, kind, edgeEnabled, ...options});
+        const selection = select(worktree, issue, kind, edgeEnabled, options);
         if (options.envFile !== undefined && !existsSync(path.resolve(worktree, options.envFile))) { throw new Error("Missing explicit Compose env-file."); }
         // Ownership comes from the adapter. Values must come from the selected
         // files, including the temporary ones rendered by check-config.
@@ -107,7 +129,7 @@ export function createDocker(dependencies, configuration) {
         if (!definition || definition.external) { return; }
         const network = snapshots.find(item => item.type === "network" && item.value.Name === (definition.name ?? `${projectName(issue, kind)}_default`));
         if (!network) { return; }
-        const {profiles} = composeSelection(configuration, {worktree, issue, kind, edgeEnabled, ...invocationOptions});
+        const {profiles} = select(worktree, issue, kind, edgeEnabled, invocationOptions);
         const state = readRegistry(managementPaths(worktree)), owner = state.installationId;
         const environment = findEnvironment(state, issue);
         let restored = false;
@@ -142,9 +164,9 @@ export function createDocker(dependencies, configuration) {
     async function withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run, {refresh = false} = {}) {
         if (!refresh && !options.variant && options.mode !== "ci") { return run(options); }
         const current = readEnvironmentOverlay(worktree, issue, kind);
-        const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, includeEnvironment: false, includeDatabase: false});
+        const source = await composeModel(worktree, issue, kind, edgeEnabled, {...options, profiles: ["*"], includeEnvironment: false, includeDatabase: false});
         // Only the base issue model is prepared and available to teardown.
-        const base = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false});
+        const base = await composeModel(worktree, issue, kind, edgeEnabled, {profiles: ["*"], includeEnvironment: false});
         for (const [type, select] of [["volume", privateComposeVolumes], ["network", privateComposeNetworks]]) {
             const prepared = select(configuration, base, issue, kind);
             for (const name of select(configuration, source, issue, kind).keys()) {
@@ -187,7 +209,7 @@ export function createDocker(dependencies, configuration) {
     async function compose(worktree, issue, variantKind, edgeEnabled, rawArgs, options = {}) {
         assertLocksHeld();
         if (!options.cleanup) { assertNotAborted(); }
-        const {args, action, starting, mutating, help, profiles} = composeOperation(rawArgs, {allowProfiles: configuration.version === 1});
+        const {args, action, starting, mutating, help, profiles} = composeOperation(rawArgs, {allowProfiles: configuration.version === 1, fixedModel: Boolean(configuration.composeBase)});
         const {env: extraEnv = {}, mode = "local", variant, envFile, variantOverlay, projectName: mainProjectName, profiles: selectedProfiles, ...rest} = options;
         const modelOptions = {mode, variant, envFile, variantOverlay, ...(mainProjectName ? {projectName: mainProjectName} : {}), env: extraEnv};
         if (profiles.length || selectedProfiles) {
@@ -195,7 +217,8 @@ export function createDocker(dependencies, configuration) {
         }
         const invocation = composeInvocation(worktree, issue, variantKind, edgeEnabled, modelOptions);
         if (issue === null && starting && configuration.version === 2 && configuration.database) {
-            const model = await composeModel(worktree, issue, variantKind, edgeEnabled, modelOptions);
+            // Compose also starts profiled services selected explicitly by name.
+            const model = await composeModel(worktree, issue, variantKind, edgeEnabled, {...modelOptions, profiles: ["*"]});
             assertApplicationConnection(dependencies.git, configuration, worktree, model, variantKind);
             assertVolumePurposes(configuration, model, issue, variantKind);
         }
@@ -268,7 +291,8 @@ export function createDocker(dependencies, configuration) {
         for (const file of configuration.stack.environmentFiles[kind]) {
             if (!existsSync(path.join(worktree, file))) { throw new Error(`Missing ${kind} Compose environment input.`); }
         }
-        const model = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity);
+        // Readiness covers the same inventory as prepareEnvironmentIdentity.
+        const model = await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, null, {profiles: ["*"]});
         const labelKeys = Object.keys(resourceLabels(identity)).sort();
         const ownershipLabels = labels => Object.fromEntries(labelKeys.map(key => [key, labels[key]]));
         const services = Object.fromEntries(Object.keys(model.services).sort().map(name => [name, {
@@ -276,7 +300,7 @@ export function createDocker(dependencies, configuration) {
             labels: ownershipLabels(model.services[name].labels),
         }]));
         const generation = readDatabaseGeneration(worktree, issue, kind);
-        const profiles = [...new Set(configuration.stack.profiles[kind])].sort();
+        const profiles = [...new Set(select(worktree, issue, kind, edgeEnabled, {}).profiles)].sort();
         const supportVolumes = [...privateVolumesForActivation(configuration, model, issue, kind).values()]
             .map(volume => volume.name).filter(name => name !== generation?.name).sort();
         const projection = {version: 1, project: projectName(issue, kind), services, ...(profiles.length ? {profiles} : {}),
@@ -289,7 +313,7 @@ export function createDocker(dependencies, configuration) {
     // Render with exactly the activation inputs, including optional profiles. This
     // only reads configuration; neither the model nor interpolated stderr is logged.
     async function composeModel(worktree, issue, kind, edgeEnabled, {env = {}, serviceFiles = false, ...options} = {}) {
-        const invocation = composeInvocation(worktree, issue, kind, edgeEnabled, {profiles: ["*"], ...options, env});
+        const invocation = composeInvocation(worktree, issue, kind, edgeEnabled, {...(!configuration.composeBase && options.variant === undefined || serviceFiles ? {profiles: ["*"]} : {}), ...options, env});
         let result;
         try {
             // Compose 2.38 expands env_file despite --no-env-resolution in interpolated JSON.
@@ -404,7 +428,9 @@ export function createDocker(dependencies, configuration) {
         if (identity.installationId !== owner || Number(identity.issue) !== Number(issue) || identity.kind !== kind) { throw new Error("Recorded environment identity mismatch."); }
         await upsertEnvironment(paths, {issue, runtimeResources: {...environment?.runtimeResources, [kind]: identity}});
         const labels = resourceLabels(identity);
-        const model = await composeModel(worktree, issue, kind, edgeEnabled, {includeEnvironment: false, mode});
+        // Label optional services too, even if they are started later by name.
+        const inventory = {mode, profiles: ["*"]};
+        const model = await composeModel(worktree, issue, kind, edgeEnabled, {...inventory, includeEnvironment: false});
         const names = Object.keys(model.services);
         const volumes = privateVolumesForActivation(configuration, model, issue, kind);
         if (configuration.version === 2) {
@@ -428,7 +454,7 @@ export function createDocker(dependencies, configuration) {
             services: Object.fromEntries(names.map(name => [name, {labels}])),
             networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind).keys()].map(name => [name, {labels}])),
         })}\n`);
-        await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, model, {mode});
+        await validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, identity, model, inventory);
         return identity;
     }
 

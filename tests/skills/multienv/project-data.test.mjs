@@ -165,7 +165,7 @@ it("derives one edge web alias and target port and refuses ambiguity", () => {
     expect(() => edge.webTarget(compose, 7, {network: "shared-edge"})).toThrow("Ambiguous");
 });
 
-it.each(["exec", "config"])("limits CI %s to the recorded generation of local-only services and volumes", async action => {
+it.each([["exec", "ci"], ["config", "ci"], ["config", "local"]])("limits %s in %s mode to the recorded generation of local-only services and volumes", async (action, mode) => {
     const config = databaseConfig(), selected = model(), local = model(), project = config.projectName(7, "dev");
     const identity = {role: "environment", installationId: "owner", attemptId: "runtime", kind: "dev", issue: 7};
     const resources = createResources({}, config);
@@ -182,12 +182,12 @@ it.each(["exec", "config"])("limits CI %s to the recorded generation of local-on
         labels: {...resources.resourceLabels(identity), "com.docker.compose.project": project, "com.docker.compose.service": "logs"}};
     const storage = {type: "volume", id: volume, created: "original", value: {},
         labels: {...resources.resourceLabels(attempt), "com.docker.compose.project": project}};
-    const teardown = createTeardown({exec: {exec: async (_, args) => ({code: 0, stdout: args[0] === "ps" ? "local" : ""})},
+    const teardown = createTeardown({exec: {exec: async (_, args) => ({code: 0, stdout: args[0] === "ps" ? "local" : args[0] === "volume" ? volume : ""})},
         resources, naming: config.naming, signals: {assertLocksHeld: vi.fn()}, progress: {}, git: {managementPaths: () => ({})},
         registry: {readRegistry: () => ({installationId: "owner"}), findEnvironment: () => environment},
-        docker: {composeModel: async () => selected, validateEnvironmentIdentity: async () => local,
+        docker: {composeModel: async () => selected, validateEnvironmentIdentity: async (...args) => { expect(args.at(-1).profiles).toEqual(["*"]); return local; },
             inspectResource: async (type, id) => type === "container" ? container : id === volume ? storage : null}}, config);
-    const inspect = () => teardown.assertComposeProjectOwned("/fixture", 7, "dev", false, config, {action, mode: "ci"});
+    const inspect = () => teardown.assertComposeProjectOwned("/fixture", 7, "dev", false, config, {action, mode});
     await expect(inspect()).resolves.toHaveLength(2);
     storage.created = "changed";
     await expect(inspect()).rejects.toThrow("generation");
