@@ -1415,7 +1415,7 @@ export function createLifecycle(dependencies, configuration) {
         }
         if (observing) { throw new Error("Long-running Compose observers cannot hold an issue lock. Use ps or logs without --follow."); }
         const selected = run => docker.withVariantOverlay(worktree, issue, kind, edgeEnabled, options, run);
-        async function inspect(selection, resumePendingTest = false) {
+        async function inspect(selection, resumePendingTest = false, base = null) {
             if (resumePendingTest) { admitOnDemandTest(paths, issue); }
             else { guardRuntime(paths, kind); }
             const environment = runtimeRecord(paths, issue);
@@ -1424,16 +1424,19 @@ export function createLifecycle(dependencies, configuration) {
             if (!resumePendingTest || docker.readEnvironmentIdentity(worktree, issue, kind)) {
                 await docker.validateEnvironmentIdentity(worktree, issue, kind, edgeEnabled, environment.runtimeResources?.[kind], null, selection);
             }
+            const pending = resumePendingTest && base ? await docker.pendingTestImport(environment, worktree, issue, base) : null;
             const starting = operation.starting && !resumePendingTest;
             await dependencies.teardown.assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, configuration, {
                 ...selection, action: operation.action, starting, requirePrepared: starting, preparingTest: resumePendingTest,
-            });
+            }, pending);
+            // Pin exactly the generations checked under the exclusive issue lock.
+            if (pending) { await registry.upsertEnvironment(paths, {issue, ...pending}); }
         }
         if (kind === "test" && onDemand) {
             // Inspect newly declared services with the recorded identity before activation
             // publishes the updated base overlay. Existing resources still require proof.
             const inspectTest = () => docker.withVariantOverlay(worktree, issue, kind, edgeEnabled, options,
-                selection => inspect(selection, true), {refresh: configuration.version === 2});
+                (selection, base) => inspect(selection, true, base), {refresh: configuration.version === 2});
             await testStart(paths, issue, {ifNeeded: true, onDemand: true, inspectTest});
         }
         return withLock(registry.issueLock(paths, issue), mutating ? "exclusive" : "shared", () => selected(async selection => {
