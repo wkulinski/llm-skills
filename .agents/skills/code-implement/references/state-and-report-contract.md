@@ -128,6 +128,12 @@ rzeczywiście pasującego `STOP_CODE`; lista pozostaje zamknięta.
 - Kiedy zwracać: nie da się określić `done/not done` dla R# albo możliwe interpretacje zmieniają zakres, zachowanie lub kryteria akceptacji i wymagają decyzji użytkownika.
 - Kiedy nie zwracać: brak dotyczy wyłącznie szczegółu technicznego, który można ustalić w ramach uzgodnionej intencji. Mały zakres lub odwracalność zmiany nie zastępują rozstrzygnięcia intencji.
 
+Przy podważonym kryterium przekazanego WP właściciel planu sprawdza fakty.
+Na czas tej weryfikacji pozostaw wymaganie `IN_PROGRESS`. Użyj tego kodu
+tylko wtedy, gdy ustalenie docelowego wyniku wymaga wyjaśnienia intencji
+użytkownika. Jeśli wynik miałby się zmienić, właściciel planu uzgadnia zmianę
+z użytkownikiem.
+
 #### `security_scope_unclear`
 - Znaczenie: zmiana dotyka auth/security/permissions bez jednoznacznego wymagania.
 - Kiedy zwracać: implementacja wymaga decyzji o modelu uprawnień lub ścieżce autoryzacji.

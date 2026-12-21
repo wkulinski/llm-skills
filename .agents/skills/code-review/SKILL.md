@@ -20,6 +20,7 @@ shared_files:
   - _shared/references/review-report-format.md
   - _shared/scripts/review-report.mjs
   - _shared/references/task-plan-contract.md
+  - _shared/references/test-durability.md
   - _shared/references/skill-routing-policy.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/rule-conformance-policy.md
@@ -97,6 +98,7 @@ Read only the files required by the active step. Declared references are availab
 | rendered UI change, or a change to the interactions of code running in the browser, and Playwright checkpoint | `<skills_root>/_shared/references/playwright-cli-verification.md` |
 | the code or plan changes navigation, interaction, object selection, messages, or consequential actions for the user | `<skills_root>/_shared/references/user-facing-behavior-assessment.md` |
 | plan target contract owned by `$task-plan` | `<skills_root>/task-plan/SKILL.md` |
+| before classifying planned or implemented tests as permanent or one-off | `<skills_root>/_shared/references/test-durability.md` |
 | the target is `plan`: plan expected behavior, plan context, plan integrity, plan coverage and plan verdicts | `<skill_dir>/references/plan-review.md` |
 | the target is `code` and the caller supplied a plan, or automatic lookup is allowed and `./var/agent/plan-execute/last-plan.txt` exists (see "Active-plan context for code") | `<skill_dir>/references/active-plan.md` |
 | explicitly asked to re-review fixes | `<skill_dir>/references/re-review.md` |
@@ -192,7 +194,8 @@ For a `code` target, decide whether to load `<skill_dir>/references/active-plan.
 
 ## 2. Establish expected behavior
 
-Before judging implementation, locate the strongest available sources of intent in this order:
+Use these sources to reconstruct intent. Their order guides discovery only.
+Apply Section 3 and the rule conformance policy for rule precedence and exceptions.
 
 1. explicit user requirement in the current task
 2. task plan/specification/acceptance criteria
@@ -202,12 +205,14 @@ Before judging implementation, locate the strongest available sources of intent 
 6. established repository conventions
 7. tests and current code as behavioral evidence, not unquestionable product authority
 
-A project may keep task plans or specifications outside version control. If a relevant plan is discoverable, verify that it actually corresponds to the reviewed change before treating it as authoritative.
-
-For a `code` target, the acceptance criteria of the work package mapped under
-`<skill_dir>/references/active-plan.md` are a source of expected behavior; that
-reference assesses the change against them. Do not accept implementation merely because it appears to follow
-the plan.
+For code, follow Section 1 for plan lookup, including plans outside version
+control. A mapped work package describes what the implementer was asked to do.
+Assess both compliance and justification under “Active-plan alignment” in
+`<skill_dir>/references/active-plan.md` when selected. Even without a mapped
+plan, trace material requirements quoted in the review request to their
+origin before treating them as user decisions or binding guarantees. If
+only a quoted WP supports extra behavior, use Section 4 to explain its
+cost and the simpler alternative that preserves confirmed guarantees.
 
 If expected behavior cannot be determined and the concern is a product choice, classify it as `QUESTION`, not a defect.
 

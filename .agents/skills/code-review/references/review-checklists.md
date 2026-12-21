@@ -233,38 +233,8 @@ isolation.
 
 #### Durable tests versus one-off change verification
 
-Apply this gate to both implemented tests and tests proposed in a plan. A proof
-that a change was completed is not automatically a lasting specification of the
-system. Do not turn the change list into a list of permanent tests.
-
-For each proposed permanent test, identify the rule of the target system and
-ask: **Would we need this separate scenario if the system had been built from
-scratch to the target contract, without knowing the removed code, old limit, or
-history of the task?** Check the need for the scenario, its special input values,
-and its assertions—not just its name or stated justification.
-
-- If removing that history removes the reason for the separate scenario, require
-  its removal from the permanent suite or planned test scope. Keep any necessary
-  proof of the change as a one-off execution check.
-- If an existing test owns the target rule, prefer updating that test. A new
-  permanent scenario needs a distinct case justified by the target contract,
-  not merely a difference between the old and new implementation.
-- A test failing before the fix is useful regression evidence, but is not by
-  itself a reason to retain a separate test. Apply both this gate and the
-  regression checks above.
-- History alone is not a defect. A scenario that verifies an actual migration
-  contract, a compatibility guarantee, or a target invariant that the system must
-  hold independently of the removed implementation keeps its permanent place.
-  Distinguish that case from a scenario whose only reason to exist is the removed
-  implementation, and decide each planned test separately rather than replacing the
-  whole question with a general coverage statement.
-
-Example: after removing a limit of 10 records, a separate “displays 11 records”
-test justified only by the old limit is change verification, not a permanent
-scenario. A test that the list contains the complete expected set of eligible
-records can specify the target contract, if that is the requirement; first check
-whether the existing list test already owns it. The number 11 in a fixture is
-not itself a defect. Renaming the test or replacing 11 with 17 does not repair a
-scenario whose only reason to exist is the removed limit. Likewise, a negative
-assertion is legitimate when the target contract independently requires an
-absence; removal history alone does not establish that requirement.
+For each planned or implemented test, apply the
+[shared test durability criteria](../../_shared/references/test-durability.md).
+Keep the regression checks above. A failure before the fix helps demonstrate
+the defect. Separately decide whether the target contract needs that test
+long term or a one-off check suffices.

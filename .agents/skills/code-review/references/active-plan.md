@@ -40,6 +40,24 @@ work package as well as the normal code-review contract:
 - does the chosen verification provide the evidence promised by the work
   package, or is a deviation justified and visible?
 
+Before dismissing a concern because the code matches the WP, apply the
+Section 4 complexity/value gate to material costs, behavior changes and shifts
+in responsibility within the reviewed change. Who would lose which guarantee
+under a simpler solution? Trace it to a user decision, applicable contract,
+invariant or actual use. A planner's criterion, even repeated in a test or a
+numbered decision, cannot establish that need on its own.
+
+Preserve each supported guarantee for its agreed scope and duration. Assess
+the underlying invariant separately from any special handling. Check which
+parts of the implementation, tests and documentation each obligation requires.
+
+If only the plan supports the extra behavior, state its cost and the simpler
+alternative in the existing assessment. Apply Section 6 to demonstrated harm
+or violations. If evidence is missing, name the gap and how to verify it
+before recommending withdrawal of protection. Use `QUESTION` for a material
+unresolved choice of intent. Keep re-reviews within the fix and its direct
+dependencies.
+
 Do not turn this into a full review of every work package or a replacement for
 the code review. A plan mismatch, omitted acceptance criterion, or unjustified
 scope expansion is a code-review concern when it affects the reviewed change.

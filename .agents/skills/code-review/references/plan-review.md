@@ -87,7 +87,22 @@ Use this section only for a `plan` target. Check the plan against the `$task-pla
 contract (`<skills_root>/_shared/references/task-plan-contract.md`, procedure owner
 `<skills_root>/task-plan/SKILL.md`) without editing it:
 
-- **sense before consistency:** for every planned change (each edited path and each `Scope` action) and every verification command, answer two questions separately: what requires it (source sentence, user decision, or acceptance criterion), and what concrete outcome is lost if it is removed. A source mapping proves only that the plan cites a point; a source requirement does not prove the action makes sense. No requirement means unrequested scope, at least MAJOR, including any edit to the plan's own source material, which stays read-only unless explicitly requested. Nothing lost on removal is a finding when the element traces only to the source's `Suggested diagnosis or solution`, an unclassified source sentence, or the planner's own inference: MAJOR for an edit or `Scope` action, actionable MINOR for a check. When it traces to `Requested outcome`, `Explicit constraints`, or a user decision (`D<n>`), the owner cannot drop it alone: raise an approval-affecting QUESTION that challenges the source instead of planning its execution. Once the user confirms such an element after the challenge, record it as `accepted` and do not raise it again. A check that confirms no acceptance criterion or named risk is an actionable MINOR: remove it rather than fix it;
+- **sense before consistency:** for each edited path, `Scope` action and
+  verification command, identify its requirement and what would be lost on
+  removal. Trace acceptance criteria to their basis. A `D<n>` label identifies
+  an entry. Its content and cited evidence distinguish a user decision, a
+  contractual obligation and the planner's proposal.
+  - Unrequested scope is at least MAJOR. This includes editing the plan's
+    source material without explicit permission.
+  - If nothing is lost and only a suggested solution, unclassified statement
+    or author inference supports the element, report MAJOR for an edit or
+    scope action and actionable MINOR for a check. A check that verifies no
+    criterion or named risk is an actionable MINOR. Recommend removing it.
+  - Preserve binding guarantees within their terms. Respect explicit outcomes,
+    constraints and confirmed user choices. Raise an approval-affecting
+    QUESTION only for a material unresolved consequence, explaining the
+    trade-off. Missing discussion history alone does not reopen a decision.
+    Record an informed confirmation as `accepted` within its scope.
 - **symptom traceability:** for every source point that reports a defect, the plan explains how its confirmed cause produces the symptom as the reporter described it, from the reporter's action or conditions to the observed message, state, or appearance. Reproducing the same message by a different path confirms a mechanism, not the reported scenario; the missing link must be evidenced or recorded as an unverified hypothesis. A conclusion that a defect cannot be reproduced, or that an existing mechanism already satisfies the requirement, needs both a trace in code of the conditions that produce the reported symptom and a comparison of the plan's evidence with the reporter's evidence; plan evidence showing the same state the reporter rejected contradicts the conclusion. A plan that replaces the reported symptom with its own success criterion, or whose WP addresses a different symptom without that link, has at least a MAJOR finding. When the source does not say what exactly is wrong, raise an approval-affecting QUESTION instead;
 - `Source and objective` states the requested outcome, and `Source assessment` separates the actual requested outcome, symptoms, constraints, and verified versus unverified claims;
 - when the domain check required by `$task-plan` applies, material term meanings and boundary scenarios are resolved by evidence or explicit decisions, and their consequences agree across WP scope and acceptance criteria; an invented scenario alone is not a source requirement;
@@ -102,7 +117,9 @@ contract (`<skills_root>/_shared/references/task-plan-contract.md`, procedure ow
 - each `Work package summaries` entry matches its WP and describes only the change and result; for a WP that fixes a reported defect it also names the defect as the reporter sees it and, when the reader needs it to understand why the change helps, its cause. A reader who knows the project goal but not the code or the conversation understands the outcome; exclusions belong in the full WP. An entry with exclusions, paths, code symbols, plan identifiers, unexplained jargon, or clipped keyword phrasing is an actionable MINOR finding, and an entry that adds scope, contradicts the WP's `Out of scope`, or leaves out a change the reader needs to understand the WP's result is at least MAJOR; leaving out a `Scope` detail that does not help that understanding is not a finding;
 - acceptance criteria have a concrete test or check, and the execution environment/command contract is internally consistent;
 - each new WP records its checks in `Verification: v1` with separate `Durable tests` and `One-off checks`, and every acceptance criterion whose result is observable only in the rendered application has a browser check (route or URL, role, steps, kind of evidence) in `One-off checks`; a missing browser check for such a criterion is an actionable MINOR, or MAJOR when no other check confirms the criterion;
-- every planned permanent test passes the **Durable tests versus one-off change verification** gate from the deep review checklists, applied to each listed test rather than replaced by a general coverage statement; history-only scenarios are removed from permanent test scope, while a scenario verifying an actual migration contract or target invariant stays, and any necessary one-off checks are explicitly distinguished in `Verification`;
+- apply **Durable tests versus one-off change verification** in
+  `<skill_dir>/references/review-checklists.md` to each planned test and check
+  its placement in `Verification`;
 - open questions, missing evidence, or discovery debt that could change public behavior, ownership, WP boundaries, data models, or acceptance criteria are treated as blockers or questions;
 - unanswered dependent questions remain blockers; the absence of questions in the current round does not establish readiness when a material prerequisite is still unresolved;
 - the plan does not copy global workflow rules, describe its own drafting history, or claim `ready` independently of `$task-plan` validation.

@@ -10,6 +10,7 @@ shared_files:
   - _shared/scripts/file-process.mjs
   - _shared/scripts/file-process-async.mjs
   - _shared/references/task-plan-contract.md
+  - _shared/references/test-durability.md
   - _shared/references/skill-routing-policy.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/runtime-quality-procedures.md
@@ -162,7 +163,8 @@ Odczytaj tylko pliki wymagane przez aktywny krok:
 | Warunek | Plik |
 |---|---|
 | język planu, wymagane sekcje, inwarianty treści oraz schematy `Source assessment` i `Direction, simplicity and consistency` | `<skills_root>/_shared/references/task-plan-contract.md` |
-| schemat i zasady pól WP, ocena trudności `Difficulty: v2`, `Estimated size`, bramka „Trwałe testy a jednorazowa weryfikacja zmiany”, zasady czytelności pakietu | `<skills_root>/_shared/references/task-plan-contract.md` |
+| schemat i zasady pól WP, ocena trudności `Difficulty: v2`, `Estimated size` i zasady czytelności pakietu | `<skills_root>/_shared/references/task-plan-contract.md` |
+| przed podziałem kontroli na trwałe testy i jednorazowe sprawdzenia | `<skills_root>/_shared/references/test-durability.md` |
 | format `Execution environment`, `Execution` i `Work package summaries`, kolejność WP, pokrycie źródła oraz deterministyczna edycja i kontrakt narzędzi planu | `<skills_root>/_shared/references/task-plan-contract.md` |
 | źródło jest bieżącą rozmową albo issue GitHub ma puste body | `<skill_dir>/references/source-handling.md` |
 | źródło opisuje błąd wymagający diagnozy albo plan zawiera wniosek, że błędu nie ma lub istniejący mechanizm już spełnia wymaganie | `<skill_dir>/references/defect-planning.md` |
@@ -336,8 +338,13 @@ kopii work packages w JSON.
 
 Przed zapisem lub rewizją planu odczytaj z tabeli routingu referencji kontrakt
 dokumentu: reguły języka, wymagane sekcje, inwarianty treści, schemat i zasady
-pól WP, bramkę „Trwałe testy a jednorazowa weryfikacja zmiany” oraz zasady
-czytelności pakietu.
+pól WP oraz zasady czytelności pakietu.
+
+Gdy rozwiązanie przenosi odpowiedzialność, rozważ, czy obiekt znający regułę
+może sam odpowiedzieć na potrzebne pytanie. Przykładowo zasób może sprawdzić,
+czy należy do wskazanej sprawy, bez narzucania wspólnego typu różnym modelom.
+Uwzględnij tę możliwość także wtedy, gdy zgłoszenie wymienia inne propozycje.
+Wybór zastrzeżony dla użytkownika pozostaw do jego rozstrzygnięcia.
 
 Jeśli rozstrzygnięcie dotyczy wspólnego pojęcia domenowego albo ma długotrwałe
 skutki architektoniczne, oceń miejsce jego utrwalenia według
@@ -374,10 +381,10 @@ review: popraw plan, zbierz evidence albo oznacz go jako `blocked`.
 | **Pokrycie źródła:** Czy wszystkie punkty źródła są zrealizowane albo jawnie wyłączone? <br> **Przypisanie:** Czy każdy punkt źródła został przypisany albo wykluczony po odpowiedzi użytkownika? | Kontynuuj review. | Przypisz punkt źródła do WP. Wykluczenie albo materialne przeformułowanie punktu wymaga pokazania evidence i pytania użytkownika, czy punkt utrzymać, przeformułować czy wykluczyć. |
 | **Wsparcie evidence:** Czy potwierdzone dowody rzeczywiście wspierają proponowane zmiany? <br> **Potrzeba zmiany:** Czy potrzeba każdej proponowanej zmiany jest potwierdzona evidence? | Kontynuuj review. | Wykonaj punktowy odczyt właściciela mechanizmu albo innego źródła brakującego dowodu. Jeśli mechanizmu albo wymaganego zachowania brakuje, zachowaj zmianę i dopisz konkretne evidence. Jeśli mechanizm już istnieje i usuwa objaw w brzmieniu zgłoszenia, co potwierdza wiersz `Objaw a przyczyna`, usuń zmianę albo przeformułuj ją na weryfikację; nie dodawaj równoległej odpowiedzialności. Jeśli mechanizm istnieje, ale objaw pozostaje, szukaj rzeczywistej przyczyny. Jeśli niewiadoma nadal może zmienić plan, zastosuj wiersz `Discovery required`. |
 | **Istniejący mechanizm:** Czy plan używa istniejących wzorców zamiast równoległego rozwiązania? <br> **Brak duplikacji:** Czy żaden WP nie dubluje odpowiedzialności, stanu, algorytmu ani integracji innego WP? <br> **Spójność WP:** Czy ownership, kolejność i założenia są spójne między wszystkimi WP? | Kontynuuj review. | Zastosuj istniejący mechanizm albo skoryguj ownership, granice i kolejność WP. Scal lub rozdziel odpowiedzialności tylko wtedy, gdy plan po zmianie nadal pokrywa wynik źródła. |
-| **Minimalność:** Czy mniejsza zmiana osiągnęłaby ten sam rezultat? | Zastąp kierunek mniejszą zmianą i sprawdź ponownie pokrycie źródła oraz kryteria akceptacji. Jeżeli mniejsza zmiana zmienia lub usuwa punkt źródła, zastosuj wiersz `Pokrycie źródła`. | Kontynuuj review. |
+| **Minimalność:** Czy mniejsza zmiana, także u obecnego właściciela reguły, osiągnęłaby ten sam rezultat? | Uprość własną propozycję i sprawdź ponownie pokrycie źródła oraz kryteria akceptacji. Gdy uproszczenie wymaga zmiany uzgodnienia, zastosuj wiersz `Pokrycie źródła`. | Kontynuuj review. |
 | **Weryfikacja:** Czy każde kryterium akceptacji ma konkretny test albo check, a każdy nowy WP zapisuje je w `Verification: v1` z rozdzielonymi `Durable tests` i `One-off checks`? | Kontynuuj review. | Dopisz konkretny test albo check dla właściciela zmienianego zachowania. Jeśli właściciel lub właściwy poziom testu nie jest potwierdzony, wykonaj najpierw punktowy odczyt testów. |
 | **Weryfikacja w przeglądarce:** Czy każde kryterium akceptacji, którego wynik widać tylko w wyrenderowanej aplikacji (układ, fokus, interakcja JavaScript, stan komponentu po akcji), ma w `One-off checks` check w przeglądarce według reguły kontraktu? | Kontynuuj review. | Dopisz check z trasą lub URL-em, rolą, krokami i rodzajem dowodu. Jeśli nie wiadomo, jak dotrzeć do widoku, a może to zmienić plan, zastosuj wiersz `Discovery required`. |
-| **Trwałość testów:** Czy każdy proponowany trwały test przeszedł bramkę „Trwałe testy a jednorazowa weryfikacja zmiany” — czy osobny scenariusz byłby potrzebny bez znajomości historii zmiany? | Kontynuuj review. | Usuń scenariusz uzasadniony wyłącznie historią z zakresu trwałych testów; potrzebny dowód wykonania zmiany przenieś do jednorazowych checków w `Verification`. Jeśli test ma chronić regułę już pokrytą, zaplanuj aktualizację jej istniejącego testu zamiast duplikatu. |
+| **Trwałość testów:** Czy każdy trwały test ma uzasadnienie według `<skills_root>/_shared/references/test-durability.md`? | Kontynuuj review. | Skoryguj podział kontroli w `Verification` według tej reguły. |
 | **Język i samodzielna wykonalność:** Czy cały opisowy tekst stosuje język wybrany zgodnie z `Język planu`, jest zapisany pełnymi zdaniami i nie miesza języków ani nie urywa myśli? Czy każdy WP pozwala człowiekowi i agentowi o niskim poziomie rozumowania ustalić warunek rozpoczęcia, kolejność działań, oczekiwany wynik, granice, sposób weryfikacji i dalsze kroki dla każdej opisanej gałęzi — bez odgadywania niewypowiedzianych decyzji? Czy streszczenie każdego WP w `Work package summaries` opisuje wyłącznie zmianę i rezultat zgodne z `Goal` i `Scope`, nie przecząc `Out of scope`, a nowy plan ma preambułę i zwijane sekcje według kontraktu? | Kontynuuj review. | Przeredaguj tekst i doprecyzuj kroki lub warunki; streszczenie przepisz zgodnie z zasadami pisania z sekcji „Streszczenia WP” kontraktu. Jeśli niejasność wymaga decyzji biznesowej albo dowodów mogących zmienić plan, rozstrzygnij ją przed `ready`; w przeciwnym razie pozostaw plan `blocked`. Nie przenoś brakującej decyzji do wykonawcy. |
 | **Inwarianty planu:** Czy plan spełnia inwarianty treści i nie przepisuje reguł globalnych? | Kontynuuj review. | Popraw naruszony inwariant albo usuń przepisane reguły globalne, a przed `ready` uruchom walidację strukturalną planu. |
 | **Discovery required:** Czy wynik któregokolwiek wpisu `Discovery required` może unieważnić wybraną naprawę albo zmienić ownership, granice WP, model danych, zachowanie publiczne lub kryteria akceptacji? | Plan nie może być `ready`, dopóki niewiadoma nie zostanie rozstrzygnięta. Jeśli odpowiedź może dostarczyć repository-context, utwórz criterion i wykonaj canonical context lifecycle. Jeśli potrzebna jest decyzja biznesowa, utwórz pytanie `[open]`. Jeśli potrzebna jest reprodukcja, log albo inne evidence runtime, zapisz konkretny evidence gate fazy planowania. Uzyskaj evidence przed wyborem naprawy; gdy jest niedostępne, pozostaw plan `blocked`. | Wpis może pozostać w `Discovery required` jako szczegół wykonawczy niezmieniający planu. |

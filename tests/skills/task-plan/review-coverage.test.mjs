@@ -53,7 +53,7 @@ describe("full plan-review coverage contract", () => {
 
 describe("plan-review evaluation fixture isolation and scoring", () => {
     const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
-    it("prepares six reviewer roots without oracle or sibling inputs and refuses overwriting", () => {
+    it("prepares ten reviewer roots without oracle or sibling inputs and refuses overwriting", () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-review-eval-"));
         try {
             const skills = path.join(root, "skills");
@@ -64,12 +64,19 @@ describe("plan-review evaluation fixture isolation and scoring", () => {
             const options = {output: path.join(root, "run"), skillsRoot: skills, label: "candidate",
                 profile: {harness: "codex", model: "test-model", thinking: "high", mode: "read-only"}};
             const run = prepareEvaluation(options);
-            expect(run.cases).toHaveLength(6);
-            expect(cases.filter(row => row.expected.length === 0)).toHaveLength(1);
-            for (const item of run.cases) {
+            expect(run.cases).toHaveLength(10);
+            expect(cases.filter(row => row.expected.length === 0)).toHaveLength(3);
+            for (const [index, item] of run.cases.entries()) {
+                expect(item.id).toBe(cases[index].id);
+                expect(path.basename(item.root)).toMatch(/^case-\d{2}$/);
+                expect(fs.readFileSync(path.join(item.root, "source.md"), "utf8")).toBe(cases[index].source + "\n");
                 expect(fs.existsSync(path.join(item.root, "cases.json"))).toBe(false);
                 expect(fs.existsSync(path.join(item.root, "run.json"))).toBe(false);
                 const prompt = fs.readFileSync(path.join(item.root, "prompt.md"), "utf8");
+                for (const {id} of cases) {
+                    expect(item.root).not.toContain(id);
+                    expect(prompt).not.toContain(id);
+                }
                 expect(sha(prompt)).toBe(item.prompt_sha256);
                 expect(prompt).not.toContain("<skills_root>");
                 expect(fs.readFileSync(path.join(item.root, "review-plan.md"), "utf8")).not.toContain("expected_ids");
@@ -85,14 +92,16 @@ describe("plan-review evaluation fixture isolation and scoring", () => {
                     findings: findings.map(finding => ({report_id: finding.id, classification: "expected",
                         expected_ids: fixture.expected.map(item => item.id), reason: "Matched concrete failure mode and source evidence."}))};
             });
-            expect(scoreEvaluation(run, annotations)).toMatchObject({detected: 5, expected: 5, recall: 1,
-                false_positives: 0, elapsed_seconds: 60, cost_usd: null});
-            const control = annotations.at(-1);
+            expect(scoreEvaluation(run, annotations)).toMatchObject({detected: 7, expected: 7, recall: 1,
+                false_positives: 0, elapsed_seconds: 100, cost_usd: null});
+            const control = annotations.find(row => row.case_id === "valid-control");
             const bytes = JSON.stringify({payload: {findings: [{id: "F1"}]}});
             fs.writeFileSync(control.report_path, bytes);
             control.report_sha256 = sha(bytes);
             control.findings = [{report_id: "F1", classification: "false_positive", expected_ids: [], reason: "Not required by source or repository."}];
-            expect(scoreEvaluation(run, annotations).false_positives).toBe(1);
+            const scored = scoreEvaluation(run, [...annotations].reverse());
+            expect(scored.false_positives).toBe(1);
+            expect(scored.cases.find(row => row.case_id === control.case_id)).toMatchObject({false_positives: 1, detected: 0});
             control.findings[0].classification = "other_valid";
             expect(scoreEvaluation(run, annotations)).toMatchObject({other_valid: 1, false_positives: 0});
             control.findings = [];

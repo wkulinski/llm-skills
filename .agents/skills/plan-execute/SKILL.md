@@ -11,6 +11,7 @@ shared_files:
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-routing-policy.md
   - _shared/references/task-plan-contract.md
+  - _shared/references/test-durability.md
   - _shared/scripts/session-profile.mjs
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/artifact-path.mjs

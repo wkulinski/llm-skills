@@ -325,6 +325,18 @@ kopiuje macierzy ani nie powtarza zakazów broad rediscovery i read-before-write
 2. Jeśli w trakcie okaże się, że zakres rośnie: zatrzymaj się, zaktualizuj plan i poproś o potwierdzenie.
 
 ### 4) Implementacja (zasady + bramki)
+
+**Przy realizacji przekazanego WP** reaguj, gdy konkretne dowody podważają
+zasadność kryterium, nawet jeśli żaden dokument wprost mu nie przeczy.
+Zanim zmienisz zależny kod, testy lub dokumentację, wstrzymaj tę część pracy.
+Od razu wskaż właścicielowi planu sporne kryterium i dowód. Wyjaśnij skutki
+spełnienia kryterium i przedstaw prostszy wariant.
+
+Nie usuwaj istniejącej ochrony ani samodzielnie nie zmieniaj uzgodnionego wyniku.
+Do rozstrzygnięcia kontynuuj tylko prace w tym WP, które nie przesądzają spornego wyboru. Pozostaw zależną część
+i cały WP otwarte. Sama preferencja innego rozwiązania nie podważa kryterium.
+Rutynowe szczegóły techniczne rozstrzygaj samodzielnie w granicach udzielonych zgód.
+
 1. Przed dodaniem lub rozszerzeniem implementacji zastosuj `<skills_root>/_shared/references/reuse-policy.md`, także gdy nowa odpowiedzialność ujawni się dopiero podczas pracy. Zapisz dowody poszukiwań i decyzji oraz obowiązkową propozycję migracji wykrytych wcześniejszych powtórzeń w istniejącym stanie zadania; aktualizację istniejącego atlasu prowadź według wskazanego tam właściciela.
 2. Implementuj zgodnie z `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` i standardami aktywowanymi według `<skills_root>/_shared/references/project-profiles.md`. Rozliczaj istotne reguły dotknięte zmianą według `<skills_root>/_shared/references/rule-conformance-policy.md` i zapisz wyniki w Dowodach wymagania — nie zamiast statusu R#.
 3. Twierdzenia oparte na dowodach (anty-“kłamstwo”):
