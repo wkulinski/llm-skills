@@ -13,7 +13,7 @@ import {
     getRepoRoot,
     run,
 } from "../change-detection/working-tree.mjs";
-import {ensureConfig, loadConfig} from "../config/loader.mjs";
+import {DEFAULT_CONFIG_REL_PATH, ensureConfig, loadConfig} from "../config/loader.mjs";
 import {collectConfigNotices} from "../config/notices.mjs";
 import {normalizeCommands} from "../config/normalizer.mjs";
 import {CommandExecutor, runSectionCommands} from "../execution/command-executor.mjs";
@@ -56,7 +56,6 @@ import {
 
 import {buildRecoveryPlan, createRecoveryCheckpoint, matrixPlan} from "../session/test-recovery.mjs";
 
-const DEFAULT_CONFIG_REL_PATH = ".agents/qa-run.matrix.json";
 const RERUN_REASONS = new Set([
     "initial",
     "failed-tests",
@@ -77,6 +76,7 @@ export class RunMatrixApp {
         enforceRerunReasonOrExit(cli);
 
         const repoRoot = getRepoRootOrExit();
+        const config = cli.snapshotOnly ? null : loadConfigOrExit(repoRoot, cli.configPath);
         const currentState = collectWorkingTreeStateOrExit(repoRoot);
         const snapshotPaths = resolveSnapshotPaths(repoRoot, cli);
         writeSnapshotIfRequested(snapshotPaths.snapshotWriteAbsPath, currentState);
@@ -89,7 +89,6 @@ export class RunMatrixApp {
         const resolvedScope = resolveRunScopeOrExit(repoRoot, currentState, snapshotPaths.deltaFromSnapshotAbsPath);
         const {files} = resolvedScope;
         const mode = cli.rerunReason === "failed-tests" ? "failed-tests" : resolvedScope.mode;
-        const config = loadConfigOrExit(resolveConfigPath(repoRoot, cli.configPath));
 
         const sessionAbsPath = cli.sessionPath
             ? resolveRepoPath(repoRoot, cli.sessionPath)
@@ -395,9 +394,10 @@ function resolveConfigPath(repoRoot, configPath) {
         : path.join(repoRoot, configPath);
 }
 
-function loadConfigOrExit(configAbsPath) {
+function loadConfigOrExit(repoRoot, configPath) {
+    const configAbsPath = resolveConfigPath(repoRoot, configPath);
     try {
-        const wasCreated = ensureConfig(configAbsPath);
+        const wasCreated = ensureConfig(configAbsPath, repoRoot);
         if (wasCreated) {
             console.log(`INFO: Config file not found. Copied default config template to: ${configAbsPath}`);
         }

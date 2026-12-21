@@ -1,4 +1,4 @@
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
@@ -327,38 +327,32 @@ describe("run-matrix output contract", () => {
         expect(summary.configNotices).toEqual([]);
     });
 
-    it("parses the repo matrix and bundled dist template", () => {
-        const matrixPaths = [
-            ".agents/qa-run.matrix.json",
-            ".agents/skills/qa-run/templates/qa-run.matrix.dist.json",
-        ];
+    it("parses the catalog's JS checks", () => {
+        const matrixPath = ".agents/config/qa-run.matrix.json";
+        const config = parseConfig(readFileSync(path.join(repoRoot, matrixPath), "utf-8"), matrixPath);
 
-        for (const matrixPath of matrixPaths) {
-            const config = parseConfig(readFileSync(path.join(repoRoot, matrixPath), "utf-8"), matrixPath);
-
-            expect(config.sectionOrder.length, matrixPath).toBeGreaterThan(0);
-            expect(Object.keys(config.sections).sort(), matrixPath).toEqual([...config.sectionOrder].sort());
-            expect(config.sectionOrder, matrixPath).toContain("JS_TS_CHANGED");
-            expect(config.patternSets["project-js-ts-checks"], matrixPath).toEqual(["@js-ts-safe"]);
-            expect(config.sections.JS_TS_CHANGED.patterns, matrixPath).toEqual(["@project-js-ts-checks"]);
-            expect(config.sections.JS_TS_CHANGED.resolvedPatterns.patternSets, matrixPath).toEqual(expect.arrayContaining([
-                "@js-ts-safe",
-                "@project-js-ts-checks",
-            ]));
-            expect(config.sections.JS_TS_CHANGED.resolvedPatterns.patterns, matrixPath).toEqual(expect.arrayContaining([
-                "**/*.mjs",
-                "eslint.config.*",
-                "tests/**/*.mjs",
-            ]));
-            expect(config.sections.JS_TS_CHANGED.commands, matrixPath).toEqual(expect.arrayContaining([
-                expect.objectContaining({
-                    cmd: expect.stringContaining("--format json"),
-                    output: expect.objectContaining({
-                        parser: "eslint-json",
-                    }),
+        expect(config.sectionOrder.length, matrixPath).toBeGreaterThan(0);
+        expect(Object.keys(config.sections).sort(), matrixPath).toEqual([...config.sectionOrder].sort());
+        expect(config.sectionOrder, matrixPath).toContain("JS_TS_CHANGED");
+        expect(config.patternSets["project-js-ts-checks"], matrixPath).toEqual(["@js-ts-safe"]);
+        expect(config.sections.JS_TS_CHANGED.patterns, matrixPath).toEqual(["@project-js-ts-checks"]);
+        expect(config.sections.JS_TS_CHANGED.resolvedPatterns.patternSets, matrixPath).toEqual(expect.arrayContaining([
+            "@js-ts-safe",
+            "@project-js-ts-checks",
+        ]));
+        expect(config.sections.JS_TS_CHANGED.resolvedPatterns.patterns, matrixPath).toEqual(expect.arrayContaining([
+            "**/*.mjs",
+            "eslint.config.*",
+            "tests/**/*.mjs",
+        ]));
+        expect(config.sections.JS_TS_CHANGED.commands, matrixPath).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                cmd: expect.stringContaining("--format json"),
+                output: expect.objectContaining({
+                    parser: "eslint-json",
                 }),
-            ]));
-        }
+            }),
+        ]));
     });
 
     it.each([
@@ -366,7 +360,7 @@ describe("run-matrix output contract", () => {
         ".agents/skills/_shared/references/example.md",
         ".opencode/agents/example.md",
     ])("selects contract tests for an instruction-only change: %s", (file) => {
-        const config = parseConfig(readFileSync(path.join(repoRoot, ".agents/qa-run.matrix.json"), "utf8"), "repo matrix");
+        const config = parseConfig(readFileSync(path.join(repoRoot, ".agents/config/qa-run.matrix.json"), "utf8"), "repo matrix");
         for (const mode of ["full", "rerun"]) {
             const active = detectActiveSections([file], config, mode);
             expect(active.INSTRUCTIONS_CHANGED).toBe(true);
@@ -380,7 +374,7 @@ describe("run-matrix output contract", () => {
 
         // Exercise the real Git detection + CLI on an isolated repository. Stub
         // commands only: this tests selection, never recursively starts real QA.
-        const raw = JSON.parse(readFileSync(path.join(repoRoot, ".agents/qa-run.matrix.json"), "utf8"));
+        const raw = JSON.parse(readFileSync(path.join(repoRoot, ".agents/config/qa-run.matrix.json"), "utf8"));
         for (const section of Object.values(raw.sections)) {
             section.commands = section.commands.map(() => 'node -e "process.exit(0)"');
         }
@@ -401,7 +395,7 @@ describe("run-matrix output contract", () => {
     });
 
     it("selects the link gate for docs and target changes, not unrelated consumer source", () => {
-        const config = parseConfig(readFileSync(path.join(repoRoot, ".agents/qa-run.matrix.json"), "utf8"), "repo matrix");
+        const config = parseConfig(readFileSync(path.join(repoRoot, ".agents/config/qa-run.matrix.json"), "utf8"), "repo matrix");
         for (const file of ["README.md", "SECURITY.md", "docs/new-guide.md", ".agents/skills/example/data.txt", "distribution/example.json"]) {
             expect(detectActiveSections([file], config, "rerun").PUBLIC_DOCS_CHANGED, file).toBe(true);
         }
@@ -413,34 +407,38 @@ describe("run-matrix output contract", () => {
         expect(detectActiveSections([], config, "rerun").INSTRUCTIONS_CHANGED).toBe(false);
     });
 
-    it("keeps bundled dist machine-output commands aligned with current proxy contract", () => {
-        const config = parseConfig(
-            readFileSync(path.join(repoRoot, ".agents/skills/qa-run/templates/qa-run.matrix.dist.json"), "utf-8"),
-            ".agents/skills/qa-run/templates/qa-run.matrix.dist.json"
-        );
+    it("initializes the consumer from the empty template and reports current evidence", () => {
+        const {root, matrix, run} = matrixConsumer();
+        writeFileSync(path.join(root, "example.ts"), "export {};");
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        const template = readFileSync(path.join(repoRoot, ".agents/skills/qa-run/templates/qa-run.matrix.dist.json"), "utf8");
+        expect(readFileSync(matrix, "utf8")).toBe(template);
+        expect(JSON.parse(template)).toEqual({sectionOrder: [], sections: {}});
+        expect(result.stdout).toContain("evidence=current commands=0");
+        expect(readSummary(result, root)).toMatchObject({status: "PASS", commands: []});
+    });
 
-        expect(config.sections.PHP_CHANGED.commands).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                cmd: "./bin/proxy/composer --proxy-quiet lint:phpstan -- --error-format=json",
-                output: expect.objectContaining({
-                    parser: "phpstan-json",
-                }),
-            }),
-        ]));
-        expect(config.sections.JS_TS_CHANGED.commands).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                cmd: "./bin/proxy/yarn --proxy-quiet lint:js:fix --format json",
-                output: expect.objectContaining({
-                    parser: "eslint-json",
-                }),
-            }),
-            expect.objectContaining({
-                cmd: "./bin/proxy/yarn --proxy-quiet lint:js --format json",
-                output: expect.objectContaining({
-                    parser: "eslint-json",
-                }),
-            }),
-        ]));
+    it("requires a manual move for a legacy matrix and prefers the new path when both exist", () => {
+        const {root, matrix, run} = matrixConsumer();
+        const legacy = path.join(root, ".agents/qa-run.matrix.json");
+        mkdirSync(path.dirname(legacy));
+        writeFileSync(legacy, "legacy contents");
+        const blocked = run();
+        expect(blocked.status).toBe(2);
+        expect(blocked.stderr).toContain("Move the existing QA matrix");
+        expect(blocked.stderr).toContain(legacy);
+        expect(blocked.stderr).toContain(matrix);
+        expect(existsSync(matrix)).toBe(false);
+
+        mkdirSync(path.dirname(matrix));
+        const custom = JSON.stringify(sessionConfig());
+        writeFileSync(matrix, custom);
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(readSummary(result, root).commands).toHaveLength(1);
+        expect(readFileSync(matrix, "utf8")).toBe(custom);
+        expect(readFileSync(legacy, "utf8")).toBe("legacy contents");
     });
 
     it("rejects unknown parser names in command output config", () => {
@@ -1005,6 +1003,18 @@ function outputDefaults() {
 function runMatrix(config, args = ["--rerun-reason", "initial"]) {
     const {configPath, tempRoot} = writeMatrixConfig(config);
     return runMatrixConfig(configPath, tempRoot, args);
+}
+
+function matrixConsumer() {
+    const root = mkdtempSync(path.join(os.tmpdir(), "qa-matrix-consumer-"));
+    tempRoots.push(root);
+    expect(spawnSync("git", ["init", "--quiet", root]).status).toBe(0);
+    writeFileSync(path.join(root, ".gitignore"), "var/\n");
+    return {
+        root,
+        matrix: path.join(root, ".agents/config/qa-run.matrix.json"),
+        run: () => spawnSync(process.execPath, [runnerPath, "--rerun-reason", "initial"], {cwd: root, encoding: "utf8"}),
+    };
 }
 
 function writeMatrixConfig(config, existingTempRoot = null) {

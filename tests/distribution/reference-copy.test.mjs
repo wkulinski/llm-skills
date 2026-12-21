@@ -27,7 +27,7 @@ const consumer = () => {
     write(root, "opencode.jsonc", "{\"consumer\": true}\n");
     write(root, ".env.local", "CONSUMER_PRIVATE_VALUE=preserve-this-fixture\n");
     write(root, ".agents/config/consumer-settings.json", "{\"consumer\": true}\n");
-    write(root, ".agents/qa-run.matrix.json", "{\"consumer\": true}\n");
+    write(root, ".agents/config/qa-run.matrix.json", "{\"consumer\": true}\n");
     return root;
 };
 const syntheticSource = (content = "first\n") => {
@@ -50,7 +50,7 @@ describe("Linux/OpenCode reference delivery", () => {
 
     it("materializes the real 15-skill closure, shared dependencies, roles and templates as regular files", () => {
         const target = consumer();
-        const before = ["AGENTS.md", "opencode.jsonc", ".env.local", ".agents/config/consumer-settings.json", ".agents/qa-run.matrix.json"]
+        const before = ["AGENTS.md", "opencode.jsonc", ".env.local", ".agents/config/consumer-settings.json", ".agents/config/qa-run.matrix.json"]
             .map(relative => [relative, read(target, relative)]);
         const plan = copy(ROOT, target);
         expect(plan.files.map(entry => entry.path)).toEqual(plan.files.map(entry => entry.path).sort());
@@ -174,10 +174,19 @@ describe("Linux/OpenCode reference delivery", () => {
         expect(() => inventory(source)).toThrow("Missing dependency: .agents/skills/example/missing.mjs");
     });
 
+    it("allows QA to initialize the consumer matrix after installation", () => {
+        const target = consumer();
+        const matrix = path.join(target, ".agents/config/qa-run.matrix.json");
+        fs.unlinkSync(matrix);
+        copy(ROOT, target, {apply: true});
+        expect(verify(ROOT, target).status).toBe("PASS");
+        expect(fs.existsSync(matrix)).toBe(false);
+    });
+
     it("reports missing consumer-owned configuration without creating it", () => {
         const target = temp();
         copy(ROOT, target, {apply: true});
-        expect(() => verify(ROOT, target)).toThrow("Missing dependency: .agents/qa-run.matrix.json");
+        expect(() => verify(ROOT, target)).toThrow("Missing dependency: opencode.jsonc");
         expect(fs.existsSync(path.join(target, "opencode.jsonc"))).toBe(false);
     });
 

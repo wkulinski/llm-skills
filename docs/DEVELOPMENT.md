@@ -26,7 +26,7 @@ Install the development dependencies from the lockfile with `npm ci` when needed
 This catalog uses Vitest; `npm test` runs the unit and integration projects,
 `npm run test:unit -- <file>` selects a focused unit file, and
 `npm run test:integration -- <file>` selects an integration file. The catalog's
-`.agents/qa-run.matrix.json` selects its checks for
+`.agents/config/qa-run.matrix.json` selects its checks for
 [qa-run](../.agents/skills/qa-run/SKILL.md). Its `unit` targeted runner maps a
 focused file to `npm run test:unit -- <file>`, so a limited run selects, for example:
 

@@ -5,7 +5,7 @@ lub konfigurujesz jej powiązanie z wrapperem przyjmującym selektory.
 
 ## Konfiguracja konsumenta
 
-Do obiektu komendy testowej w `./.agents/qa-run.matrix.json` dodaj `testRetry`:
+Do obiektu komendy testowej w `./.agents/config/qa-run.matrix.json` dodaj `testRetry`:
 
 ```json
 {

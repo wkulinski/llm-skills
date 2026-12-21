@@ -41,7 +41,7 @@ Uruchomić QA w sposób deterministyczny:
 
 ## Zasada minimalnej heurystyki
 - Runner nie analizuje semantyki diffu (np. "to tylko komentarz", "to tylko PHPDoc").
-- Decyzje o sekcjach wynikają z jawnych patternów ścieżek w `./.agents/qa-run.matrix.json`.
+- Decyzje o sekcjach wynikają z jawnych patternów ścieżek w `./.agents/config/qa-run.matrix.json`.
 - Decyzje o finalnym pełnym przebiegu wynikają z jawnego pola `requiresFinalFullPass` w konfiguracji sekcji.
 - Agent nie dobiera komend "na wyczucie"; wykonuje komendy z matrixa i fazy opisane w tym skillu.
 
@@ -122,12 +122,18 @@ Plik wyboru leży pod `CACHE_PATH`. `matrixHash` to SHA-256 z `JSON.stringify` a
 - Wywołanie punktowe wykonuje wskazaną kontrolę i kończy się raportem; nie uruchamia pętli naprawczej, `$review-quick` ani pozostałej macierzy.
 
 ## Konfiguracja repo (JSON)
-Domyślna ścieżka: `./.agents/qa-run.matrix.json`.
+Domyślna ścieżka: `./.agents/config/qa-run.matrix.json`.
 
-Jeśli plik nie istnieje, `run-matrix.mjs` kopiuje template:
-- `<skill_dir>/templates/qa-run.matrix.dist.json`
+Runner używa istniejącej macierzy projektu. Gdy brakuje jej w domyślnej
+lokalizacji, a istnieje `./.agents/qa-run.matrix.json`, kończy pracę z kodem 2
+i wskazuje obie ścieżki. Przenieś dotychczasowy plik do nowej lokalizacji.
 
-Brak template jest twardym błędem procedury. Runner nie ma zakodowanego defaultowego matrixa w JS.
+Gdy brakuje obu plików, runner tworzy katalog i kopiuje
+`<skill_dir>/templates/qa-run.matrix.dist.json`. Brak szablonu jest błędem.
+Szablon zawiera `{"sectionOrder": [], "sections": {}}`. Taka macierz jest
+poprawna dla projektu bez automatycznych kontroli. Pełny przebieg zwraca
+`PASS` z `commands=0`. W raporcie zaznacz, że nie wykonano żadnych komend.
+Profil projektu nie wpływa na zawartość szablonu.
 
 Wymagany format:
 ```json

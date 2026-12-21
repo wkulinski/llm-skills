@@ -128,7 +128,7 @@
                 ".agents/skills/_shared/references/**",
                 ".opencode/agents/**",
                 "opencode.jsonc",
-                ".agents/qa-run.matrix.json"
+                ".agents/config/qa-run.matrix.json"
             ],
             "commands": [
                 "npm run test:unit -- tests/skills/_shared/skills-shared-files.test.mjs tests/skills/_shared/skill-description-contract.test.mjs tests/skills/skill-review/catalog-inventory.test.mjs tests/skills/_shared/context-scout-agent-contract.test.mjs tests/skills/_shared/frontmatter-yaml.test.mjs"
@@ -145,7 +145,7 @@
                 "distribution/**",
                 "tests/helpers/documentation-links.mjs",
                 "tests/documentation/**",
-                ".agents/qa-run.matrix.json"
+                ".agents/config/qa-run.matrix.json"
             ],
             "commands": [
                 "npm run test:unit -- tests/documentation/local-links.test.mjs"
@@ -155,7 +155,7 @@
         },
         "QA_CONFIG_CHANGED": {
             "patterns": [
-                ".agents/qa-run.matrix.json",
+                ".agents/config/qa-run.matrix.json",
                 ".agents/skills/qa-run/**"
             ],
             "commands": [

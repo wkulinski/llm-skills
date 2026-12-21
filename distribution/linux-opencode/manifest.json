@@ -44,8 +44,7 @@
     ],
     "consumerOwned": [
         "AGENTS.md",
-        "opencode.jsonc",
-        ".agents/qa-run.matrix.json"
+        "opencode.jsonc"
     ],
     "requiredRoles": [
         "context-scout"
