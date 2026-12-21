@@ -187,6 +187,19 @@ odrzuca wpis `D`, `N` albo `Q` w innej postaci:
 - N1 [note]: <interakcja>; koszt: <koszt dla użytkownika>; podstawa: <źródło | fakt kodowy | hipoteza>; kierunek: <kierunek albo pytanie>
 ```
 
+Numer `D<n>` identyfikuje wpis. Sam w sobie nie potwierdza zgody użytkownika.
+W treści wskaż, czy wybór wynika z odpowiedzi użytkownika (przywołaj
+uzgodnienie), z umowy (wskaż zobowiązanie i jego źródło), czy jest propozycją
+lub oceną autora. Do tej ostatniej kategorii należy też ocena, czy ponownie
+otworzyć ukończony WP.
+
+Dla istotnego wyboru, także zawartego tylko w zakresie lub kryterium odbioru,
+wyjaśnij, kto potrzebuje danego wyniku i co straci przy prostszym rozwiązaniu.
+Kryterium dopisane przez autora nie wystarcza za uzasadnienie. Przykładowo
+drugi format odpowiedzi może chronić klienta objętego umową do określonej
+daty. Sam domysł o przyszłym kliencie nie uzasadnia utrzymywania obu formatów.
+Rutynowe szczegóły techniczne nie wymagają osobnych wpisów.
+
 Znane pytanie zależne pozostaje `[open]`; jego treść nazywa przesłankę, np.
 „Rozstrzygnięcie po Q1”. Zależność nie tworzy nowego statusu ani pola schematu.
 Pytania rozstrzygnięte podczas intake przed pierwszym zapisem planu trafiają
@@ -318,35 +331,9 @@ a dla v1 dodatkowo sumę punktów.
 
 ### Trwałe testy a jednorazowa weryfikacja zmiany
 
-Nie zamieniaj listy zmian w listę trwałych testów. Dowód, że wykonano zmianę,
-nie jest automatycznie trwałą specyfikacją systemu. W `Verification` rozdziel
-testy pozostające w repozytorium od jednorazowych checków wykonawczych.
-
-Dla każdego proponowanego trwałego testu wskaż regułę docelowego systemu,
-a następnie odpowiedz: **Czy ten osobny scenariusz zaplanowalibyśmy również
-dla systemu zbudowanego od początku według docelowego kontraktu, bez znajomości
-usuwanego kodu, starego ograniczenia i historii zadania?** Oceń potrzebę
-scenariusza, jego szczególne wartości wejściowe i asercje, nie tylko nazwę
-albo deklarowane uzasadnienie.
-
-- Jeżeli po odjęciu historii znika powód istnienia osobnego scenariusza,
-  nie wpisuj go do zakresu trwałych testów. Potrzebne potwierdzenie wykonania
-  zmiany zaplanuj jako jednorazowy check.
-- Jeżeli istniejący test pokrywa docelową regułę, zaplanuj jego aktualizację
-  zamiast osobnego testu upamiętniającego usunięte zachowanie. Nowy trwały
-  scenariusz wymaga odrębnego przypadku wynikającego z docelowego kontraktu.
-- Sam fakt, że test nie przechodziłby przed zmianą, nie uzasadnia jego trwałości.
-  To dowód różnicy zachowania, a nie samodzielne wymaganie testowe.
-
-Przykład: po usunięciu limitu 10 rekordów osobny test „wyświetla 11 rekordów”,
-uzasadniony wyłącznie dawnym limitem, należy zastąpić jednorazową weryfikacją.
-Test kompletności oczekiwanego zbioru rekordów spełniających warunki może
-specyfikować docelowy kontrakt, jeżeli takie jest wymaganie; najpierw sprawdź,
-czy nie jest to już odpowiedzialność istniejącego testu listy. Sama liczba 11
-w fixture nie dyskwalifikuje testu. Zmiana nazwy albo zastąpienie 11 liczbą 17
-nie naprawia braku uzasadnienia dla osobnego scenariusza. Analogicznie asercja
-braku jest poprawna, gdy wynika z niezależnego wymagania docelowego kontraktu,
-a nie wyłącznie z historii usunięcia.
+Przed przypisaniem kontroli do `Durable tests` lub `One-off checks` przeczytaj
+i zastosuj [zasady trwałości testów](./test-durability.md). Wynik zapisz
+w bloku `Verification: v1` zgodnie z powyższym formatem.
 
 ### Pozostałe zasady work package
 

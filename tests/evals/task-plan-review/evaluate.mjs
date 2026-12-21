@@ -19,8 +19,8 @@ export function prepareEvaluation({output, skillsRoot, label, profile}) {
     const destination = path.resolve(output);
     fs.mkdirSync(destination); // Deliberately refuse overwriting an earlier run.
     const manifest = {label, profile, cases: []};
-    for (const fixture of cases) {
-        const root = path.join(destination, fixture.id);
+    for (const [index, fixture] of cases.entries()) {
+        const root = path.join(destination, `case-${String(index + 1).padStart(2, "0")}`);
         createEvaluationFixture({root, skillsRoot, files: fixture.files});
         fs.writeFileSync(path.join(root, "AGENTS.md"), "# Evaluation repository\n\nRead-only review. Node.js ES modules. No application runtime or external service is required.\n");
         fs.writeFileSync(path.join(root, "source.md"), fixture.source + "\n");

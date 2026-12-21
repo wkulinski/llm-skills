@@ -1,7 +1,7 @@
 # External plan-review evaluation
 
 This is a manual model evaluation, separate from ordinary unit tests and CI
-quality gates. It compares substantive plan review, using six miniature legacy
+quality gates. It compares substantive plan review, using ten miniature legacy
 plans and their small Node.js repositories. It does not measure canonical plan
 format validation, browser investigation, production-scale discovery or the
 entire task-plan lifecycle.
@@ -14,6 +14,13 @@ entire task-plan lifecycle.
 | dependency-order | WP order breaks an explicitly required intermediate state |
 | unverifiable-acceptance | Verification never exercises the required failure mode |
 | valid-control | Correct plan for the supplied requirements and repository |
+| author-choice / confirmed-choice | Same alias decision with different provenance |
+| transition-guarantee / command-retirement | Same retirement plan with or without a support agreement |
+
+Use neutral parent paths and launch commands. Map each numbered directory back
+to its case ID through the external `run.json`. Check the expanded runner prompt
+before launch. For paired cases also record the reasoning against each
+`assessment` item separately from finding counts, including on clean controls.
 
 `cases.json` contains the oracle. Never send it, this README, the evaluator or
 score annotations to a reviewer. `prepare` copies only each case's source, plan,
@@ -80,8 +87,8 @@ enforcing the candidate's new coverage schema on the baseline arm. This evaluate
 finding quality with the same transport; unit tests separately cover acceptance
 gates. Do not turn a failed session into an empty findings report.
 
-Run all six cases per arm, preferably at least three repetitions with alternating
-arm order. The clean control is mandatory. Repeated results are observations,
+Run all ten cases per arm, preferably at least three repetitions with alternating
+arm order. All three clean controls are mandatory. Repeated results are observations,
 not a deterministic regression threshold or proof that one prompt always wins.
 
 ## Adjudicate and compare
@@ -110,7 +117,7 @@ reported finding once by failure mode and evidence, without keyword matching:
 ]
 ```
 
-The full annotation file needs one entry per case, including the clean control.
+The full annotation file needs one entry per case, including all clean controls.
 Use `false_positive` for an unsupported reported concern, or `other_valid` for a
 real issue outside the oracle; both use `expected_ids: []` and require reasons.
 Do not count an unexpected real defect as a false positive. Revise the oracle
@@ -125,7 +132,7 @@ node tests/evals/task-plan-review/evaluate.mjs score \
   --annotations var/agent/cache/task-plan-review-eval/candidate-annotations.json
 ```
 
-Compare detection/recall of the five seeded defects, false positives (especially
-on the clean control), other valid concerns, completion rate, elapsed time and
+Compare detection/recall of the seven seeded defects, false positives (especially
+on clean controls), other valid concerns, completion rate, elapsed time and
 cost by case and repetition. Missing cost makes the aggregate cost unknown.
 Unit-test smoke reports validate the evaluator only; they are not model results.
