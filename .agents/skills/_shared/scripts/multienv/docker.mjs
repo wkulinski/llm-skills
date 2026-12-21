@@ -196,13 +196,13 @@ export function createDocker(dependencies, configuration) {
             networks[name] = overlay.networks[name] ?? {labels};
         }
         const sameKeys = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key));
-        if (sameKeys(services, overlay.services) && sameKeys(networks, overlay.networks)) { return run(options); }
+        if (sameKeys(services, overlay.services) && sameKeys(networks, overlay.networks)) { return run(options, base); }
         Object.assign(overlay, {services, networks});
         const directory = mkdtempSync(path.join(tmpdir(), "multienv-variant-"));
         try {
             const variantOverlay = path.join(directory, "environment.json");
             writeFileSync(variantOverlay, JSON.stringify(overlay), {mode: 0o600});
-            return await run({...options, variantOverlay});
+            return await run({...options, variantOverlay}, base);
         } finally { rmSync(directory, {recursive: true, force: true}); }
     }
 
@@ -419,6 +419,73 @@ export function createDocker(dependencies, configuration) {
         return model;
     }
 
+    // Older Compose overlays labelled support volumes with the service identity.
+    // Capture their generation once, while a container still pins the original mount.
+    async function legacySupportVolumes(environment, worktree, issue, kind, model, volumes, binding) {
+        const identity = environment?.runtimeResources?.[kind];
+        if (identity?.role !== "environment" || environment.privateResources?.[kind]
+            || environment.databases?.[kind]?.generation?.name !== binding.name) { return []; }
+        const previous = readEnvironmentOverlay(worktree, issue, kind)?.overlay;
+        const labels = resourceLabels(identity);
+        const expected = {...labels, "com.docker.compose.project": projectName(issue, kind)};
+        const matches = actual => labelsMatch(actual, expected) && !actual[configuration.labelPrefix + "template"];
+        const imported = [];
+        for (const [key, {name}] of volumes) {
+            if (key === binding.volumeKey || !previous?.volumes?.[key]
+                || environment.legacyResources?.some(item => item.type === "volume" && item.id === name)
+                || Object.values(environment.attempts ?? {}).some(attempt => attempt.volume === name)) { continue; }
+            const item = await inspectResource("volume", name);
+            if (!item) { continue; }
+            if (!labelsMatch(previous.volumes[key].labels, labels) || !matches(item.labels)
+                || item.labels["com.docker.compose.volume"] !== key || item.value.Driver !== "local"
+                || Object.keys(item.value.Options ?? {}).length) {
+                throw new Error(`Invalid legacy volume identity: ${name}.`);
+            }
+            const attached = await volumeAttachments(name);
+            const ownsMount = container => {
+                const actual = container.Config.Labels;
+                const service = actual["com.docker.compose.service"];
+                return matches(actual) && labelsMatch(previous.services?.[service]?.labels, labels)
+                    && model.services[service]?.volumes?.some(mount => mount.type === "volume" && mount.source === key
+                        && container.Mounts.some(ref => ref.Type === "volume" && ref.Name === name && ref.Destination === mount.target));
+            };
+            if (attached.status !== "ok" || !attached.containers.length || !attached.containers.every(ownsMount)) {
+                throw new Error(`Cannot confirm legacy volume mounts: ${name}.`);
+            }
+            const current = await inspectResource("volume", name);
+            if (!current || !dependencies.teardown.sameGeneration(item, current)) {
+                throw new Error(`Legacy volume generation changed during inspection: ${name}.`);
+            }
+            imported.push({...dependencies.teardown.resourceGeneration(item), installationId: identity.installationId});
+        }
+        return imported;
+    }
+
+    async function privateResourceUpdate(environment, worktree, issue, kind, identity, model, volumes) {
+        const databaseService = configuration.stack.services[kind].database, service = model.services[databaseService];
+        // Project only the private resource names and database mounts needed for ownership checks.
+        const binding = databaseBinding(configuration, model, issue, kind);
+        const saved = {version: 1, project: projectName(issue, kind), identity, model: {
+            services: {[databaseService]: {volumes: service.volumes.map(({type, source, target, read_only}) => ({type, source, target, ...(read_only === undefined ? {} : {read_only})})),
+                ...(service.environment?.PGDATA ? {environment: {PGDATA: service.environment.PGDATA}} : {})}},
+            volumes: Object.fromEntries([...volumes].map(([key, volume]) => [key, {name: volume.name}])),
+            networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind)].map(([key, network]) => [key, {name: network.name}])),
+        }};
+        const imported = await legacySupportVolumes(environment, worktree, issue, kind, model, volumes, binding);
+        return {privateResources: {...environment?.privateResources, [kind]: saved},
+            ...(imported.length ? {legacyResources: [...(environment.legacyResources ?? []), ...imported]} : {})};
+    }
+
+    // The first on-demand inspection runs before activation records the base model.
+    // Only verified legacy mounts can supply the missing evidence, never a CI variant.
+    async function pendingTestImport(environment, worktree, issue, base) {
+        const identity = environment.runtimeResources?.test;
+        if (configuration.version !== 2 || !base || !identity || environment.privateResources?.test) { return null; }
+        const volumes = privateVolumesForActivation(configuration, base, issue, "test");
+        const update = await privateResourceUpdate(environment, worktree, issue, "test", identity, base, volumes);
+        return update.legacyResources ? update : null;
+    }
+
     async function prepareEnvironmentIdentity(paths, worktree, issue, kind, edgeEnabled = false, {mode = "local"} = {}) {
         const owner = await installationId(paths), environment = findEnvironment(readRegistry(paths), issue);
         let identity = environment?.runtimeResources?.[kind] ?? readEnvironmentIdentity(worktree, issue, kind);
@@ -434,17 +501,8 @@ export function createDocker(dependencies, configuration) {
         const names = Object.keys(model.services);
         const volumes = privateVolumesForActivation(configuration, model, issue, kind);
         if (configuration.version === 2) {
-            const databaseService = configuration.stack.services[kind].database, service = model.services[databaseService];
-            // Validate and persist the minimum model before creating any resources.
-            databaseBinding(configuration, model, issue, kind);
-            const saved = {version: 1, project: projectName(issue, kind), identity, model: {
-                services: {[databaseService]: {volumes: service.volumes.map(({type, source, target, read_only}) => ({type, source, target, ...(read_only === undefined ? {} : {read_only})})),
-                    ...(service.environment?.PGDATA ? {environment: {PGDATA: service.environment.PGDATA}} : {})}},
-                volumes: Object.fromEntries([...volumes].map(([key, volume]) => [key, {name: volume.name}])),
-                networks: Object.fromEntries([...privateComposeNetworks(configuration, model, issue, kind)].map(([key, network]) => [key, {name: network.name}])),
-            }};
-            const current = findEnvironment(readRegistry(paths), issue);
-            await upsertEnvironment(paths, {issue, privateResources: {...current?.privateResources, [kind]: saved}});
+            const update = await privateResourceUpdate(environment, worktree, issue, kind, identity, model, volumes);
+            await upsertEnvironment(paths, {issue, ...update});
         }
         safeDirectory(worktree, "var/agent");
         const filename = path.join(worktree, "var/agent", `environment-${kind}.compose.json`);
@@ -933,5 +991,5 @@ export function createDocker(dependencies, configuration) {
             ...Object.fromEntries(Object.entries(configuration.ports(issue)).map(([key, value]) => [`port.${key}`, value]))});
     }
     async function readiness({issue, kind = "dev"}) { return waitForHttp(readinessAddress(issue, kind)); }
-    return {withVariantOverlay, composeInvocation, composeArguments, composeEnvironment, compose, composeModel, dependencyRuntime, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
+    return {withVariantOverlay, pendingTestImport, composeInvocation, composeArguments, composeEnvironment, compose, composeModel, dependencyRuntime, containerRunning, inspectResource, inspectVolume, ensureVolume, removeVolume, volumeLabels, copyVolume, assertTemplateCopySource, publishCompletion, readCompletion, recognizeVolume, readDatabaseGeneration, setDatabaseGeneration, prepareEnvironmentIdentity, readEnvironmentIdentity, validateEnvironmentIdentity, environmentFingerprint, databaseTaskAttempts, isPortFree, portsUsedByIssue, labeledIssues, runningContainersForIssue, availableMemoryMb, databaseImage, imageTag, imageExists, imageEnvironment, readiness, readinessAddress, waitForHttp, databaseVolumeMounted, assertDatabaseMount, databaseEndpoint, volumeAttachments, containersForIssue, COPY_VOLUME_SCRIPT};
 }

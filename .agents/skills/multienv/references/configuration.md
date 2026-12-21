@@ -152,6 +152,20 @@ wolumenami jednorazowo traci gotowość. Pierwsze `test-start <issue> --if-neede
 test` obsługiwane na żądanie ponowi wtedy aktywację, a dane PostgreSQL pozostaną
 bez zmian.
 
+Przy pierwszej aktywacji po aktualizacji silnik może rozpoznać starszy wolumen
+pomocniczy, dla którego rejestr nie zawiera osobnego wpisu o utworzeniu.
+Porównuje tożsamość środowiska, etykiety ze starego pliku Compose i montowania
+w istniejących kontenerach. Kontener może być zatrzymany, ale musi nadal
+wskazywać ten wolumen we właściwym miejscu. Te same zasady obowiązują przy
+jawnym starcie i przy pierwszym `exec` w TEST, również w CI.
+
+**Granica ochrony przed podmianą.** Jeśli przed pierwszą kontrolą Compose
+odtworzył zarówno kontener, jak i wolumen z tymi samymi etykietami, silnik
+uzna tę parę za bieżący stan starszego środowiska. Nie może wtedy potwierdzić
+ciągłości danych sprzed odtworzenia. Podczas importu porównuje dwa odczyty
+wolumenu, w tym czas utworzenia i etykiety. Po zapisaniu generacji w rejestrze
+każde kolejne użycie wymaga zgodności z tym zapisem.
+
 Polecenie `compose` uruchamiające usługi (np. `up`, `run`, `start`) nie tworzy
 prywatnych wolumenów. Jeśli zadeklarowany wolumen nie istnieje, polecenie kończy
 się błędem przed uruchomieniem Compose. Uruchom wtedy `up <issue>` dla DEV albo

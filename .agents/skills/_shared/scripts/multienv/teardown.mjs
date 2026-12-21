@@ -523,13 +523,20 @@ export function createTeardown(dependencies, configuration) {
         return local;
     }
 
+    function environmentForInspection(recorded, kind, preparingTest, pending) {
+        return preparingTest && kind === "test" && pending
+            ? {...recorded, privateResources: pending.privateResources, legacyResources: pending.legacyResources}
+            : recorded;
+    }
+
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, preparingTest = false, requirePrepared = false, ...options} = {}) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, preparingTest = false, requirePrepared = false, ...options} = {}, pending = null) {
         assertLocksHeld();
-        const state = readRegistry(managementPaths(worktree)), environment = findEnvironment(state, issue);
+        const state = readRegistry(managementPaths(worktree)), recorded = findEnvironment(state, issue);
         const owner = state.installationId;
-        if (!owner || !environment) { throw new Error("Compose requires a registered installation and environment."); }
+        if (!owner || !recorded) { throw new Error("Compose requires a registered installation and environment."); }
+        const environment = environmentForInspection(recorded, kind, preparingTest, pending);
         const identity = environment.runtimeResources?.[kind];
         // A named service can use storage outside the active profiles. Widen
         // only the inspection, never the arguments passed to Compose for execution.
