@@ -42,7 +42,7 @@ Jeśli krok odwołuje się do skilla (`$...`), to skill jest źródłem prawdy d
    - wyznacz przez `resolve_tool_cmd` wyłącznie narzędzia potrzebne w wykonywanym kroku; nie wymagaj zestawu narzędzi PHP z samego wyboru workflow lub profilu,
    - nie wyprowadzaj ścieżek ręcznie z `BIN_PATH` i nie stosuj dodatkowych heurystyk,
    - `resolve_tool_cmd` ładuje aktywne pliki env repo automatycznie.
-   - wyjątek: `$qa-run` w trybie macierzy JSON uruchamia komendy 1:1 z `.agents/qa-run.matrix.json` (bez discovery entrypointów).
+   - wyjątek: `$qa-run` w trybie macierzy JSON uruchamia komendy 1:1 z `.agents/config/qa-run.matrix.json` (bez discovery entrypointów).
    - punktowe testy i komendy diagnostyczne uruchamiaj wyłącznie przez kanoniczny entrypoint repozytorium; nie składaj równoległych komend, które tworzą inne środowisko niż kanoniczne, w tym inną tożsamość projektu Compose.
 
 ## 2. Po utworzeniu nowego pliku

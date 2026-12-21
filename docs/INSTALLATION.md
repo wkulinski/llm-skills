@@ -219,9 +219,9 @@ node "$SOURCE/distribution/reference-copy.mjs" verify "$SOURCE" "$CONSUMER"
 ```
 
 For the full starter, `verify` checks payload integrity and the presence of
-`AGENTS.md`, `opencode.jsonc` and `.agents/qa-run.matrix.json` in the consumer
-project. It names any missing dependency and exits nonzero. For a context-only
-first run, use the context preflight below. It does not require the QA matrix.
+`AGENTS.md` and `opencode.jsonc` in the consumer project. It names any missing
+dependency and exits nonzero. The [QA matrix](CONFIGURATION.md#qa-and-further-configuration)
+is optional at installation time. For a context-only first run, use the context preflight below.
 
 ### Context preflight
 

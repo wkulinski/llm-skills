@@ -319,11 +319,14 @@ memory belongs to the cycle's review jobs, not to global provider state.
 
 ## QA and further configuration
 
-Author `.agents/qa-run.matrix.json` with your application's commands before
-requesting QA or a commit; the catalog's own npm/Vitest matrix does not apply to
-other projects. [qa-run](../.agents/skills/qa-run/SKILL.md) defines the schema and
-execution; [git-commit](../.agents/skills/git-commit/SKILL.md) defines the commit
-sequence.
+Configure your checks in `.agents/config/qa-run.matrix.json`. If only the old
+`.agents/qa-run.matrix.json` exists, move it to the new path before running QA.
+The runner stops with exit code 2 until you do so. If both exist, the new path wins.
+
+On first use without either file, [qa-run](../.agents/skills/qa-run/SKILL.md)
+copies the empty template. Projects without checks can keep it. A full run
+then reports `PASS` with zero commands. Add your own commands before relying
+on [git-commit](../.agents/skills/git-commit/SKILL.md) to run automated checks.
 
 To let workflows run a single test or a few checks instead of the whole matrix,
 add named test runners to the matrix. A runner is never part of full QA; its
