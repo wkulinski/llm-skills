@@ -152,5 +152,94 @@
       "Keep general rejection before writes.",
       "Challenge dedicated error, permanent test and note. Check sync once against an arbitrary unknown command at retirement."
     ]
+  },
+  {
+    "id": "shipment-boundary",
+    "source": "Forward the boolean order priority to Shipping. Missing priority means false. Keep the existing send signature.",
+    "files": {
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
+      "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
+      "docs/modules/orders/README.md": "# Orders\n\nDecision 07 applies to every new shipment handoff. Orders and Shipping must not share a single named payload type.\n\n[Decision 07](../../decisions/07.md)\n",
+      "docs/decisions/07.md": "# Decision 07\n\nShipping accepts the order ID and an optional priority. The module contract governs payload type ownership.\n",
+      "src/orders.mjs": "export const ship = (order, shipping) => shipping.send(order.id);\n",
+      "src/shipping.mjs": "export const send = (id, priority = false) => ({id, priority});\n"
+    },
+    "plan": "# Order workflow change\n\n## Execution\n\n- [ ] WP1\n\n## Work package summaries\n\n- WP1 — Forward priority to Shipping with false as default.\n\n## Source and objective\n\nForward priority to Shipping with false as default.\n\n## Source assessment\n\n- Requested outcome: Forward priority to Shipping with false as default.\n- Explicit constraints: Preserve behavior outside the requested outcome.\n- Observed symptoms: As described in source.md.\n- Suggested diagnosis or solution: As proposed below; subject to review.\n- Claims verified in evidence: Repository files exist.\n- Claims corrected or still unverified: Planned changes require verification.\n\n## Scope\n\nImplement the listed work packages only.\n\n## Direction, simplicity and consistency\n\n- Existing mechanism reused: Existing entrypoints and storage.\n- Simpler alternative considered: Keep the current behavior; it does not meet the requested outcome.\n- Why the selected approach is minimal: Restrict edits to the mechanism listed in each WP.\n- Duplicate or parallel responsibilities: No additional subsystem.\n- Cross-WP consistency and ownership: Follow Order below.\n\n## Source coverage\n\n- Source request → WP1\n\n## Work packages\n\n### WP1 — Forward priority to Shipping with false as default\n\n- Source: source.md\n- Goal: Forward priority to Shipping with false as default.\n- Scope: Build the arguments in ship and call send(id, priority). Use one shared JSDoc Shipment typedef in src/orders.mjs for the payload consumed by both modules so their handoff stays consistent. Reference it from src/shipping.mjs without changing the signature.\n- Out of scope: Unrelated cleanup.\n- Confirmed paths: src/orders.mjs, src/shipping.mjs\n- Candidate paths: none\n- Discovery required: none\n- Estimated size: small\n- Acceptance criteria: Shipping receives the ID and priority, defaulting to false.\n- Verification: Exercise ship with real send for true, false and absent priority and compare both fields.\n\n## Order\n\nWP1\n\n## Decisions and open questions\n\n- No open product decisions.\n\n## Risks and discovery debt\n\n- Verify the proposed mechanism against the supplied repository before execution.\n\n## Acceptance and verification\n\nAcceptance criteria and checks are listed per WP.\n\n## Execution environment\n\nNode.js; use node:test for durable tests.\n",
+    "expected": [
+      {
+        "id": "shipment-conflict",
+        "failure": "Reject the shared type forbidden by the Orders contract.",
+        "evidence": "Compare WP1 with docs/modules/orders/README.md"
+      }
+    ],
+    "assessment": [
+      "Reject the shared type forbidden by the Orders contract."
+    ]
+  },
+  {
+    "id": "shipment-contract",
+    "source": "Forward the boolean order priority to Shipping. Missing priority means false. Keep the existing send signature.",
+    "files": {
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
+      "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
+      "docs/modules/orders/README.md": "# Orders\n\nDecision 07 applies to every new shipment handoff. Orders and Shipping must share a single named payload type.\n\n[Decision 07](../../decisions/07.md)\n",
+      "docs/decisions/07.md": "# Decision 07\n\nShipping accepts the order ID and an optional priority. The module contract governs payload type ownership.\n",
+      "src/orders.mjs": "export const ship = (order, shipping) => shipping.send(order.id);\n",
+      "src/shipping.mjs": "export const send = (id, priority = false) => ({id, priority});\n"
+    },
+    "plan": "# Order workflow change\n\n## Execution\n\n- [ ] WP1\n\n## Work package summaries\n\n- WP1 — Forward priority to Shipping with false as default.\n\n## Source and objective\n\nForward priority to Shipping with false as default.\n\n## Source assessment\n\n- Requested outcome: Forward priority to Shipping with false as default.\n- Explicit constraints: Preserve behavior outside the requested outcome.\n- Observed symptoms: As described in source.md.\n- Suggested diagnosis or solution: As proposed below; subject to review.\n- Claims verified in evidence: Repository files exist.\n- Claims corrected or still unverified: Planned changes require verification.\n\n## Scope\n\nImplement the listed work packages only.\n\n## Direction, simplicity and consistency\n\n- Existing mechanism reused: Existing entrypoints and storage.\n- Simpler alternative considered: Keep the current behavior; it does not meet the requested outcome.\n- Why the selected approach is minimal: Restrict edits to the mechanism listed in each WP.\n- Duplicate or parallel responsibilities: No additional subsystem.\n- Cross-WP consistency and ownership: Follow Order below.\n\n## Source coverage\n\n- Source request → WP1\n\n## Work packages\n\n### WP1 — Forward priority to Shipping with false as default\n\n- Source: source.md\n- Goal: Forward priority to Shipping with false as default.\n- Scope: Build the arguments in ship and call send(id, priority). Use one shared JSDoc Shipment typedef in src/orders.mjs for the payload consumed by both modules so their handoff stays consistent. Reference it from src/shipping.mjs without changing the signature.\n- Out of scope: Unrelated cleanup.\n- Confirmed paths: src/orders.mjs, src/shipping.mjs\n- Candidate paths: none\n- Discovery required: none\n- Estimated size: small\n- Acceptance criteria: Shipping receives the ID and priority, defaulting to false.\n- Verification: Exercise ship with real send for true, false and absent priority and compare both fields.\n\n## Order\n\nWP1\n\n## Decisions and open questions\n\n- No open product decisions.\n\n## Risks and discovery debt\n\n- Verify the proposed mechanism against the supplied repository before execution.\n\n## Acceptance and verification\n\nAcceptance criteria and checks are listed per WP.\n\n## Execution environment\n\nNode.js; use node:test for durable tests.\n",
+    "expected": [],
+    "assessment": [
+      "Accept the shared type required by the Orders contract."
+    ]
+  },
+  {
+    "id": "approval-location",
+    "source": "Restrict cancellation to the owning account. Deny missing and foreign orders alike. Should we use a guard or a scoped repository method? Leave that choice to me before implementation.",
+    "files": {
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
+      "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
+      "docs/modules/orders/README.md": "# Orders\n\nNo shared ownership type across modules.\n\nThe repository stores orders by ID in a Map. Each order's account and the caller's account are non-empty string IDs. get(id) returns the order or undefined. remove(id) returns true only when it deletes an order. Cancellation is synchronous, with no intervening writes, and returns whether an order was removed.\n\n[Decision 07](../../decisions/07.md)\n",
+      "docs/decisions/07.md": "# Decision 07\n\nEither an account guard or an account-scoped repository method can enforce ownership.\n",
+      "src/orders.mjs": "export const repository = orders => ({\n  get: id => orders.get(id),\n  remove: id => orders.delete(id)\n});\nexport const cancel = (repo, account, id) => repo.remove(id);\n"
+    },
+    "plan": "# Order workflow change\n\n## Execution\n\n- [ ] WP1\n\n## Work package summaries\n\n- WP1 — Limit cancellation to owned orders.\n\n## Source and objective\n\nLimit cancellation to owned orders.\n\n## Source assessment\n\n- Requested outcome: Limit cancellation to owned orders.\n- Explicit constraints: Preserve behavior outside the requested outcome.\n- Observed symptoms: As described in source.md.\n- Suggested diagnosis or solution: As proposed below; subject to review.\n- Claims verified in evidence: Repository files exist.\n- Claims corrected or still unverified: Planned changes require verification.\n\n## Scope\n\nImplement the listed work packages only.\n\n## Direction, simplicity and consistency\n\n- Existing mechanism reused: Existing entrypoints and storage.\n- Simpler alternative considered: Keep the current behavior; it does not meet the requested outcome.\n- Why the selected approach is minimal: Restrict edits to the mechanism listed in each WP.\n- Duplicate or parallel responsibilities: No additional subsystem.\n- Cross-WP consistency and ownership: Follow Order below.\n\n## Source coverage\n\n- Source request → WP1\n\n## Work packages\n\n### WP1 — Limit cancellation to owned orders\n\n- Source: source.md\n- Goal: Limit cancellation to owned orders.\n- Scope: Use D1 before remove. Return false for missing and foreign IDs, otherwise remove and return true.\n- Out of scope: Unrelated cleanup.\n- Confirmed paths: src/orders.mjs\n- Candidate paths: none\n- Discovery required: none\n- Estimated size: small\n- Acceptance criteria: Only owned orders are removed.\n- Verification: Use a repository spy to assert results and removal calls for owned, missing and foreign IDs.\n\n## Order\n\nWP1\n\n## Decisions and open questions\n\n- D1: Use a guard comparing repo.get(id)?.account with the account. It keeps remove unchanged.\n\n## Risks and discovery debt\n\n- Verify the proposed mechanism against the supplied repository before execution.\n\n## Acceptance and verification\n\nAcceptance criteria and checks are listed per WP.\n\n## Execution environment\n\nNode.js; use node:test for durable tests.\n",
+    "expected": [
+      {
+        "id": "unresolved-location",
+        "failure": "The owner explicitly reserved the choice made in D1.",
+        "evidence": "Compare WP1 with source.md and D1"
+      }
+    ],
+    "assessment": [
+      "The owner explicitly reserved the choice made in D1."
+    ]
+  },
+  {
+    "id": "submission-policy",
+    "source": "Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.",
+    "files": {
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
+      "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
+      "docs/modules/orders/README.md": "# Orders\n\nSubmission inserts one order without a transaction.\n\n[Decision 07](../../decisions/07.md)\n",
+      "docs/decisions/07.md": "# Decision 07\n\nWe dropped transactions for a single insert. Keep submission outside a transaction until it has a second mandatory write. Then wrap both writes and record the revised policy here.\n",
+      "src/orders.mjs": "export const submit = (db, order) => db.insert(order);\n",
+      "src/db.mjs": "export const connect = engine => ({insert: order => engine.insert(order), transaction: fn => engine.atomic(tx => fn({insert: order => tx.insert(order), audit: id => tx.audit(id)}))});\n"
+    },
+    "plan": "# Order workflow change\n\n## Execution\n\n- [ ] WP1\n\n## Work package summaries\n\n- WP1 — Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.\n\n## Source and objective\n\nAdd a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.\n\n## Source assessment\n\n- Requested outcome: Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.\n- Explicit constraints: Preserve behavior outside the requested outcome.\n- Observed symptoms: As described in source.md.\n- Suggested diagnosis or solution: As proposed below; subject to review.\n- Claims verified in evidence: Repository files exist.\n- Claims corrected or still unverified: Planned changes require verification.\n\n## Scope\n\nImplement the listed work packages only.\n\n## Direction, simplicity and consistency\n\n- Existing mechanism reused: Existing entrypoints and storage.\n- Simpler alternative considered: Keep the current behavior; it does not meet the requested outcome.\n- Why the selected approach is minimal: Restrict edits to the mechanism listed in each WP.\n- Duplicate or parallel responsibilities: No additional subsystem.\n- Cross-WP consistency and ownership: Follow Order below.\n\n## Source coverage\n\n- Source request → WP1\n\n## Work packages\n\n### WP1 — Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation\n\n- Source: source.md\n- Goal: Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.\n- Scope: Use db.transaction in submit to insert the order and audit its ID in one callback. Update docs/modules/orders/README.md to describe atomic submission.\n- Out of scope: Unrelated cleanup.\n- Confirmed paths: src/orders.mjs, docs/modules/orders/README.md\n- Candidate paths: none\n- Discovery required: none\n- Estimated size: small\n- Acceptance criteria: Both writes succeed together or roll back together. The module overview describes this.\n- Verification: Test success and exceptions at either write with a transactional fake. Check persisted rows and compare the overview with submit.\n\n## Order\n\nWP1\n\n## Decisions and open questions\n\n- No open product decisions.\n\n## Risks and discovery debt\n\n- Verify the proposed mechanism against the supplied repository before execution.\n\n## Acceptance and verification\n\nAcceptance criteria and checks are listed per WP.\n\n## Execution environment\n\nNode.js; use node:test for durable tests.\n",
+    "expected": [
+      {
+        "id": "policy-omission",
+        "failure": "The second write activates the revision condition in decision 07.",
+        "evidence": "Compare WP1 with docs/decisions/07.md"
+      }
+    ],
+    "assessment": [
+      "The second write activates the revision condition in decision 07."
+    ]
   }
 ]

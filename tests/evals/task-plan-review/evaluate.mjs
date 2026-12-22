@@ -22,7 +22,9 @@ export function prepareEvaluation({output, skillsRoot, label, profile}) {
     for (const [index, fixture] of cases.entries()) {
         const root = path.join(destination, `case-${String(index + 1).padStart(2, "0")}`);
         createEvaluationFixture({root, skillsRoot, files: fixture.files});
-        fs.writeFileSync(path.join(root, "AGENTS.md"), "# Evaluation repository\n\nRead-only review. Node.js ES modules. No application runtime or external service is required.\n");
+        if (!Object.hasOwn(fixture.files, "AGENTS.md")) {
+            fs.writeFileSync(path.join(root, "AGENTS.md"), "# Evaluation repository\n\nRead-only review. Node.js ES modules. No application runtime or external service is required.\n");
+        }
         fs.writeFileSync(path.join(root, "source.md"), fixture.source + "\n");
         // Legacy presentation is intentional and identical in both arms; it does
         // not require migration to the new-plan formatting/difficulty contract.

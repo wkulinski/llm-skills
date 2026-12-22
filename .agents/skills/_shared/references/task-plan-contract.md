@@ -200,6 +200,11 @@ drugi format odpowiedzi może chronić klienta objętego umową do określonej
 daty. Sam domysł o przyszłym kliencie nie uzasadnia utrzymywania obu formatów.
 Rutynowe szczegóły techniczne nie wymagają osobnych wpisów.
 
+Jeśli rozwiązanie wynika jednoznacznie ze źródła i obowiązującego kontraktu,
+a autor nie dokonuje dodatkowego wyboru, nie twórz wpisu `D<number>` tylko
+po to, by powtórzyć wymaganie. Wskaż podstawę w opisie rozwiązania lub
+w odpowiednim WP. Sekcja `Decisions and open questions` może pozostać pusta.
+
 Znane pytanie zależne pozostaje `[open]`; jego treść nazywa przesłankę, np.
 „Rozstrzygnięcie po Q1”. Zależność nie tworzy nowego statusu ani pola schematu.
 Pytania rozstrzygnięte podczas intake przed pierwszym zapisem planu trafiają

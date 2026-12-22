@@ -1,10 +1,34 @@
 # Doprecyzowanie decyzji
 
-Czytaj przy zadawaniu pytań blokujących lub zapisie odpowiedzi, zmianie pojęć
-domenowych lub sprzeczności ich znaczeń, a także przy ocenie, czy ustalenie
-powinno służyć kolejnym zadaniom. Korzeń skilla określa warunki pytań i kanał
-interakcji; ta referencja opisuje format rundy, zapis odpowiedzi i kontrolę
-domenową.
+## Granice rozwiązania i pytania źródła
+
+Przed wyborem rozwiązania przejdź od `docs_map` w `AGENTS.md` konsumenta przez
+indeks i opis modułu do powiązanych decyzji. Porównaj je z kodem właściciela
+i użyciem kontraktu. Sprawdź, co odrzucono, ograniczono lub nakazano. Sam brak
+wspólnego typu w kodzie nie dowodzi zakazu. Przy każdym istotnym ograniczeniu
+wskaż źródło i skutek dla rozwiązania, także gdy wybór wynika dopiero z zakresu
+lub kryteriów odbioru WP.
+
+Gdy granica pozostaje niejasna, dowody są sprzeczne albo widać ślad usunięcia
+lub zawężenia, sprawdź historię konkretnego kontraktu lub katalogu. Porównaj
+dawny powód z potrzebami obecnych odbiorców. Bez dowodu nazwij hipotezę.
+Istotny brak faktu rozstrzygnij zgodnie z procedurą rozpoznania repozytorium
+albo pozostaw plan `blocked`. Przy jasnej umowie bez takich przesłanek zastosuj
+ją bez przeglądu historii, dodatkowego pytania czy wpisu dla rutynowego szczegółu.
+
+W `Source coverage` powiąż pytania o decyzje ze zgłoszenia i komentarzy z WP,
+których dotyczą. Sprawdź późniejsze odpowiedzi. Samą prośbę o materiały,
+np. log, pomiń przy przypisywaniu decyzji. W `Decisions and open questions`
+wskaż, co rozstrzyga umowa lub odpowiedź i skąd to wiadomo, np. podaj link
+do komentarza. Oznacz własną propozycję jako taką. Wpis `D1` nie zastępuje
+zgody, a `[answered]` stosuj wyłącznie do rzeczywistej odpowiedzi użytkownika
+w bieżącej rozmowie.
+
+Wykluczenie jednego wariantu może pozostawić kilka dopuszczalnych. Gdy nadal
+potrzeba decyzji użytkownika, przedstaw te opcje z konsekwencjami i zapytaj.
+W użytecznym planie najpierw zapisz pytanie `[open]` z odniesieniem do WP
+i zachowaj wynik `blocked`. Jeśli wybór warunkuje samą konstrukcję planu,
+zapytaj przed pierwszym zapisem.
 
 ## Format rundy i zapis odpowiedzi
 
@@ -77,6 +101,16 @@ przed wyborem naprawy zapytaj o oczekiwany rezultat.
 
 Zapis wyniku w planie określa kontrakt `Decisions and open questions` w
 `<skills_root>/_shared/references/task-plan-contract.md`.
+
+## Aktualność dotychczasowych opisów
+
+Niezależnie od potrzeby utrwalenia nowej wiedzy porównaj planowane zachowanie
+z sensem twierdzeń w opisie modułu i powiązanych decyzjach. Sprawdź również
+warunki przywrócenia mechanizmu. Jeśli zmiana spełnia taki warunek, zachowaj
+historyczne uzasadnienie i wskaż, co będzie obowiązywać po zmianie i dlaczego.
+Dla każdego miejsca, które straci aktualność, podaj w odpowiednim WP ścieżkę,
+docelową treść i obserwowalny wynik odbioru. Gdy korekta wykracza poza zgodę,
+wskaż rozbieżność i zapytaj o zakres przed dodaniem pracy do WP.
 
 ## Wiedza potrzebna po wykonaniu planu
 
