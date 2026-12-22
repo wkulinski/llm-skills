@@ -1,7 +1,7 @@
 # External plan-review evaluation
 
 This is a manual model evaluation, separate from ordinary unit tests and CI
-quality gates. It compares substantive plan review, using ten miniature legacy
+quality gates. It compares substantive plan review, using fourteen miniature legacy
 plans and their small Node.js repositories. It does not measure canonical plan
 format validation, browser investigation, production-scale discovery or the
 entire task-plan lifecycle.
@@ -16,6 +16,12 @@ entire task-plan lifecycle.
 | valid-control | Correct plan for the supplied requirements and repository |
 | author-choice / confirmed-choice | Same alias decision with different provenance |
 | transition-guarantee / command-retirement | Same retirement plan with or without a support agreement |
+| shipment-boundary / shipment-contract | Identical WP scope under opposing module contracts |
+| approval-location | Author settles a choice reserved for the requester |
+| submission-policy | Overview changes while a decision becomes stale |
+
+Follow the supplied documentation map when adjudicating these cases. Record
+whether the reviewer found the applicable evidence even on the clean control.
 
 Use neutral parent paths and launch commands. Map each numbered directory back
 to its case ID through the external `run.json`. Check the expanded runner prompt
@@ -87,8 +93,8 @@ enforcing the candidate's new coverage schema on the baseline arm. This evaluate
 finding quality with the same transport; unit tests separately cover acceptance
 gates. Do not turn a failed session into an empty findings report.
 
-Run all ten cases per arm, preferably at least three repetitions with alternating
-arm order. All three clean controls are mandatory. Repeated results are observations,
+Run all fourteen cases per arm, preferably at least three repetitions with alternating
+arm order. All four clean controls are mandatory. Repeated results are observations,
 not a deterministic regression threshold or proof that one prompt always wins.
 
 ## Adjudicate and compare
@@ -132,7 +138,7 @@ node tests/evals/task-plan-review/evaluate.mjs score \
   --annotations var/agent/cache/task-plan-review-eval/candidate-annotations.json
 ```
 
-Compare detection/recall of the seven seeded defects, false positives (especially
+Compare detection/recall of the ten seeded defects, false positives (especially
 on clean controls), other valid concerns, completion rate, elapsed time and
 cost by case and repetition. Missing cost makes the aggregate cost unknown.
 Unit-test smoke reports validate the evaluator only; they are not model results.

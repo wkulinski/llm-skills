@@ -167,16 +167,17 @@ Odczytaj tylko pliki wymagane przez aktywny krok:
 | przed podziałem kontroli na trwałe testy i jednorazowe sprawdzenia | `<skills_root>/_shared/references/test-durability.md` |
 | format `Execution environment`, `Execution` i `Work package summaries`, kolejność WP, pokrycie źródła oraz deterministyczna edycja i kontrakt narzędzi planu | `<skills_root>/_shared/references/task-plan-contract.md` |
 | źródło jest bieżącą rozmową albo issue GitHub ma puste body | `<skill_dir>/references/source-handling.md` |
-| źródło opisuje błąd wymagający diagnozy albo plan zawiera wniosek, że błędu nie ma lub istniejący mechanizm już spełnia wymaganie | `<skill_dir>/references/defect-planning.md` |
+| naprawa dotyczy naruszenia niezmiennika lub kontroli dostępu, źródło opisuje błąd wymagający diagnozy albo plan zawiera wniosek, że błędu nie ma lub istniejący mechanizm już spełnia wymaganie | `<skill_dir>/references/defect-planning.md` |
 | istniejący plan jest wznawiany, wymaga punktowej edycji lub zmiany wymagań ukończonego WP | `<skill_dir>/references/plan-revision.md` |
 | użytkownik zleca publikację albo trzeba odświeżyć istniejącą publikację | `<skill_dir>/references/publication.md` |
 | routing nadrzędnego workflow i guard wyboru skilla | `<skills_root>/_shared/references/skill-routing-policy.md` |
 | canonical lifecycle repository-context i macierz broad vs targeted | `<skills_root>/_shared/references/repository-context.md` |
 | kontrakt kontekstu między agentami | `<skills_root>/_shared/references/context-subagent-contract.md` |
 | punkt źródła dotyczy nawigacji, interakcji, wyboru obiektu, komunikatu albo akcji o istotnych skutkach dla użytkownika | `<skills_root>/_shared/references/user-facing-behavior-assessment.md` |
+| źródło lub komentarze zawierają pytania o decyzje w zadaniu albo trzeba ustalić granicę współpracy modułów, w tym użycie wspólnego typu, poszerzenie portu lub przeniesienie odpowiedzialności, choćby tylko w zakresie lub kryteriach WP | `<skill_dir>/references/decision-clarification.md` — granice rozwiązania i pytania źródła |
 | agent ma pytania blokujące lub zapisuje odpowiedzi użytkownika | `<skill_dir>/references/decision-clarification.md` — rundy i zapis odpowiedzi |
 | zadanie zmienia pojęcia domenowe, ich cykl życia, relacje lub granice odpowiedzialności albo ujawnia sprzeczne znaczenia | `<skill_dir>/references/decision-clarification.md` — kontrola pojęć |
-| rozstrzygnięcie dotyczy wspólnego pojęcia domenowego albo ma długotrwałe skutki architektoniczne | `<skill_dir>/references/decision-clarification.md` — wybór miejsca utrwalenia |
+| zmiana może wpłynąć na aktualność opisów lub decyzji, dotyczy wspólnego pojęcia domenowego albo ma długotrwałe skutki architektoniczne | `<skill_dir>/references/decision-clarification.md` — aktualność opisów i wybór miejsca utrwalenia |
 | zasady współpracy i wykonania technicznego | `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` |
 | checklisty jakości | `<skills_root>/_shared/references/runtime-quality-procedures.md` |
 | odrębna faza read-only review planu | `$code-review` (`<skills_root>/code-review/SKILL.md`) |
@@ -229,7 +230,9 @@ o intencję, której źródła nie rozstrzygają, pytaj użytkownika.
    routingu dla `<skill_dir>/references/decision-clarification.md`.
 5. Nie importuj odpowiedzi ani akceptacji z artefaktów v1.
 
-Każdy punkt źródła przypisz do WP. Jeśli evidence wskazuje, że punkt trzeba
+Każdy punkt merytoryczny źródła przypisz do WP. Przy sprawdzaniu `Source coverage`
+zastosuj także warunek „granice rozwiązania i pytania źródła” z tabeli routingu.
+Jeśli evidence wskazuje, że punkt trzeba
 materialnie zmienić albo wykluczyć, nie rozstrzygaj tego samodzielnie: zadaj
 pytanie użytkownikowi. Dopiero odpowiedź pozwala zapisać uzasadnione wykluczenie.
 

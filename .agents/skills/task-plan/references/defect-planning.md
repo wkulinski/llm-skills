@@ -1,6 +1,6 @@
 # Ocena zgłoszonego błędu
 
-Czytaj, gdy źródło opisuje błąd wymagający diagnozy albo przed wnioskiem,
+Czytaj przy naprawie naruszenia niezmiennika lub kontroli dostępu, gdy źródło opisuje błąd wymagający diagnozy albo przed wnioskiem,
 że błędu nie ma lub istniejący mechanizm już spełnia wymaganie.
 
 Przyczynę uznaj za potwierdzoną dopiero wtedy, gdy wyjaśnia objaw w brzmieniu
@@ -20,3 +20,14 @@ mechanizm już spełnia wymaganie:
   uznał za błędny, wniosek o poprawnym działaniu jest nieuprawniony;
 - nie zastępuj objawu własnym kryterium poprawności; jeżeli źródło nie określa,
   na czym polega błąd, zadaj pytanie `[open]`.
+
+## Inne operacje objęte tą samą regułą
+
+Przy naruszeniu niezmiennika lub kontroli dostępu ustal z treści reguły,
+które operacje w module właściciela muszą jej przestrzegać. Uwzględnij też
+inne sposoby pobierania zasobu. Dla każdej operacji prześledź warunek wejścia,
+miejsce egzekwowania reguły i rzeczywisty skutek zapisu. Inny odczyt może już
+zapewniać ochronę. Dodatkowe naruszenie pokaż na konkretnym przebiegu z dowodem
+w kodzie i skutkiem dla użytkownika. Jeśli naprawa wykracza poza zlecenie,
+zgłoś ją użytkownikowi osobno lub zapytaj o rozszerzenie. Bez zgody pozostaw
+ją poza WP.

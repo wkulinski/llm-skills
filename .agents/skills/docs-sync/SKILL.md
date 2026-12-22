@@ -101,6 +101,12 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
    - czy nie ma sprzeczności lub przestarzałych fragmentów.
 4. (Faza domenowa) Dla każdego dotkniętego modułu:
    - znajdź README dokumentacji modułu przez `MODULE_DOCS_GLOB` (z pomocą `MODULE_INDEX_DOC`) i porównaj z realnymi zmianami w module,
+   - porównaj sens twierdzeń w README i powiązanych decyzjach z działaniem
+     zmienionego kodu. Sprawdź, czy spełnił się warunek przywrócenia mechanizmu.
+     W granicach zgody popraw każde nieaktualne miejsce, zachowując dawną
+     przyczynę decyzji i wyjaśniając, co obowiązuje teraz i dlaczego.
+     Dla każdego miejsca poza zakresem edycji podaj w raporcie ścieżkę,
+     rozbieżność i potrzebną zmianę,
    - jeśli threshold kompletności jest spełniony: doprowadź README modułu do minimalnego progu kompletności (Zakres/entrypointy/model/TODO),
    - jeśli zmiana jest mała: dopisz tylko to, co konieczne, aby README mówiło prawdę.
 5. (Faza domenowa) Zweryfikuj indeks modułów:

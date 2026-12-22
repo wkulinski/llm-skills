@@ -61,7 +61,7 @@ For a `plan` target, also read the relevant `$task-plan` contract
 (`<skills_root>/task-plan/SKILL.md` and
 `<skills_root>/_shared/references/task-plan-contract.md`) and only the
 repository documentation needed to verify ownership, boundaries, dependencies,
-paths, or acceptance checks claimed by the plan. Do not turn plan review into a
+paths, or acceptance checks relevant to the change. Do not turn plan review into a
 second full implementation discovery pass.
 
 This limit does not excuse checking critical assumptions. An assumption is
@@ -73,6 +73,18 @@ or dependencies, public behavior, or acceptance criteria. For each such claim:
   consumer or alternate entrypoint when the claim crosses that boundary;
 - compare that trace with the proposed WP and verification; record paths/symbols
   and the conclusion, or the exact missing evidence and its consequence.
+
+Check boundary choices even when they appear only in WP scope or acceptance
+criteria. Independently follow the consumer's `docs_map` through the module
+index and overview to relevant decisions, including those the author omitted.
+Compare the proposed design with the owner code and current consumers. If the
+boundary is unclear, sources disagree or an operation was removed or narrowed,
+check the relevant contract or directory history and test the original reason
+against current use. Distinguish prohibitions, limits and requirements. Accept
+a shared type when the contract requires it. Check which existing statements
+would become stale, including decisions whose conditions for reinstating a
+mechanism would be met. Report contradictions or material gaps with their
+evidence and impact in the existing review.
 
 For example, a claim that shared validation covers all writes requires checking
 the form, import and background entrypoints that can reach the write, rather than
@@ -107,7 +119,12 @@ contract (`<skills_root>/_shared/references/task-plan-contract.md`, procedure ow
 - `Source and objective` states the requested outcome, and `Source assessment` separates the actual requested outcome, symptoms, constraints, and verified versus unverified claims;
 - when the domain check required by `$task-plan` applies, material term meanings and boundary scenarios are resolved by evidence or explicit decisions, and their consequences agree across WP scope and acceptance criteria; an invented scenario alone is not a source requirement;
 - durable domain or architectural knowledge follows `$task-plan`'s documentation selection criteria: existing decisions are referenced rather than duplicated, and necessary documentation work has a target meaning, path, and observable acceptance result in the appropriate WP, within the agreed scope;
-- every source point is mapped to a WP or has a justified `excluded` decision;
+- map substantive source points to WPs or justified `excluded` decisions. Trace
+  decision questions from the request and comments through later replies.
+  Check what the contract or confirmed answer actually settles. Respect that
+  answer and flag any remaining user choice the author silently closed, even
+  in a numbered decision. A request solely for supporting material such as
+  logs needs no WP mapping;
 - `Scope`, ownership, boundaries, dependencies, and WP order are consistent;
 - `confirmed paths`, `candidate paths`, and `discovery debt` are kept distinct;
 - `Direction, simplicity and consistency` names the existing mechanism, simpler alternatives, minimality, and ownership rather than asserting them generically;

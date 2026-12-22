@@ -53,7 +53,7 @@ describe("full plan-review coverage contract", () => {
 
 describe("plan-review evaluation fixture isolation and scoring", () => {
     const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
-    it("prepares ten reviewer roots without oracle or sibling inputs and refuses overwriting", () => {
+    it("prepares fourteen reviewer roots without oracle or sibling inputs and refuses overwriting", () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), "plan-review-eval-"));
         try {
             const skills = path.join(root, "skills");
@@ -64,9 +64,28 @@ describe("plan-review evaluation fixture isolation and scoring", () => {
             const options = {output: path.join(root, "run"), skillsRoot: skills, label: "candidate",
                 profile: {harness: "codex", model: "test-model", thinking: "high", mode: "read-only"}};
             const run = prepareEvaluation(options);
-            expect(run.cases).toHaveLength(10);
-            expect(cases.filter(row => row.expected.length === 0)).toHaveLength(3);
+            expect(run.cases).toHaveLength(14);
+            expect(cases.filter(row => row.expected.length === 0)).toHaveLength(4);
             for (const [index, item] of run.cases.entries()) {
+                const {files, expected, assessment} = cases[index];
+                const rules = fs.readFileSync(path.join(item.root, "AGENTS.md"), "utf8");
+                if (index < 10) {
+                    expect(rules).toContain("Read-only review.");
+                } else {
+                    expect(rules).toContain("MODULE_INDEX_DOC: docs/modules/README.md");
+                    expect(files["docs/modules/orders/README.md"]).toContain("../../decisions/07.md");
+                    expect(files["docs/decisions/07.md"]).toBeTruthy();
+                }
+                const inputs = ["source.md", "review-plan.md", "prompt.md", ...Object.keys(files)];
+                inputs.forEach(name => {
+                    const content = fs.readFileSync(path.join(item.root, name), "utf8");
+                    if (Object.hasOwn(files, name)) {
+                        expect(content).toBe(files[name]);
+                    }
+                    for (const hint of [...expected.map(defect => defect.id), ...(assessment ?? [])]) {
+                        expect(content).not.toContain(hint);
+                    }
+                });
                 expect(item.id).toBe(cases[index].id);
                 expect(path.basename(item.root)).toMatch(/^case-\d{2}$/);
                 expect(fs.readFileSync(path.join(item.root, "source.md"), "utf8")).toBe(cases[index].source + "\n");
@@ -92,8 +111,8 @@ describe("plan-review evaluation fixture isolation and scoring", () => {
                     findings: findings.map(finding => ({report_id: finding.id, classification: "expected",
                         expected_ids: fixture.expected.map(item => item.id), reason: "Matched concrete failure mode and source evidence."}))};
             });
-            expect(scoreEvaluation(run, annotations)).toMatchObject({detected: 7, expected: 7, recall: 1,
-                false_positives: 0, elapsed_seconds: 100, cost_usd: null});
+            expect(scoreEvaluation(run, annotations)).toMatchObject({detected: 10, expected: 10, recall: 1,
+                false_positives: 0, elapsed_seconds: 140, cost_usd: null});
             const control = annotations.find(row => row.case_id === "valid-control");
             const bytes = JSON.stringify({payload: {findings: [{id: "F1"}]}});
             fs.writeFileSync(control.report_path, bytes);
