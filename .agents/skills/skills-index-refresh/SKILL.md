@@ -54,15 +54,28 @@ katalogów lub zmianą indeksu zakończ wszystkie poniższe kontrole.
    `--paths` lub niepoprawnym wyniku zgłoś przyczynę i przerwij bez zapisu.
    Nie przechodź na listę samych nazw ani na sam Git. Nie odczytuj samodzielnie
    zawartości manifestu ani lockfile, nie instaluj zależności i nie synchronizuj.
-2. **Git.** Dla każdego pliku `SKILL.md` w bezpośrednim podkatalogu katalogu
-   skilli projektu wykonaj `git check-ignore -q -- "$plik"` z jego ścieżką
-   względem projektu. Kod 1 kwalifikuje plik, także nowy i jeszcze nieśledzony.
-   Kod 0 oznacza plik ignorowany. Przy innym kodzie przerwij bez zmian
-   i zgłoś błąd. Nie używaj `--no-index`, aby zachować pliki śledzone.
-3. **Połącz wyniki.** Zachowaj pliki zakwalifikowane przez Git. Ignorowany
-   plik uwzględnij wyłącznie wtedy, gdy jego dokładna ścieżka w skanowanym
-   katalogu występuje w `paths` LSM i pole `name` w nagłówku zgadza się
-   z nazwą tego samego wpisu. Nie wyprowadzaj ścieżki z nazwy. Nie korzystaj
+2. **Git.** Najpierw sprawdź, czy katalog skilli projektu (np. `./.agents/skills`)
+   lub któryś z jego katalogów nadrzędnych wewnątrz projektu jest dowiązaniem
+   symbolicznym. Jeśli tak, pomiń kontrolę Git dla całego tego drzewa i wybierz
+   wyłącznie definicje potwierdzone przez LSM w punkcie 3. Wynik kontroli
+   wspólnego dowiązania nie określa przynależności poszczególnych skilli.
+
+   W pozostałych przypadkach dla każdego skilla wykonaj
+   `git check-ignore -q -- "$sciezka"` ze ścieżką względem projektu:
+   - dla zwykłego katalogu skilla sprawdź plik `SKILL.md`,
+   - dla dowiązania do katalogu pojedynczego skilla sprawdź samo dowiązanie
+     (np. `.agents/skills/qa-run`), bez końcowego ukośnika i bez `/SKILL.md`.
+
+   Kod 1 kwalifikuje definicję, także nową i jeszcze nieśledzoną. Kod 0 oznacza
+   definicję ignorowaną. Przy innym kodzie przerwij bez zmian i zgłoś błąd.
+   Nie używaj `--no-index`, aby zachować pliki śledzone.
+3. **Połącz wyniki.** Zachowaj definicje zakwalifikowane przez Git. Dla każdej
+   pozostałej definicji (ignorowanej lub pod wspólnym dowiązaniem) wymagaj
+   potwierdzenia przez LSM. Pełna ścieżka pliku względem projektu
+   (np. `.agents/skills/qa-run/SKILL.md`, bez rozwijania dowiązań) musi wystąpić
+   w `paths`, a pole `name` w nagłówku musi odpowiadać nazwie tego samego wpisu
+   LSM. Pusta lista LSM nie potwierdza żadnej definicji.
+   Nie wyprowadzaj ścieżki z nazwy. Nie korzystaj
    z opisów ani triggerów prywatnych plików o tej samej nazwie.
 4. **Braki i konflikty.** Dla każdej nazwy LSM sprawdź wskazaną definicję
    w katalogu projektu. Gdy brakuje ścieżki lub pliku, nazwa się nie zgadza
