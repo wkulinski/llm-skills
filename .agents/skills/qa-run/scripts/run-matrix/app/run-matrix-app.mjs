@@ -19,7 +19,7 @@ import {normalizeCommands} from "../config/normalizer.mjs";
 import {CommandExecutor, runSectionCommands} from "../execution/command-executor.mjs";
 import {resolveToolExecutable} from "../execution/tool-resolver.mjs";
 import {contextSafeText} from "../reporting/context-safety.mjs";
-import {detectActiveSections} from "../patterns/section-activation.mjs";
+import {detectActiveSections, sectionMatch} from "../patterns/section-activation.mjs";
 import {
     printConfigNotices,
     printDetectedChanges,
@@ -76,6 +76,12 @@ export class RunMatrixApp {
         enforceRerunReasonOrExit(cli);
 
         const repoRoot = getRepoRootOrExit();
+        if (cli.dryRun) {
+            const config = loadConfigOrExit(repoRoot, cli.configPath, {readOnly: true});
+            printDryRun(config, cli);
+            return;
+        }
+
         const config = cli.snapshotOnly ? null : loadConfigOrExit(repoRoot, cli.configPath);
         const currentState = collectWorkingTreeStateOrExit(repoRoot);
         const snapshotPaths = resolveSnapshotPaths(repoRoot, cli);
@@ -394,10 +400,35 @@ function resolveConfigPath(repoRoot, configPath) {
         : path.join(repoRoot, configPath);
 }
 
-function loadConfigOrExit(repoRoot, configPath) {
+function printDryRun(config, {files, json}) {
+    const sections = [];
+    let commandCount = 0;
+    for (const name of files.length ? config.sectionOrder : []) {
+        const reason = sectionMatch(config.sections[name], files, "full");
+        if (reason) {
+            const commands = normalizeCommands(config, name).map(({cmd}) => contextSafeText(cmd));
+            commandCount += commands.length;
+            sections.push({name, reason, commands});
+        }
+    }
+
+    if (json) {
+        console.log(JSON.stringify({valid: true, executed: 0, commandCount, sections}));
+        return;
+    }
+    console.log(`Matrix valid. Selected ${commandCount} command(s). QA not executed.`);
+    for (const {name, reason, commands} of sections) {
+        console.log(contextSafeText(`[${name}] ${reason.rule ?? `${reason.file} matches ${reason.pattern}`}`));
+        for (const command of commands) {
+            console.log(`  ${command}`);
+        }
+    }
+}
+
+function loadConfigOrExit(repoRoot, configPath, {readOnly = false} = {}) {
     const configAbsPath = resolveConfigPath(repoRoot, configPath);
     try {
-        const wasCreated = ensureConfig(configAbsPath, repoRoot);
+        const wasCreated = !readOnly && ensureConfig(configAbsPath, repoRoot);
         if (wasCreated) {
             console.log(`INFO: Config file not found. Copied default config template to: ${configAbsPath}`);
         }
@@ -446,6 +477,9 @@ function parseArgs(argv) {
     const args = [...argv];
     const result = {
         configPath: DEFAULT_CONFIG_REL_PATH,
+        dryRun: argv.includes("--dry-run"),
+        files: [],
+        json: false,
         deltaFromSnapshotPath: null,
         help: false,
         noCache: false,
@@ -467,6 +501,26 @@ function parseArgs(argv) {
         if (arg === "--config") {
             result.configPath = readRequiredArgValue(args, "--config");
             continue;
+        }
+
+        if (result.dryRun && arg === "--file") {
+            const file = path.posix.normalize(readRequiredArgValue(args, arg));
+            if (path.isAbsolute(file) || file === ".." || file.startsWith("../")) {
+                throw new Error("--file requires a repository-relative path.");
+            }
+            result.files.push(file);
+            continue;
+        }
+
+        if (result.dryRun) {
+            if (arg === "--dry-run") {
+                continue;
+            }
+            if (arg === "--json") {
+                result.json = true;
+                continue;
+            }
+            throw new Error(`Unexpected argument for --dry-run: ${arg}`);
         }
 
         if (arg === "--delta-from-snapshot") {
@@ -553,7 +607,7 @@ function validateScopeArgs(cli) {
 
 function readRequiredArgValue(args, flagName) {
     const value = args.shift();
-    if (value) {
+    if (value && value !== "--dry-run" && (flagName !== "--file" || !value.startsWith("--"))) {
         return value;
     }
 
@@ -565,6 +619,9 @@ function printHelp() {
 
 Options:
   --config <path>                Use custom matrix JSON config.
+  --dry-run                      Validate an existing matrix without running QA or writing files.
+  --file <path>                  Simulate a full run for this repo-relative path (repeatable, --dry-run only).
+  --json                         Print dry-run results as JSON (--dry-run only).
   --rerun-reason <reason>        Rerun intent: initial | post-fix-delta | review-fix-delta | failed-tests | full-final-pass.
   --session <path>               Persist deterministic QA session ledger.
   --rerun-reason failed-tests     Retry recorded failed tests, then resume skipped checks (--session required).
