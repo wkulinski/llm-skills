@@ -92,6 +92,39 @@ describe("matrix dry run", () => {
         }
     });
 
+    it("rejects repeated section names without changing normal QA ordering", () => {
+        const config = example();
+        config.sectionOrder.push(" PHP_CHANGED ");
+        const result = runMatrix(config, ["--dry-run", "--json"]);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain("sectionOrder[3]");
+        expect(result.stderr).toContain("PHP_CHANGED");
+        expect(parseTestConfig(config).sectionOrder).toEqual(example().sectionOrder);
+    });
+
+    it("rejects an empty runOn even when the section does not match the preview", () => {
+        const config = example();
+        config.sections.PHP_CHANGED.runOn = [];
+        const result = runMatrix(config, ["--dry-run", "--file", matrix]);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain("sections.PHP_CHANGED.runOn");
+        expect(parseTestConfig(config).sections.PHP_CHANGED.runOn).toEqual([]);
+        config.sections.PHP_CHANGED.runOn = ["rerun"];
+        expect(preview(config, [php]).commandCount).toBe(0);
+    });
+
+    it.each([
+        [{}, "requires runner"],
+        [{runner: "missing", report: "report.json", format: "vitest-json"}, "unknown targetedTests runner: missing"],
+    ])("locates testRetry errors at the original command index: %j", (testRetry, reason) => {
+        const config = example();
+        config.sections.PHP_CHANGED.commands = ["", {cmd: "test", testRetry}];
+        const result = runMatrix(config, ["--dry-run"]);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain("sections.PHP_CHANGED.commands[1].testRetry");
+        expect(result.stderr).toContain(reason);
+    });
+
     it.each([
         [{sections: []}, "sections"],
         [{sectionOrder: ["PHP"], sections: {PHP: section("@missing", [])}}, "sections.PHP.patterns"],

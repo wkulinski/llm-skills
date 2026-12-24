@@ -156,8 +156,12 @@ node <skill_dir>/scripts/run-matrix.mjs --dry-run --file src/Order.php --json |
 Raport podaje pierwsze dopasowanie ścieżki i rozwiniętego wzorca lub regułę
 specjalną (`reason`), komendy w kolejności macierzy i ich liczbę (`commandCount`),
 również zero. Podejrzane komendy mogą zostać ukryte przez filtr sekretów.
-Brak pliku macierzy lub błąd konfiguracji daje kod 2. Można wskazać inną
-macierz przez `--config`. Tryb nie tworzy szablonu, sesji ani artefaktów QA.
+Brak pliku macierzy lub błąd konfiguracji daje kod 2. `--dry-run` odrzuca
+też powtórzone nazwy w `sectionOrder` i puste `runOn`, nawet w sekcjach
+bez dopasowania. Zwykłe QA nadal pomija powtórzenia i sekcje bez trybu.
+Błąd `testRetry` wskazuje sekcję i indeks komendy w pliku, liczony od zera.
+Inną macierz wskaż przez `--config`. Tryb nie tworzy szablonu, sesji ani
+artefaktów QA.
 Wynik `valid: true` i `executed: 0` potwierdza tylko poprawność konfiguracji.
 Działanie zmienionej komendy sprawdź przez jej rzeczywiste wykonanie.
 

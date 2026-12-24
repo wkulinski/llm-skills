@@ -15,7 +15,7 @@ import {
 } from "../change-detection/working-tree.mjs";
 import {DEFAULT_CONFIG_REL_PATH, ensureConfig, loadConfig} from "../config/loader.mjs";
 import {collectConfigNotices} from "../config/notices.mjs";
-import {normalizeCommands} from "../config/normalizer.mjs";
+import {normalizeCommands, validateDryRunConfig} from "../config/normalizer.mjs";
 import {CommandExecutor, runSectionCommands} from "../execution/command-executor.mjs";
 import {resolveToolExecutable} from "../execution/tool-resolver.mjs";
 import {contextSafeText} from "../reporting/context-safety.mjs";
@@ -432,7 +432,11 @@ function loadConfigOrExit(repoRoot, configPath, {readOnly = false} = {}) {
         if (wasCreated) {
             console.log(`INFO: Config file not found. Copied default config template to: ${configAbsPath}`);
         }
-        return loadConfig(configAbsPath);
+        const config = loadConfig(configAbsPath);
+        if (readOnly) {
+            validateDryRunConfig(config);
+        }
+        return config;
     } catch (error) {
         console.error(`ERROR: ${error.message}`);
         process.exit(2);
