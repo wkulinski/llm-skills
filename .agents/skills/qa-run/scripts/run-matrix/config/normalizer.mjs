@@ -48,7 +48,8 @@ function normalizeConfig(config) {
     for (const section of Object.values(sections)) {
         for (const command of section.commands) {
             if (command.testRetry && !targetedTests[command.testRetry.runner]) {
-                throw new Error(`testRetry references unknown targetedTests runner: ${command.testRetry.runner}`);
+                const field = testRetryPath(section.name, command.sourceIndex);
+                throw new Error(`${field} references unknown targetedTests runner: ${command.testRetry.runner}`);
             }
         }
     }
@@ -61,6 +62,24 @@ function normalizeConfig(config) {
         sections,
         targetedTests,
     };
+}
+
+// Normal QA tolerates repeated names and disabled sections in existing matrices.
+function validateDryRunConfig({raw, sections}) {
+    const seen = new Set();
+    for (const [index, entry] of raw.sectionOrder.entries()) {
+        const name = entry.trim();
+        if (!name) {
+            continue;
+        }
+        if (seen.has(name)) {
+            throw new Error(`sectionOrder[${index}] repeats section "${name}".`);
+        }
+        seen.add(name);
+        if (sections[name].runOn.length === 0) {
+            throw new Error(`sections.${name}.runOn must include "full" or "rerun".`);
+        }
+    }
 }
 
 function normalizeSections(config, outputDefaults, patternSets) {
@@ -271,6 +290,10 @@ function normalizeCommands(config, sectionName) {
     return section.commands;
 }
 
+function testRetryPath(sectionName, sourceIndex) {
+    return `sections.${sectionName}.commands[${sourceIndex}].testRetry`;
+}
+
 function normalizeSectionCommandList(sectionName, value, sectionOutput) {
     if (!Array.isArray(value)) {
         throw new Error(`Config section "${sectionName}" must be an array of command strings/objects.`);
@@ -278,32 +301,20 @@ function normalizeSectionCommandList(sectionName, value, sectionOutput) {
 
     const commands = [];
     for (const [sourceIndex, entry] of value.entries()) {
-        if (typeof entry === "string") {
-            const trimmed = entry.trim();
-            pushNonEmptyCommand(commands, sectionName, trimmed, sectionOutput, sourceIndex);
+        if (typeof entry === "string" && !entry.trim()) {
             continue;
         }
 
+        const command = typeof entry === "string" ? {cmd: entry} : entry;
         commands.push({
-            ...normalizeCommandObject(sectionName, entry, sectionOutput),
+            ...normalizeCommandObject(sectionName, command, sectionOutput, sourceIndex),
             sourceIndex,
         });
     }
     return commands;
 }
 
-function pushNonEmptyCommand(commands, sectionName, command, sectionOutput, sourceIndex) {
-    if (command.length === 0) {
-        return;
-    }
-
-    commands.push({
-        ...normalizeCommandObject(sectionName, {cmd: command}, sectionOutput),
-        sourceIndex,
-    });
-}
-
-function normalizeCommandObject(sectionName, entry, sectionOutput) {
+function normalizeCommandObject(sectionName, entry, sectionOutput, sourceIndex) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         throw new Error(`Config section "${sectionName}" command must be a string or object.`);
     }
@@ -320,7 +331,9 @@ function normalizeCommandObject(sectionName, entry, sectionOutput) {
 
     return {
         cmd: command,
-        ...(entry.testRetry === void 0 ? {} : {testRetry: normalizeTestRetry(entry.testRetry)}),
+        ...(entry.testRetry === void 0 ? {} : {
+            testRetry: normalizeTestRetry(entry.testRetry, testRetryPath(sectionName, sourceIndex)),
+        }),
         output: normalizeEntryOutput(`section "${sectionName}" command`, entry, sectionOutput),
     };
 }
@@ -493,4 +506,5 @@ export {
     normalizeConfig,
     normalizeOutputConfig,
     parseConfig,
+    validateDryRunConfig,
 };

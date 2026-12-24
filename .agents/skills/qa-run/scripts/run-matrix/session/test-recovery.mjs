@@ -5,7 +5,7 @@ import {parseJunitTestCases} from "../parsers/codeception-junit.mjs";
 import {buildScopedPlan} from "../selection/scoped-selection.mjs";
 import {hashJson} from "../shared/hashing.mjs";
 
-export function normalizeTestRetry(value) {
+export function normalizeTestRetry(value, field = "testRetry") {
     if (value === void 0) {
         return void 0;
     }
@@ -15,7 +15,7 @@ export function normalizeTestRetry(value) {
         || typeof value.report !== "string" || !value.report.trim()
         || path.isAbsolute(value.report) || value.report.split(/[\\/]/).includes("..")
         || !["codeception-junit", "vitest-json"].includes(value.format)) {
-        throw new Error("testRetry requires runner, repo-relative report and format (codeception-junit or vitest-json).");
+        throw new Error(`${field} requires runner, repo-relative report and format (codeception-junit or vitest-json).`);
     }
     return {...value};
 }
