@@ -21,6 +21,88 @@ afterEach(() => {
     }
 });
 
+describe("matrix dry run", () => {
+    const matrix = ".agents/config/qa-run.matrix.json";
+    const php = "src/Order.php";
+    const section = (pattern, commands) => ({
+        patterns: [pattern], commands, runOn: ["full"], requiresFinalFullPass: false,
+    });
+
+    function example() {
+        return {
+            patternSets: {"project-php-checks": ["@php-safe"]},
+            sectionOrder: ["QA_CONFIG_CHANGED", "PHP_CHANGED", "JS_TS_CHANGED"],
+            sections: {
+                QA_CONFIG_CHANGED: section(matrix, ["node runner.mjs --dry-run"]),
+                PHP_CHANGED: section("@project-php-checks", [{cmd: "vendor/bin/phpstan analyse"}, "vendor/bin/phpunit"]),
+                JS_TS_CHANGED: section("@js-ts-safe", ["npm test"]),
+            },
+        };
+    }
+
+    function preview(config, files) {
+        const result = runMatrix(config, ["--dry-run", "--json", ...files.flatMap(file => ["--file", file])]);
+        expect(result.status, result.stderr).toBe(0);
+        return JSON.parse(result.stdout);
+    }
+
+    it.each([
+        [[matrix], ["QA_CONFIG_CHANGED"]],
+        [[php], ["PHP_CHANGED"]],
+        [["assets/app.ts"], ["JS_TS_CHANGED"]],
+        [[matrix, php, "app.js"], ["QA_CONFIG_CHANGED", "PHP_CHANGED", "JS_TS_CHANGED"]],
+        [["README.md"], []],
+    ])("selects only the requested full-run sections for %j", (files, expected) => {
+        const config = example();
+        const report = preview(config, files);
+        expect(report.sections.map(({name}) => name)).toEqual(expected);
+        expect(report.commandCount).toBe(expected.flatMap(name => config.sections[name].commands).length);
+        expect(report.executed).toBe(0);
+    });
+
+    it("respects explicit matrix triggers and exposes removal of a required command", () => {
+        const config = example();
+        config.patternSets["project-php-checks"].push(matrix);
+        expect(preview(config, [matrix]).sections.map(({name}) => name)).toEqual(["QA_CONFIG_CHANGED", "PHP_CHANGED"]);
+        const [before] = preview(config, [php]).sections;
+        expect(before.reason).toEqual({file: php, pattern: "**/*.php"});
+        expect(before.commands).toContain("vendor/bin/phpstan analyse");
+        config.sections.PHP_CHANGED.commands.shift();
+        expect(preview(config, [php]).sections[0].commands).toEqual(["vendor/bin/phpunit"]);
+    });
+
+    it("never initializes a matrix, executes commands or writes QA state", () => {
+        const {root, matrix: configPath, run} = matrixConsumer();
+        expect(run("--dry-run").status).toBe(2);
+        expect(existsSync(configPath)).toBe(false);
+        mkdirSync(path.dirname(configPath), {recursive: true});
+        const config = example();
+        config.sectionOrder.push("ALWAYS_FULL", "ALWAYS_ON_RERUN");
+        config.sections.ALWAYS_FULL = section("*", ["touch executed"]);
+        config.sections.ALWAYS_ON_RERUN = {...section("*", ["touch rerun"]), runOn: ["rerun"]};
+        writeFileSync(configPath, JSON.stringify(config));
+        const validation = run("--dry-run");
+        expect(validation.status).toBe(0);
+        expect(validation.stdout).toContain("Selected 0 command(s). QA not executed.");
+        const result = run("--dry-run", "--file", matrix, "--json");
+        expect(JSON.parse(result.stdout).sections.map(({name}) => name)).toEqual(["QA_CONFIG_CHANGED", "ALWAYS_FULL"]);
+        expect(run("--dry-run", "--snapshot-write", "snapshot.json").status).toBe(2);
+        for (const file of ["executed", "rerun", "snapshot.json", "var"]) {
+            expect(existsSync(path.join(root, file))).toBe(false);
+        }
+    });
+
+    it.each([
+        [{sections: []}, "sections"],
+        [{sectionOrder: ["PHP"], sections: {PHP: section("@missing", [])}}, "sections.PHP.patterns"],
+        [{...example(), patternSets: {a: ["@b"], b: ["@a"]}}, "@a -> @b -> @a"],
+    ])("locates invalid configuration without selecting files: %j", (config, location) => {
+        const result = runMatrix(config, ["--dry-run"]);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain(location);
+    });
+});
+
 describe("run-matrix output contract", () => {
     it("keeps parseConfig re-exported from the CLI entrypoint", () => {
         expect(runnerModule).toHaveProperty("parseConfig", parseConfigFromNormalizer);
@@ -1013,7 +1095,7 @@ function matrixConsumer() {
     return {
         root,
         matrix: path.join(root, ".agents/config/qa-run.matrix.json"),
-        run: () => spawnSync(process.execPath, [runnerPath, "--rerun-reason", "initial"], {cwd: root, encoding: "utf8"}),
+        run: (...args) => spawnSync(process.execPath, [runnerPath, ...args], {cwd: root, encoding: "utf8"}),
     };
 }
 

@@ -114,7 +114,12 @@ function normalizeSectionConfig(sectionName, value, outputDefaults, patternSets)
         ...normalizeOutputConfig(`section "${sectionName}" output`, value.output ?? {}),
     };
     const patterns = normalizeStringList(sectionName, "patterns", value.patterns);
-    const resolvedPatterns = resolvePatternEntries(patterns, patternSets);
+    let resolvedPatterns;
+    try {
+        resolvedPatterns = resolvePatternEntries(patterns, patternSets);
+    } catch (error) {
+        throw new Error(`sections.${sectionName}.patterns: ${error.message}`);
+    }
 
     return {
         cache: normalizeSectionCacheConfig(sectionName, value.cache, resolvedPatterns),

@@ -68,7 +68,7 @@ Opcjonalnie przekazuj sesję:
 - `--session <ścieżka>` zapisuje ledger QA: hash matrixa, ostatni przebieg (zakres, wybór, status, hashe stanu przed i po wykonaniu, `evidenceCurrent`), ostatni full pass i `pendingFinalFullPass`.
 - `lastFullPass` powstaje tylko po udanym przebiegu `scope=full` i `mode=full`, gdy working tree nie zmienił się w trakcie kontroli. Zaległość `pendingFinalFullPass` czyści taki przebieg `full-final-pass` albo jego zakończenie przez `failed-tests` po błędach testów.
 
-Każdy przebieg zapisuje artefakty w `CACHE_PATH/qa-run/<run-id>/` (domyślnie `var/agent/cache/qa-run/<run-id>/`):
+Każdy przebieg QA zapisuje artefakty w `CACHE_PATH/qa-run/<run-id>/` (domyślnie `var/agent/cache/qa-run/<run-id>/`):
 - `summary.json`: maszynowy wynik przebiegu, status komend, ścieżki logów i skróty błędów,
 - `summary.txt`: zwięzłe streszczenie dla człowieka,
 - `commands/*.stdout.log` i `commands/*.stderr.log`: pełne logi komend.
@@ -93,6 +93,74 @@ Dozwolone `--rerun-reason`:
   - bez `--delta-from-snapshot`.
 
 Niepoprawna kombinacja flag jest błędem procedury.
+
+## Sprawdzenie macierzy bez wykonywania QA
+
+Uruchom w katalogu głównym projektu. Samo `--dry-run` sprawdza istniejącą
+macierz. Dodaj `--file` dla każdej przykładowej ścieżki, aby zobaczyć wybór
+sekcji dla pełnego przebiegu. Pliki nie muszą istnieć. Runner uwzględnia
+wyłącznie podane ścieżki i traktuje je jako widoczne dla Git.
+
+```bash
+node <skill_dir>/scripts/run-matrix.mjs --dry-run
+node <skill_dir>/scripts/run-matrix.mjs --dry-run --file .agents/config/qa-run.matrix.json
+node <skill_dir>/scripts/run-matrix.mjs --dry-run --file src/Order.php --file assets/app.ts
+```
+
+W przykładowej macierzy poniżej zmiana samej macierzy wybiera wyłącznie
+`QA_CONFIG_CHANGED`. Zmiana PHP i TypeScript wybiera `PHP_CHANGED` i
+`JS_TS_CHANGED`. Przy migracji zastąp `--help` przez `--dry-run` i usuń ścieżkę
+macierzy z `project-php-checks`, jeśli jej edycja nie powinna aktywować PHP.
+Pozostaw pozostałe zależności projektu. Jawne powiązanie nadal aktywuje PHP.
+Przed użyciem zastąp `<skill_dir>` rzeczywistą ścieżką instalacji skilla.
+
+```json
+{
+    "patternSets": {"project-php-checks": ["@php-safe"]},
+    "sectionOrder": ["QA_CONFIG_CHANGED", "PHP_CHANGED", "JS_TS_CHANGED"],
+    "sections": {
+        "QA_CONFIG_CHANGED": {
+            "patterns": [".agents/config/qa-run.matrix.json"],
+            "commands": ["node <skill_dir>/scripts/run-matrix.mjs --dry-run"],
+            "runOn": ["full", "rerun"],
+            "requiresFinalFullPass": false
+        },
+        "PHP_CHANGED": {
+            "patterns": ["@project-php-checks"],
+            "commands": ["vendor/bin/phpstan analyse", "vendor/bin/phpunit"],
+            "runOn": ["full", "rerun"],
+            "requiresFinalFullPass": false
+        },
+        "JS_TS_CHANGED": {
+            "patterns": ["@js-ts-safe"],
+            "commands": ["npm test"],
+            "runOn": ["full", "rerun"],
+            "requiresFinalFullPass": false
+        }
+    }
+}
+```
+
+Sama walidacja struktury nie wykrywa usunięcia poprawnej komendy. W CI
+porównaj wynik `--json` z oczekiwaniami projektu. Przykład dla Bash i jq
+zakończy się błędem przy nadmiarowej sekcji albo braku PHPStan.
+
+```bash
+set -eo pipefail
+node <skill_dir>/scripts/run-matrix.mjs --dry-run --file .agents/config/qa-run.matrix.json --json |
+    jq -e '[.sections[].name] == ["QA_CONFIG_CHANGED"]'
+node <skill_dir>/scripts/run-matrix.mjs --dry-run --file src/Order.php --json |
+    jq -e 'any(.sections[]; .name == "PHP_CHANGED" and (.commands | index("vendor/bin/phpstan analyse") != null))'
+```
+
+Raport podaje pierwsze dopasowanie ścieżki i rozwiniętego wzorca lub regułę
+specjalną (`reason`), komendy w kolejności macierzy i ich liczbę (`commandCount`),
+również zero. Podejrzane komendy mogą zostać ukryte przez filtr sekretów.
+Brak pliku macierzy lub błąd konfiguracji daje kod 2. Można wskazać inną
+macierz przez `--config`. Tryb nie tworzy szablonu, sesji ani artefaktów QA.
+Wynik `valid: true` i `executed: 0` potwierdza tylko poprawność konfiguracji.
+Działanie zmienionej komendy sprawdź przez jej rzeczywiste wykonanie.
+
 
 ## Zakresy `point` i `partial`
 Jawne wywołanie `$qa-run` bez zakresu oznacza pełne QA opisane niżej. Zakres ograniczony wybiera workflow albo użytkownik zgodnie z `<skills_root>/_shared/references/runtime-collaboration-guidelines.md` §5; ten skill go wykonuje, nie dobiera.
@@ -128,7 +196,7 @@ Runner używa istniejącej macierzy projektu. Gdy brakuje jej w domyślnej
 lokalizacji, a istnieje `./.agents/qa-run.matrix.json`, kończy pracę z kodem 2
 i wskazuje obie ścieżki. Przenieś dotychczasowy plik do nowej lokalizacji.
 
-Gdy brakuje obu plików, runner tworzy katalog i kopiuje
+Gdy brakuje obu plików, zwykły przebieg QA tworzy katalog i kopiuje
 `<skill_dir>/templates/qa-run.matrix.dist.json`. Brak szablonu jest błędem.
 Szablon zawiera `{"sectionOrder": [], "sections": {}}`. Taka macierz jest
 poprawna dla projektu bez automatycznych kontroli. Pełny przebieg zwraca
