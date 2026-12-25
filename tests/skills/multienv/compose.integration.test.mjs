@@ -7,11 +7,11 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, expect, it, vi} from "vitest";
-import {loadProjectConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
+import {normalizeConfiguration, loadProjectConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {git, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {git, projectRuntime, evidence} from "../../fixtures/multienv/project-runtime.mjs";
 
 const cli = fileURLToPath(new URL("../../../.agents/skills/multienv/scripts/cli.mjs", import.meta.url));
 const roots = [];
@@ -650,3 +650,92 @@ it("disconnects the approved peer by ID on the selected daemon after a failed TE
         expect(Object.keys(networks)).toHaveLength(own ? 0 : 1);
     }
 }, 30000);
+
+it("keeps generations and ownership on refusal, then invalidates immediately before exec", async () => {
+    const f = await privateRuntime();
+    const configuration = normalizeConfiguration({...f.declaration, commands: [
+        {id: "deps", operation: "devDependencies", mode: "service", service: "app", args: ["true"],
+            evidence: evidence([]), completion: "Installed.", resume: "Retry."},
+    ]});
+    const engine = createEngine(configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    const args = ["exec", "-T", "app", "--", "private", "--help", "--", "one two"];
+    const write = (options = {}) => engine.run("compose", "dev", args, {dependencyWrite: "deps", ...options});
+    const generation = path.join(f.worktree, "var/agent/dependency-evidence/deps.generation");
+    const ownership = path.join(f.worktree, "var/agent/dependency-ownership/success.json");
+    f.execute.mockClear();
+    expect((await write({dryRun: true})).preview).not.toMatch(/private|help|flock|one two/);
+    await expect(write()).rejects.toThrow(/DEV/);
+    await expect(write({dependencyWrite: "unknown"})).rejects.toThrow(/dependency write/);
+    await expect(engine.run("compose", "dev", args, {noWait: true})).rejects.toThrow(/requires/);
+    expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
+    expect(existsSync(generation)).toBe(false);
+    await f.engine.run("up", 7);
+    engine.modules.commands.invalidateDependencies(f.worktree, "deps");
+    const old = readFileSync(generation, "utf8");
+    writeFileSync(ownership, "previous");
+    const app = [...f.fake.containers.values()].find(item => item.Config.Labels["com.docker.compose.service"] === "app");
+    app.Config.WorkingDir = "/project";
+    const mount = {Type: "bind", Source: f.worktree, Destination: "/project", RW: false};
+    app.Mounts.push(mount);
+    for (const change of [{RW: false}, {RW: true, Source: "/other"}, {Source: f.worktree, Destination: "/other"}]) {
+        Object.assign(mount, change);
+        await expect(write()).rejects.toThrow(/writable worktree/);
+        expect(readFileSync(generation, "utf8")).toBe(old);
+        expect(readFileSync(ownership, "utf8")).toBe("previous");
+    }
+    mount.Destination = "/project";
+    const execute = f.execute.getMockImplementation();
+    const calls = [];
+    f.execute.mockImplementation((binary, argv, options) => {
+        if (argv.includes("private")) {
+            calls.push(argv);
+            expect(readFileSync(generation, "utf8")).not.toBe(old);
+            expect(existsSync(ownership)).toBe(false);
+            throw new Error("lost exec response");
+        }
+        return execute(binary, argv, options);
+    });
+    await expect(write()).rejects.toThrow("lost exec response");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(-4)).toEqual(args.slice(-4));
+    expect(readFileSync(generation, "utf8")).not.toBe(old);
+});
+
+it("resumes TEST only after admission and never forwards the manual request to activation", async () => {
+    const f = await privateRuntime();
+    const data = f.declaration;
+    data.ports.bindings.testDb = {offset: 1, kinds: ["test"]};
+    data.stack.kinds.test = {...data.stack.kinds.dev, composeFiles: {local: ["compose.test.yaml"]}};
+    data.database.expectedEnvironmentFiles.test = "expected.env";
+    data.database.kinds.test = data.database.kinds.dev;
+    data.commands = [{id: "assets", operation: "devDependencies", mode: "service", service: "app",
+        args: ["true"], completion: "Built.", resume: "Retry.", evidence: evidence([])}];
+    const engine = createEngine(normalizeConfiguration(data), {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    const write = kind => engine.run("compose", kind, ["run", "--rm", "app", "--", "manual-probe"], {dependencyWrite: "assets"});
+    const marker = path.join(f.worktree, "var/agent/dependency-evidence/assets.generation");
+    const calls = () => f.execute.mock.calls.filter(([, args]) => args.includes("manual-probe"));
+    f.execute.mockClear();
+    await expect(engine.run("compose", "test", ["--progress", "bogus", "exec", "app", "--", "private"],
+        {dependencyWrite: "assets"})).rejects.toThrow(/Invalid dependency write/);
+    expect(f.execute).not.toHaveBeenCalled();
+    await expect(write("test")).rejects.toThrow(/explicitly/);
+    expect(existsSync(marker)).toBe(false);
+    const original = f.fake.modelTransform;
+    f.fake.modelTransform = (model, args) => {
+        const rendered = original(model, args);
+        Object.assign(rendered.services.app, {working_dir: "/src", volumes: [{type: "bind", source: f.worktree, target: "/src"}]});
+        return rendered;
+    };
+    await engine.modules.registry.upsertEnvironment(engine.paths, {issue: 7, infrastructureAttempted: true,
+        activation: {mode: "test", stage: "intent"}});
+    await expect(write("test")).resolves.toMatchObject({code: 0});
+    expect(f.record().runtimeMode).toBe("test");
+    expect(calls()).toHaveLength(1);
+    const previous = readFileSync(marker, "utf8");
+    await expect(write("dev")).rejects.toThrow(/DEV/);
+    expect(readFileSync(marker, "utf8")).toBe(previous);
+    await engine.run("testStop", 7);
+    await expect(write("test")).resolves.toMatchObject({code: 0});
+    expect(calls()).toHaveLength(2);
+    expect(readFileSync(marker, "utf8")).not.toBe(previous);
+});

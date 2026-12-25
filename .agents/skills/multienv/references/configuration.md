@@ -372,13 +372,46 @@ aktualnego dowodu. Standardowy Composer dopuszcza `install --no-scripts` z
 Gotowość Composer obejmuje także `autoload_runtime.php`, gdy lock zawiera
 `symfony/runtime`; Yarn sprawdza oba pliki stanu instalacji.
 
-`writers` wymienia każde wejście zapisu raz. Biblioteka sprawdza jego delegację
+`writers` wymienia każde wejście zapisu raz. Biblioteka sprawdza delegację
+przez `--dependency-write` albo, dla dotychczasowych klientów, odwołania
 do publicznego `dependency-invalidate` i dostarczonego
 `multienv/assets/dependency-writer.sh`; zna bieżący protokół i odrzuca sprzeczny
 starszy znacznik, jeśli taki pozostał. Projekt nie deklaruje wersji ani kopii
 skryptu. Nie łącz `writers` z `evidenceDefaults.wrappers`. Brak zgodnej delegacji
 wyłącza ponowne użycie wyników. Blokady, generacje, unieważnienie i skrypt writera
 pozostają wspólne ze zwykłymi komendami.
+
+#### Ręczny zapis zależności
+
+W zarządzanym worktree v2 użyj etapu usługowego z dowodami. Oba przykłady
+zakładają etap `deps` przypisany do usługi `worker`. Dopasuj usługę, program
+oraz numery użytkownika i grupy do projektu.
+
+```bash
+multienv compose --env dev --dependency-write deps -- exec -T worker -- sh -c 'echo ready'
+multienv compose --env dev --dependency-write deps --no-wait -- run --rm --user 1000:1000 worker -- sh -c 'echo ready'
+```
+
+Pierwszy separator rozpoczyna argumenty Compose. Przed akcją wolno podać
+`--ansi`, `--progress` i `--parallel` z wartościami. Po akcji można dodać
+`-T` i `--user UID:GID`. Tylko `run` wymaga i przyjmuje `--rm`. Drugi separator
+rozpoczyna program, którego argumenty trafiają bez zmian do procesu.
+Dla `run` silnik ustawia punkt wejścia na `sh`. Podgląd `--dry-run` pomija
+program i skrypt ochronny. Sprawdź `capabilities.dependencyWrite === 1`
+w publicznym module przed delegacją.
+
+Silnik wymaga zapisywalnego montowania worktree w katalogu roboczym usługi.
+Sprawdza je w działającym kontenerze dla `exec` i w wybranym modelu dla `run`.
+Odmowa przed dopuszczeniem ręcznej operacji zachowuje poprzednie dowody.
+Dla `run` przygotuj lokalny obraz przed wywołaniem. Silnik sprawdza również
+wolumeny zadeklarowane przez obraz i wyłącza pobieranie przy uruchomieniu.
+Dozwolony start TEST może niezależnie przygotować zależności. Bezpośrednio
+przed przekazaniem programu silnik unieważnia etap, jego następców i dowód
+własności. Proces w kontenerze powtarza to pod blokadami `dependencies.lock`
+i `assets.lock`, trzymanymi do zakończenia programu. Opcja `--no-wait` wyłącza
+czekanie tylko na te dwie blokady. Po odmowie w kontenerze lub utracie odpowiedzi
+poprzedni sukces pozostaje nieważny. Dzierżawa issue jest współdzielona
+dla `exec` i wyłączna dla `run`.
 
 Publiczny moduł `multienv/scripts/installers.mjs` eksportuje `qualifyComposer`,
 `composerReady`, `qualifyYarn` i `yarnInputs`. Ostatnia funkcja przyjmuje kontekst

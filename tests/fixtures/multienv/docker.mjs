@@ -92,7 +92,7 @@ export function dockerProcess(configuration) {
     state.exec = async (command, args, options = {}) => {
         if (command !== "docker") { throw new Error(`Unexpected process: ${command}.`); }
         if (args[0] === "compose") { return compose(args, options); }
-        if (args[0] === "image") { return state.imagePresent ? result("[]") : result("", 1, "No such image"); }
+        if (args[0] === "image") { return state.imagePresent ? result(JSON.stringify([{Config: {Volumes: state.imageVolumes}}])) : result("", 1, "No such image"); }
         if (args[0] === "inspect") { return inspect("container", args.at(-1)); }
         if (args[1] === "inspect") { return inspect(args[0], args.at(-1)); }
         if (args[0] === "volume" && args[1] === "create") {

@@ -159,7 +159,7 @@ async function fixture({commands = [step("deps", "output")], hooks} = {}) {
 }
 
 describe("installer evidence through normal DEV activation", {timeout: 45_000}, () => {
-    it("restores standard installers across issue worktrees and invalidates branch-local Yarn/Encore inputs", async () => {
+    it.each(["bin/env dependency-invalidate; multienv/assets/dependency-writer.sh", "bin/env compose --dependency-write yarn"])("restores installers and invalidates branch inputs via %s", async writerEntry => {
         const {commands} = normalizeConfiguration({version: 2, namespace: "example", git: {baseRef: "origin/main"},
             installers: {composer: {service: "app", args: ["composer", "install", "--no-scripts"]},
                 yarn: {service: "app", args: ["yarn", "install", "--immutable"]}}, writers: ["installer-entry"]});
@@ -170,7 +170,7 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
             write(root, "package.json", JSON.stringify({dependencies: {branchOnly: "patch:local@file%3Avendor/acme/branch%23locator#~/.yarn/patches/local.patch"}}));
             write(root, "yarn.lock", "lock"); write(root, ".yarnrc.yml", "nodeLinker: node-modules\n");
             write(root, ".yarn/patches/local.patch", "patch");
-            write(root, "installer-entry", "bin/env dependency-invalidate; multienv/assets/dependency-writer.sh");
+            write(root, "installer-entry", writerEntry);
         };
         f.state.install = (root, output) => {
             if (output === "vendor") { write(root, "vendor/acme/branch/package.json", JSON.stringify({name: "branch-only", version: "1.0.0"})); }

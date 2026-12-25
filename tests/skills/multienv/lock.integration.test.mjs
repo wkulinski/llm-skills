@@ -1,7 +1,8 @@
+import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {privateRuntime} from "../../fixtures/multienv/private-runtime.mjs";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {projectOperation} from "../../../.agents/skills/_shared/scripts/multienv/project-runtime.mjs";
-import {git, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {evidence, git, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
 import {withProjectRuntime} from "../../../.agents/skills/multienv/scripts/project-runtime.mjs";
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -180,3 +181,43 @@ it("resumes first prepare after persisting the ID and before publishing the prep
     expect(readFileSync(note, "utf8")).toBe("keep");
     expect(f.execute.mock.calls.some(([binary]) => binary === "docker")).toBe(false);
 }, 30000);
+
+it("rechecks the registry after target inspection before releasing a manual writer", async () => {
+    const f = await privateRuntime();
+    await f.engine.run("up", 7);
+    const configuration = normalizeConfiguration({...f.declaration, commands: [
+        {id: "build", operation: "devDependencies", mode: "service", service: "app", args: ["true"],
+            evidence: evidence([]), completion: "Built.", resume: "Retry."},
+    ]});
+    const engine = createEngine(configuration, {managementRoot: f.root, callerRoot: f.worktree, execute: f.execute});
+    const transform = f.fake.modelTransform;
+    f.fake.modelTransform = (model, args) => {
+        const rendered = transform(model, args);
+        delete rendered.services.app.image;
+        Object.assign(rendered.services.app, {build: {context: f.worktree}, entrypoint: ["custom"], working_dir: "/src",
+            volumes: [{type: "bind", source: f.worktree, target: "/src"}]});
+        return rendered;
+    };
+    const run = () => engine.run("compose", "dev", ["run", "--rm", "app", "--", "install-probe"], {dependencyWrite: "build"});
+    const marker = path.join(f.worktree, "var/agent/dependency-evidence/build.generation");
+    f.fake.imageVolumes = {"/src/var": {}};
+    await expect(run()).rejects.toThrow(/writable worktree/);
+    expect(f.execute.mock.calls.some(([, args]) => args.join(" ") === "image inspect " + configuration.projectName(7, "dev") + "-app")).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    f.fake.imageVolumes = {"/src": {}, "/logs": {}};
+    const guard = engine.modules.teardown.assertComposeProjectOwned;
+    const spy = vi.spyOn(engine.modules.teardown, "assertComposeProjectOwned").mockImplementation(async (...args) => {
+        const result = await guard(...args);
+        if (args[5].requirePrepared && !args[5].action) {
+            await engine.modules.registry.upsertEnvironment(engine.paths, {issue: 7, removal: {stage: "intent"}});
+        }
+        return result;
+    });
+    await expect(run()).rejects.toThrow(/removal/);
+    expect(existsSync(marker)).toBe(false);
+    expect(f.execute.mock.calls.some(([, args]) => args.includes("install-probe"))).toBe(false);
+    spy.mockRestore();
+    await engine.modules.registry.upsertEnvironment(engine.paths, {issue: 7, removal: null});
+    await expect(run()).resolves.toMatchObject({code: 0});
+    expect(existsSync(marker)).toBe(true);
+});

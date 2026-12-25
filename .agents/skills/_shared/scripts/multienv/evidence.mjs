@@ -85,6 +85,10 @@ function supportsWriter(root, declaration) {
         const entry = at(root, wrapper.path);
         if (!entry.safe || !entry.stat?.isFile()) { return false; }
         const source = readFileSync(entry.filename, "utf8");
+        if (wrapper.protocol === dependencyWriterProtocol && wrapper.marker === "dependency-invalidate"
+            && /(?:^|\s)--dependency-write(?:\s|$)/m.test(source)) {
+            return !source.includes("dependency-invalidate") && !source.includes("DEPENDENCY_WRITER_PROTOCOL");
+        }
         return source.includes(wrapper.marker) && (wrapper.protocol === undefined
             || wrapper.protocol === dependencyWriterProtocol && source.includes("multienv/assets/dependency-writer.sh")
             && [...source.matchAll(/[A-Z_]*DEPENDENCY_WRITER_PROTOCOL\s*=\s*["']?(\d+)/g)].every(match => Number(match[1]) === dependencyWriterProtocol));
@@ -320,6 +324,14 @@ export function createEvidence(dependencies, configuration) {
         return names;
     }
 
+    function manualWriter(root, directory, {stage, noWait, program}) {
+        const lock = name => ["flock", ...(noWait ? ["-n"] : []), path.posix.join(directory, METADATA, name + ".lock")];
+        const prefix = [...lock("dependencies"), ...lock("assets"), "sh", "-c", readFileSync(WRITER, "utf8"), "sh", directory, stage, "invalidate"];
+        // From here on a lost response must never make the old result reusable.
+        const names = invalidate(root, stage);
+        return [...prefix, names.join(" "), ...program];
+    }
+
     async function tryExclusive(filename, action) {
         const result = await withLock(filename, "exclusive", action, {nonblocking: true, reportWait: false});
         if (!result.acquired) { throw busy(); }
@@ -537,5 +549,5 @@ export function createEvidence(dependencies, configuration) {
         }));
     }
 
-    return {start, execute, invalidate};
+    return {start, execute, invalidate, manualWriter};
 }

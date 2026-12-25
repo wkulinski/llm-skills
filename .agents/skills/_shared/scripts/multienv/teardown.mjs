@@ -466,6 +466,7 @@ export function createTeardown(dependencies, configuration) {
             if (!matchesVolumes(local, service, mounts)) { throw new Error("Compose exec local volume mismatch."); }
             model = local;
         }
+        let target = container.value;
         const targets = [container];
         const sharedVolumes = configuration.version === 2 ? Object.values(model.volumes ?? {})
             .filter(volume => volume.external).map(volume => volume.name) : policy.sharedVolumes;
@@ -489,7 +490,9 @@ export function createTeardown(dependencies, configuration) {
                 throw new Error("Compose exec mounts changed.");
             }
             await assertOwnedResource(current, issue, state.installationId, environment, model);
+            if (item === container) { target = current.value; }
         }
+        return target;
     }
 
     // Compose would create a missing private volume without generation evidence.
@@ -531,7 +534,7 @@ export function createTeardown(dependencies, configuration) {
 
     // Inspect candidates broadly (issue + Compose project + concrete model names),
     // then authorize the actual project. A modern-label filter would hide legacy.
-    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, preparingTest = false, requirePrepared = false, ...options} = {}, pending = null) {
+    async function assertComposeProjectOwned(worktree, issue, kind, edgeEnabled, policy, {starting = false, action, preparingTest = false, requirePrepared = false, onVerifiedModel, ...options} = {}, pending = null) {
         assertLocksHeld();
         const state = readRegistry(managementPaths(worktree)), recorded = findEnvironment(state, issue);
         const owner = state.installationId;
@@ -612,6 +615,7 @@ export function createTeardown(dependencies, configuration) {
             await assertCurrentResource(current, issue, owner, environment, proof(current));
             if (!sameGeneration(item, current)) { throw new Error(`Generation changed: ${key(item)}.`); }
         }
+        onVerifiedModel?.(model);
         return [...snapshots.values()];
     }
 

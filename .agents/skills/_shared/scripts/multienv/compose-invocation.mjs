@@ -53,6 +53,42 @@ export function composeOperation(args, {allowProfiles = false, fixedModel = fals
     return {...operation, starting, mutating, observing, onDemand: action === "exec" || starting && !["create", "unpause"].includes(action)};
 }
 
+// Keep program data out of Compose parsing, previews and activation probes.
+export function dependencyOperation(configuration, stage, args, noWait = false) {
+    const refuse = () => { throw new Error("Invalid dependency write. Use exec or run --rm, a declared service and -- <program>."); };
+    if (configuration.version !== 2 || typeof noWait !== "boolean") { refuse(); }
+    const steps = configuration.commands.filter(command => command.id === stage && command.evidence);
+    const services = new Set(steps.map(step => step.service));
+    if (services.size !== 1 || steps.some(step => step.mode !== "service")) { refuse(); }
+    const [service] = services;
+    let index = 0;
+    const seen = new Set();
+    function take() {
+        const flag = args[index++];
+        if (seen.has(flag)) { refuse(); }
+        seen.add(flag);
+        return flag;
+    }
+    while (["--progress", "--ansi", "--parallel"].includes(args[index])) {
+        const flag = take();
+        const value = args[index++];
+        if (flag === "--progress" && !["auto", "tty", "plain", "json", "quiet"].includes(value)) { refuse(); }
+        if (flag === "--ansi" && !["auto", "always", "never"].includes(value)) { refuse(); }
+        if (flag === "--parallel" && (!/^(?:-1|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))) { refuse(); }
+    }
+    const action = args[index++];
+    if (!["exec", "run"].includes(action)) { refuse(); }
+    while (args[index]?.startsWith("-")) {
+        const flag = take();
+        if (flag === "--user") {
+            if (!/^\d+:\d+$/.test(args[index++])) { refuse(); }
+        } else if (flag !== "-T" && flag !== "--rm") { refuse(); }
+    }
+    if (seen.has("--rm") !== (action === "run") || args[index++] !== service || args[index++] !== "--" || !args[index]?.trim()) { refuse(); }
+    const operation = composeOperation(args.slice(0, index - 1));
+    return {...operation, write: {stage, service, noWait, program: args.slice(index)}};
+}
+
 function shellWord(value) {
     return /^[a-zA-Z0-9_./:@+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }

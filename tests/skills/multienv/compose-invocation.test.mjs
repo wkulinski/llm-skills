@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
-import {composePreview, composeOperation, composeSelection, composeInvocation} from "../../../.agents/skills/_shared/scripts/multienv/compose-invocation.mjs";
+import {dependencyOperation, composePreview, composeOperation, composeSelection, composeInvocation} from "../../../.agents/skills/_shared/scripts/multienv/compose-invocation.mjs";
 
 const unsetEnvironment = ["APP_ENV", "APP_DEBUG", "APP_SECRET", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASS", "DATABASE_URL", "TENANT_ID", "TEST_TENANT_PUBLIC_ID", "MESSENGER_TRANSPORT_DSN", "EMAIL_CORE_PROVIDER_TYPE", "EMAIL_CORE_MICROSOFT_GRAPH_TENANT_ID", "EMAIL_CORE_MICROSOFT_GRAPH_CLIENT_ID", "EMAIL_CORE_MICROSOFT_GRAPH_CLIENT_SECRET", "EMAIL_CORE_MICROSOFT_GRAPH_MAILBOX_USER_ID", "EMAIL_CORE_SMTP_HOST", "EMAIL_CORE_SMTP_PORT", "EMAIL_CORE_SMTP_USERNAME", "EMAIL_CORE_SMTP_PASSWORD", "EMAIL_CORE_SMTP_ENCRYPTION", "EMAIL_CORE_SENDER_EMAIL", "EMAIL_NON_PROD_RECIPIENT_ALLOWLIST"];
 const kinds = Object.fromEntries(["dev", "test"].map(kind => [kind, {
@@ -159,4 +159,33 @@ it("protects the selected model without interpreting action flags or application
     for (const args of [["rm", "-f", "-s", "db"], ["logs", "-f"], ["exec", "app", "tool", "--file"], ["run", "-p", "80", "app"]]) {
         expect(parse(args).args).toEqual(args);
     }
+});
+
+describe("manual dependency operation", () => {
+    const step = {id: "deps", evidence: {}, mode: "service", service: "worker"};
+    const project = {version: 2, commands: [step, {...step, kind: "test"}]};
+    const parse = args => dependencyOperation(project, "deps", args);
+    it.each(["exec", "run"])("keeps program arguments opaque for %s", action => {
+        const prefix = ["--progress", "plain", "--ansi", "never", "--parallel", "2", action,
+            ...(action === "run" ? ["--rm"] : []), "-T", "--user", "10:20", "worker"];
+        const program = ["secret", "--", "--help", "--env", "private", ""];
+        const operation = parse([...prefix, "--", ...program]);
+        expect(operation.args).toEqual(prefix);
+        expect(operation.write.program).toEqual(program);
+        expect(composePreview({args: []}, operation)).not.toMatch(/secret|private|--help/);
+    });
+    it("refuses ambiguous stages and options before interpreting a program", () => {
+        const valid = ["exec", "worker", "--", "true"];
+        for (const commands of [[], [{...step, mode: "host"}], [step, {...step, service: "other"}], [{...step, evidence: null}]]) {
+            expect(() => dependencyOperation({...project, commands}, "deps", valid)).toThrow();
+        }
+        expect(() => dependencyOperation({...project, version: 1}, "deps", valid)).toThrow();
+        for (const value of ["run worker", "exec --rm worker", "exec --user name worker", "exec -T -T worker",
+            "run --rm --entrypoint sh worker", "exec other", "exec -v bad worker", "exec --user worker",
+            "--progress bogus exec worker", "--ansi bad exec worker", "--parallel 9223372036854775808 exec worker",
+            "--profile extra exec worker", "--ansi --progress exec worker", "exec worker extra", "run --rm --rm worker"]) {
+            expect(() => parse([...value.split(" "), "--", "true"])).toThrow();
+        }
+        for (const tail of [[], ["true"], ["--"], ["--", ""]]) { expect(() => parse(["exec", "worker", ...tail])).toThrow(); }
+    });
 });
