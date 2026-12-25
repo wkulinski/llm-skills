@@ -210,7 +210,7 @@ export function createDocker(dependencies, configuration) {
         assertLocksHeld();
         if (!options.cleanup) { assertNotAborted(); }
         const {args, action, starting, mutating, help, profiles} = composeOperation(rawArgs, {allowProfiles: configuration.version === 1, fixedModel: Boolean(configuration.composeBase)});
-        const {env: extraEnv = {}, mode = "local", variant, envFile, variantOverlay, projectName: mainProjectName, profiles: selectedProfiles, ...rest} = options;
+        const {write, env: extraEnv = {}, mode = "local", variant, envFile, variantOverlay, projectName: mainProjectName, profiles: selectedProfiles, ...rest} = options;
         const modelOptions = {mode, variant, envFile, variantOverlay, ...(mainProjectName ? {projectName: mainProjectName} : {}), env: extraEnv};
         if (profiles.length || selectedProfiles) {
             modelOptions.profiles = [...new Set([...(selectedProfiles ?? configuration.stack.profiles[variantKind]), ...profiles])];
@@ -222,16 +222,20 @@ export function createDocker(dependencies, configuration) {
             assertApplicationConnection(dependencies.git, configuration, worktree, model, variantKind);
             assertVolumePurposes(configuration, model, issue, variantKind);
         }
+        let target;
         if (!help && (mutating || action === "exec") && issue !== null) {
             const teardown = dependencies.teardown;
             if (action === "exec") {
                 if (configuration.version === 2) {
                     await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {...modelOptions, action});
                 }
-                await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions);
+                target = await teardown.assertComposeExecOwned(worktree, issue, variantKind, edgeEnabled, args, configuration, modelOptions);
             }
             else {
-                const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {starting, ...modelOptions});
+                const snapshots = await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {
+                    starting, ...modelOptions, requirePrepared: Boolean(write),
+                    onVerifiedModel: write ? model => { target = model.services[write.service]; } : undefined,
+                });
                 if (action === "up") {
                     if (await restoreDetachedNetworks(worktree, issue, variantKind, edgeEnabled, args, snapshots, teardown, modelOptions)) {
                         await teardown.assertComposeProjectOwned(worktree, issue, variantKind, edgeEnabled, configuration, {starting: true, ...modelOptions});
@@ -239,8 +243,18 @@ export function createDocker(dependencies, configuration) {
                 }
             }
         }
+        let command = args;
+        if (write) {
+            const directory = await writerDirectory(worktree, target, action, projectName(issue, variantKind), write.service);
+            write.check();
+            assertLocksHeld();
+            assertNotAborted();
+            const writer = dependencies.commands.manualWriter(worktree, directory, write);
+            command = action === "exec" ? [...args, ...writer]
+                : [...args.slice(0, -1), "--pull", "never", "--entrypoint", "sh", write.service, "-c", 'exec "$@"', "sh", ...writer];
+        }
         try {
-            const result = await exec("docker", ["compose", ...invocation.args, ...args], {
+            const result = await exec("docker", ["compose", ...invocation.args, ...command], {
                 cwd: worktree, env: invocation.env, ...rest,
             });
             assertLocksHeld();
@@ -336,6 +350,10 @@ export function createDocker(dependencies, configuration) {
         return entries.length === Object.keys(environment).length ? environment : null;
     }
 
+    function containerMounts(container) {
+        return container.Mounts.map(mount => ({type: mount.Type, source: mount.Source, target: mount.Destination, writable: mount.RW}));
+    }
+
     async function execDependencyBinding(projectCompose, service) {
         const container = await projectCompose(["ps", "-q", service], {allowFailure: true, log: undefined});
         if (container.code !== 0 || !/^[a-f0-9]{12,64}$/.test(container.stdout)) { return null; }
@@ -346,7 +364,7 @@ export function createDocker(dependencies, configuration) {
         const environment = environmentEntries(inspected?.Config?.Env);
         if (!inspected?.State?.Running || !inspected.Config || !environment || !Array.isArray(inspected.Mounts)) { return null; }
         return {image: inspected.Image, workingDirectory: inspected.Config.WorkingDir, user: inspected.Config.User, environment,
-            mounts: inspected.Mounts.map(mount => ({type: mount.Type, source: mount.Source, target: mount.Destination, writable: mount.RW}))};
+            mounts: containerMounts(inspected)};
     }
 
     async function runDependencyBinding({worktree, issue, kind, edgeEnabled = false}, service, env) {
@@ -355,17 +373,52 @@ export function createDocker(dependencies, configuration) {
         if (!definition?.image || definition.entrypoint?.length || definition.volumes_from?.length
             || ![null, "missing", "never"].includes(definition.pull_policy ?? null)
             || !definition.pull_policy && definition.image.endsWith(":latest")) { return null; }
-        const result = await exec("docker", ["image", "inspect", definition.image], {allowFailure: true});
-        if (result.code !== 0) { return null; }
-        let inspected;
-        try { [inspected] = JSON.parse(result.stdout); } catch { return null; }
+        const inspected = await dependencyImage(definition.image);
         const environment = environmentEntries(inspected?.Config?.Env);
         if (!inspected?.Config || !environment || definition.entrypoint == null && inspected.Config.Entrypoint?.length) { return null; }
         return {image: inspected.Id, workingDirectory: definition.working_dir ?? inspected.Config.WorkingDir,
             user: definition.user ?? inspected.Config.User, environment: {...environment, ...definition.environment},
-            mounts: [...(definition.volumes ?? []).map(mount => ({...mount, writable: !mount.read_only})),
-                ...Object.keys(inspected.Config.Volumes ?? {}).filter(target => !definition.volumes?.some(mount => mount.target === target))
-                    .map(target => ({type: "volume", target}))]};
+            mounts: serviceMounts(definition, inspected.Config)};
+    }
+
+    async function dependencyImage(image) {
+        const result = await exec("docker", ["image", "inspect", image], {allowFailure: true});
+        if (result.code !== 0) { return null; }
+        try {
+            const images = JSON.parse(result.stdout);
+            return images.length === 1 ? images[0] : null;
+        } catch { return null; }
+    }
+
+    function serviceMounts(definition, image) {
+        const mounts = (definition.volumes ?? []).map(item => ({...item, writable: !item.read_only}));
+        for (const target of Object.keys(image.Volumes ?? {})) {
+            if (!mounts.some(mount => mount.target === target)) { mounts.push({type: "volume", target}); }
+        }
+        return mounts;
+    }
+
+    function writableWorktree(worktree, workingDirectory, mounts) {
+        if (typeof workingDirectory !== "string" || workingDirectory === "/" || !path.posix.isAbsolute(workingDirectory)
+            || path.posix.normalize(workingDirectory) !== workingDirectory || workingDirectory.endsWith("/")) { return false; }
+        const matching = mounts.filter(mount => mount.target === workingDirectory);
+        return matching.length === 1 && matching[0].type === "bind" && matching[0].source === worktree && matching[0].writable === true
+            && !mounts.some(mount => mount.target?.startsWith(`${workingDirectory}/`));
+    }
+
+    // Manual repair does not need a reusable image or the service's normal entrypoint.
+    async function writerDirectory(worktree, target, action, project, service) {
+        if (action === "exec" && target?.State?.Running) {
+            const directory = target.Config.WorkingDir;
+            if (writableWorktree(worktree, directory, containerMounts(target))) { return directory; }
+        } else if (action === "run" && target && !target.volumes_from?.length && !target.tmpfs?.length) {
+            // Build-only services default to the selected Compose project and service.
+            const image = await dependencyImage(target.image ?? `${project}-${service}`);
+            if (!image?.Config) { throw new Error("Cannot verify dependency write image. Build or pull the service image first."); }
+            const directory = target.working_dir ?? image.Config.WorkingDir;
+            if (writableWorktree(worktree, directory, serviceMounts(target, image.Config))) { return directory; }
+        }
+        throw new Error("Dependency write requires a writable worktree bind at the working directory.");
     }
 
     async function dependencyRuntime(context, {action, service, user, env, compose: projectCompose, environmentPrefixes}) {
@@ -375,11 +428,7 @@ export function createDocker(dependencies, configuration) {
         if (!binding) { return null; }
         const {image, workingDirectory, mounts} = binding;
         if (!/^sha256:[a-f0-9]{64}$/.test(image) || typeof binding.user !== "string"
-            || typeof workingDirectory !== "string" || workingDirectory === "/" || !path.posix.isAbsolute(workingDirectory)
-            || path.posix.normalize(workingDirectory) !== workingDirectory) { return null; }
-        const matching = mounts.filter(mount => mount.target === workingDirectory);
-        if (matching.length !== 1 || matching[0].type !== "bind" || matching[0].source !== worktree || !matching[0].writable
-            || mounts.some(mount => mount.target?.startsWith(`${workingDirectory}/`))) { return null; }
+            || !writableWorktree(worktree, workingDirectory, mounts)) { return null; }
         const environment = Object.freeze(Object.fromEntries(Object.entries({...binding.environment, ...env})
             .filter(([name]) => environmentPrefixes.some(prefix => name.startsWith(prefix)))
             .sort(([left], [right]) => left.localeCompare(right))));

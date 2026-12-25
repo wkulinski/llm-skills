@@ -224,5 +224,5 @@ export function createCommands(dependencies, configuration) {
         return commands.length > 0 && commands.every(command => command.evidence?.readyFiles.length > 0
             && command.evidence.readyFiles.every(relative => existsSync(path.join(worktree, relative))));
     }
-    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, renderEnvironmentFiles, projectEnvironment, readyFiles, invalidateDependencies: evidence.invalidate};
+    return {validate, run, selected, prepareWorkspace, prepareFiles, environmentFiles, renderEnvironmentFiles, projectEnvironment, readyFiles, invalidateDependencies: evidence.invalidate, manualWriter: evidence.manualWriter};
 }

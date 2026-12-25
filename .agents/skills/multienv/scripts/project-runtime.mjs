@@ -6,7 +6,7 @@ import {createEngine} from "../../_shared/scripts/multienv/engine.mjs";
 import {installSignalHandlers} from "../../_shared/scripts/multienv/signals.mjs";
 import {projectOperation, socketExecutor} from "../../_shared/scripts/multienv/project-runtime.mjs";
 
-export const capabilities = Object.freeze({composeBase: 1, projectRuntime: 1});
+export const capabilities = Object.freeze({composeBase: 1, projectRuntime: 1, dependencyWrite: 1});
 
 export async function withProjectRuntime({callerRoot, dockerSocket, configJson, launcherName, ...request}, callback) {
     const caller = realpathSync(callerRoot);

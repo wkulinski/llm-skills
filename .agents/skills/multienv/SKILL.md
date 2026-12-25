@@ -193,6 +193,8 @@ strumienie, terminal, sygnały oraz kod zakończenia. Szczegóły wyboru modelu
 i nazw głównego projektu: `<skill_dir>/references/configuration.md`, sekcja
 „Wspólne uruchomienie Compose”.
 
+Do ręcznej instalacji w worktree v2 użyj [chronionego zapisu zależności](references/configuration.md#ręczny-zapis-zależności) przez `compose --dependency-write`.
+
 Przed wejściem do kontenera launcher uruchamia z właściwego checkoutu
 `guard-runtime dev` lub `guard-runtime test`. Polecenie sprawdza tożsamość
 worktree i stan w rejestrze. Zwykły checkout jest dopuszczany, a worktree

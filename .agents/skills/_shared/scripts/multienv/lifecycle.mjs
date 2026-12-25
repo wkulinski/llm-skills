@@ -1,6 +1,6 @@
 import {composerAutoloadPresent} from "./installers.mjs";
 import {validateInitializationSteps} from "./database.mjs";
-import {composeOperation, composePreview} from "./compose-invocation.mjs";
+import {composeOperation, composePreview, dependencyOperation} from "./compose-invocation.mjs";
 import {privateVolumesForActivation, recordedResourceModel} from "./teardown.mjs";
 import {databaseBinding} from "./postgresql.mjs";
 import {prepareAgentDirectories, removeExternalCmmRuntime} from "./agent-runtime.mjs";
@@ -1382,17 +1382,24 @@ export function createLifecycle(dependencies, configuration) {
         }
     }
 
-    async function compose(paths, kind, args, {dryRun = false, ...options} = {}) {
+    async function compose(paths, kind, args, {dryRun = false, dependencyWrite, noWait, ...options} = {}) {
         if (Object.keys(options).some(name => !["mode", "variant", "envFile"].includes(name))) { throw new Error("Unknown public Compose selection option."); }
         if (!["dev", "test"].includes(kind) || !capabilities[kind]) { throw new Error(`Disabled or invalid Compose kind: ${kind}.`); }
         // Only presentation flags may precede the command. Model-changing flags
         // must use the launcher options so inspection and execution agree.
-        const operation = composeOperation(args, {fixedModel: Boolean(configuration.composeBase)});
+        if (noWait !== undefined && dependencyWrite === undefined) { throw new Error("--no-wait requires --dependency-write."); }
+        const operation = dependencyWrite === undefined
+            ? composeOperation(args, {fixedModel: Boolean(configuration.composeBase)})
+            : dependencyOperation(configuration, dependencyWrite, args, noWait);
         const {mutating, observing, onDemand, help} = operation;
         const main = dependencies.callerRoot === paths.main;
         const worktree = dependencies.callerRoot;
         const issue = main ? null : callerIssue(paths);
         const edgeEnabled = !main && runtimeConfig(paths).tailscaleEnabled;
+        if (operation.write) {
+            if (main) { throw new Error("Dependency writes require a managed issue worktree."); }
+            runtimeRecord(paths, issue);
+        }
         if (main && !configuration.composeBase) {
             const hooks = await configurationHooks.load(paths.main);
             options.projectName = hooks?.mainProjects?.[kind];
@@ -1441,7 +1448,9 @@ export function createLifecycle(dependencies, configuration) {
         }
         return withLock(registry.issueLock(paths, issue), mutating ? "exclusive" : "shared", () => selected(async selection => {
             await inspect(selection);
-            return docker.compose(worktree, issue, kind, edgeEnabled, args, {...selection, stdio: "inherit", allowFailure: true});
+            const write = operation.write && {...operation.write, check: () => guardRuntime(paths, kind)};
+            return docker.compose(worktree, issue, kind, edgeEnabled, operation.write ? operation.args : args,
+                {...selection, ...(write ? {write} : {}), stdio: "inherit", allowFailure: true});
         }));
     }
 

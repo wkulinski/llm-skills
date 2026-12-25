@@ -327,6 +327,9 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
             },
         }, implementation.start([command], context));
         expect(writer).toBe(read(installed, `${SKILL}/assets/dependency-writer.sh`));
+        const guarded = implementation.manualWriter(root, root, {stage: "install", noWait: true, program: ["touch", "manual"]});
+        expect(spawnSync(guarded[0], guarded.slice(1), {cwd: root}).status).toBe(0);
+        expect(fs.existsSync(path.join(root, "manual"))).toBe(true);
         expect(read(root, "result")).toBe("installed");
         expect(read(root, generation)).not.toBe(previous);
         expect(fs.existsSync(path.join(root, ".worktree"))).toBe(false);
@@ -335,7 +338,7 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
     it("delivers the public module and reads both generations of worktree metadata", async () => {
         const installed = installMultienv(temp), main = repository(), branch = "issue/7-delivery", worktree = path.join(main, ".worktree/i7");
         const api = await import(pathToFileURL(path.join(installed, SKILL, "scripts/project-runtime.mjs")));
-        expect(api.capabilities).toEqual({composeBase: 1, projectRuntime: 1});
+        expect(api.capabilities).toEqual({composeBase: 1, projectRuntime: 1, dependencyWrite: 1});
         write(main, ".agents/config/multienv.json", read(ROOT, "tests/fixtures/multienv/config.json"));
         git(main, "worktree", "add", "-qb", branch, worktree);
         write(main, ".worktree/state/locks/issue-7.lock", "");

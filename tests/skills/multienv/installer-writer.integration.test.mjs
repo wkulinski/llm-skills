@@ -1,11 +1,13 @@
-import {spawn, spawnSync} from "node:child_process";
+import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
+import {withLock} from "../../../.agents/skills/_shared/scripts/multienv/lock.mjs";
+import {spawn, spawnSync, execFileSync} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import path from "node:path";
 import {afterEach, beforeAll, describe, expect, it} from "vitest";
-import {available, reason, required, git} from "../../fixtures/multienv/docker-integration.mjs";
+import {available, reason, required, git, v2Fixture} from "../../fixtures/multienv/docker-integration.mjs";
 
 const writer = readFileSync(new URL("../../../.agents/skills/multienv/assets/dependency-writer.sh", import.meta.url), "utf8");
 const cli = fileURLToPath(new URL("../../../.agents/skills/multienv/scripts/cli.mjs", import.meta.url));
@@ -224,4 +226,78 @@ sh -c "$boot" sh "$root" "$writer" sh "$root" deps "$token" printf '%s' image-wr
         expect(result.status, result.stderr || result.error?.message).toBe(0);
         expect(result.stdout).toBe("image-writer-passed");
     }, 100_000);
+});
+
+it.skipIf(!available && !required)("guards manual exec and run with a custom entrypoint and a real terminal", {timeout: 180_000}, async () => {
+    const f = await v2Fixture();
+    const {worktree} = f;
+    const service = {image: "busybox:1.37.0-musl", working_dir: "/workspace", volumes: [".:/workspace"],
+        entrypoint: ["sleep"], command: ["600"], init: true};
+    writeFileSync(path.join(worktree, "worker.yaml"), JSON.stringify({services: {worker: service}}));
+    f.v2Data.stack.kinds.dev.composeFiles.local.push("worker.yaml");
+    const {normalizeConfiguration} = await import(configModule);
+    const {createEngine} = await import(engineModule);
+    const engine = createEngine(normalizeConfiguration(f.v2Data), {managementRoot: f.root, callerRoot: worktree});
+    await engine.run("up", 7);
+    f.v2Data.commands.push({id: "deps", operation: "devDependencies", mode: "service", service: "worker", args: ["true"],
+        completion: "Installed.", resume: "Retry.", evidence: {inputs: [], readyFiles: [], sharedDirectories: [],
+            allowedSymlinkTargets: [], environmentPrefixes: [], ownershipDirectories: [], wrappers: []}});
+    writeFileSync(path.join(f.root, ".agents/config/multienv.json"), JSON.stringify(f.v2Data));
+    const generation = path.join(worktree, metadata, "deps.generation");
+    const previous = () => existsSync(generation) ? readFileSync(generation, "utf8") : null;
+    const user = process.getuid() + ":" + process.getgid();
+    const data = ["one two", "", "--", "--help", "$(exit 8)"];
+    const program = ["sh", "-c", 'printf "%s\\n" "$@" > result; exit 37', "sh", ...data];
+    const invoke = args => spawnSync(process.execPath, args, {cwd: worktree, encoding: "utf8", timeout: 30000});
+    const installed = installMultienv(() => mkdtempSync(path.join(f.root, ".git", "selective-")));
+    const base = [path.join(installed, SKILL, "scripts/cli.mjs"), "compose", "--env", "dev"];
+    for (const flags of [["--no-wait"], ["--dependency-write", "deps", "--no-wait", "--no-wait"],
+        ["--dependency-write", "deps", "--dependency-write", "deps"]]) {
+        const denied = invoke([...base, ...flags, "--", "exec", "-T", "worker", "--", "true"]);
+        expect(denied.status).toBe(1);
+        expect(previous()).toBeNull();
+    }
+    for (const operation of [["exec"], ["run", "--rm"]]) {
+        const action = [...operation, "-T", "--user", user];
+        const control = [...base, "--", ...action, ...(operation[0] === "run" ? ["--entrypoint", "sh"] : []),
+            "worker", ...program.slice(operation[0] === "run" ? 1 : 0)];
+        const before = previous();
+        const raw = invoke(control);
+        expect(raw.status, raw.stderr).toBe(37);
+        expect(previous()).toBe(before);
+        const file = path.join(worktree, "result");
+        const expected = readFileSync(file, "utf8");
+        expect(expected).toBe(data.join("\n") + "\n");
+        rmSync(file);
+        const guarded = invoke([...base, "--dependency-write", "deps", "--", ...action, "worker", "--", ...program]);
+        expect(guarded.status, guarded.stderr).toBe(37);
+        expect(readFileSync(file, "utf8")).toBe(expected);
+        expect(previous()).not.toBe(before);
+    }
+    for (const invocation of [
+        ["--", "exec", "-T", "worker"],
+        ["--no-wait", "--", "run", "--rm", "--user", user, "worker"],
+    ]) {
+        const result = invoke([...base, "--dependency-write", "deps", ...invocation, "--", "sh", "-c", "echo ready"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain("ready");
+    }
+    for (const lock of ["dependencies", "assets"]) {
+        const old = previous();
+        const marker = path.join(worktree, metadata, "deps.json");
+        writeFileSync(marker, JSON.stringify({generation: old}));
+        await withLock(path.join(worktree, metadata, lock + ".lock"), "exclusive", () => {
+            const refused = invoke([...base, "--dependency-write", "deps", "--no-wait", "--",
+                "exec", "-T", "--user", user, "worker", "--", "touch", "unexpected"]);
+            expect(refused.error).toBeUndefined();
+            expect(refused.status).not.toBe(0);
+        });
+        expect(existsSync(path.join(worktree, "unexpected"))).toBe(false);
+        expect(previous()).not.toBe(JSON.parse(readFileSync(marker, "utf8")).generation);
+        expect(hostWriter(worktree, "deps", old, "true").status).toBe(75);
+    }
+    const terminal = [...base, "--dependency-write", "deps", "--", "exec", "--user", user, "worker", "--",
+        "sh", "-c", "test -t 0 && test -t 1 && test -t 2 && echo terminal-ok"];
+    const command = [process.execPath, ...terminal].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(" ");
+    expect(execFileSync("script", ["-qefc", command, "/dev/null"], {cwd: worktree, encoding: "utf8"})).toContain("terminal-ok");
 });

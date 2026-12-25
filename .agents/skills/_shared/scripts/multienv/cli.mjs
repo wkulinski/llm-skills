@@ -12,7 +12,7 @@ const HELP = `Usage:
 Commands:
   init-config [--config <file.json>] [--namespace <name>]
   check-config
-  compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>
+  compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] [--dependency-write <step> [--no-wait]] -- <Compose arguments>
   prepare <issue> [--move-changes] [--branch <name>]
   up <issue> [--move-changes] [--branch <name>]
   down <issue>
@@ -42,7 +42,7 @@ Relative --config paths are resolved from the caller. --help works outside Git.
 
 const COMMANDS = {
     "init-config": {flags: ["namespace"]},
-    compose: {method: "compose", flags: ["env", "ci", "variant", "envFile", "dryRun"]},
+    compose: {method: "compose", flags: ["env", "ci", "variant", "envFile", "dryRun", "dependencyWrite", "noWait"]},
     "check-config": {method: "checkConfig", flags: []},
     prepare: {method: "prepare", flags: ["moveChanges", "branch"]},
     up: {method: "up", flags: ["moveChanges", "branch"]},
@@ -63,9 +63,9 @@ const COMMANDS = {
     edge: {method: "edgeControl", flags: []},
     "initialization-state": {flags: []},
 };
-const FLAGS = {"--dry-run": "dryRun", "--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
+const FLAGS = {"--no-wait": "noWait", "--dry-run": "dryRun", "--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
     "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
-const VALUES = {"--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
+const VALUES = {"--dependency-write": "dependencyWrite", "--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
 const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
 
 function parseIssue(value) {
@@ -75,7 +75,7 @@ function parseIssue(value) {
 
 function parse(args) {
     const options = {}, flags = {}, positional = [];
-    let toolArgs = [];
+    let toolArgs = [], repeatedFlag = false;
     for (let index = 0; index < args.length; index++) {
         const argument = args[index];
         if (argument === "--" && ["agent-tool", "compose"].includes(positional[0])) {
@@ -85,11 +85,12 @@ function parse(args) {
         if (Object.hasOwn(VALUES, argument)) {
             const value = args[++index];
             if (!value || value.startsWith("--")) { throw new Error(`Missing value for ${argument}.`); }
-            const target = ["--branch", "--namespace", "--env", "--variant", "--env-file"].includes(argument) ? flags : options;
+            const target = ["--branch", "--namespace", "--env", "--variant", "--env-file", "--dependency-write"].includes(argument) ? flags : options;
             const name = VALUES[argument];
             if (Object.hasOwn(target, name)) { throw new Error(`Repeated option: ${argument}.`); }
             target[name] = value;
         } else if (Object.hasOwn(FLAGS, argument)) {
+            if (flags[FLAGS[argument]]) { repeatedFlag = true; }
             flags[FLAGS[argument]] = true;
         } else if (argument.startsWith("-")) {
             throw new Error(`Unknown option: ${argument}. Use --help.`);
@@ -109,7 +110,8 @@ function parse(args) {
         return {options, flags, command, rest, issue: action === "build" ? parseIssue(issue) : undefined, method: TEMPLATE_METHODS[action]};
     }
     if (command === "compose") {
-        if (rest.length || !["dev", "test"].includes(flags.env) || !toolArgs.length) { throw new Error("Use compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] -- <Compose arguments>."); }
+        if (flags.dependencyWrite && repeatedFlag) { throw new Error("Repeated dependency write option."); }
+        if (rest.length || !["dev", "test"].includes(flags.env) || !toolArgs.length) { throw new Error("Use compose --env <dev|test> [--dry-run] [--ci] [--variant <name>] [--env-file <file>] [--dependency-write <step> [--no-wait]] -- <Compose arguments>."); }
         return {options, flags, command, toolArgs, rest, method: definition.method};
     }
     const counts = command === "initialization-state" ? [2] : command === "resolve" ? [0, 1] : ["ls", "gc", "init-config", "check-config"].includes(command) ? [0] : [1];
