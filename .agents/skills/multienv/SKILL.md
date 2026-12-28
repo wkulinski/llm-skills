@@ -100,6 +100,9 @@ node <skill_dir>/scripts/cli.mjs check-config
 | Dodanie polecenia, hooka lub instalatora | [Adapter v2](references/configuration.md#adapter-v2-kolejność-i-pliki-środowiska) oraz [polecenia i dowody instalatorów (wspólne dla v1 i v2)](references/configuration.md#polecenia-i-dowody-instalatorów) |
 | Włączenie planów, edge lub prywatnych narzędzi | [Integracje v2](references/configuration.md#statyczny-kontrakt-wersji-2) |
 | Uruchomienie przykładowego projektu z PostgreSQL i HTTP | [Instrukcja przykładu](examples/project/README.md) |
+| Interpretacja wyniku CLI i logu | [Stan środowiska i wynik polecenia](references/configuration.md#stan-środowiska-i-wynik-polecenia) |
+| Diagnoza ponownej instalacji lub oczekiwania na indeks | [Ponowne użycie zależności](references/configuration.md#ponowne-użycie-zależności) i [sesje narzędzi](references/configuration.md#indeks-i-sesje-narzędzi) |
+| Wznowienie po błędzie | [Bezpieczne ponowienie operacji](references/configuration.md#bezpieczne-ponowienie-operacji) |
 
 Dla istniejącego manifestu v1 zobacz [stos i workspace v1](references/configuration.md#stos-compose-i-workspace),
 [bazy, publikacje i edge v1](references/configuration.md#bazy-publikacje-i-edge) oraz [integracje v1](references/configuration.md#integracje).

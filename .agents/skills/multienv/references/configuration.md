@@ -784,3 +784,100 @@ Pomija zakończony krok i kopię szablonu. Przy braku dziennika lub
 niepotwierdzonym wyniku zatrzymuje wykonanie. Sprawdź pochodzenie bazy
 i odtwórz kopię w izolacji według instrukcji projektu. Nie dopisuj
 historii ręcznie. Bez tej opcji obowiązuje dotychczasowe zachowanie.
+
+## Stan środowiska i wynik polecenia
+
+Wyniki `resolve` i `ls` rozdzielają bieżący stan usług od ostatniej inicjalizacji.
+
+| Pole | Jak je interpretować |
+|---|---|
+| `environment` | `prepared` oznacza przygotowanie plików, `missing` brak środowiska lub worktree. `running` i `stopped` opisują usługi łącznie. Przy `partial` sprawdź `residuals`, przy `unknown` sprawdź `inspection_errors`. Błąd inspekcji nie potwierdza braku zasobu. |
+| `runtime_mode` | Tryb `prepared` oznacza przygotowanie worktree, `test` aktywację samego TEST, a `full` aktywację DEV. W trybie `full` TEST mógł jeszcze nie być uruchamiany. Ostatnią inicjalizację TEST sprawdź w `initialization.test`, a bieżącą gotowość przez `test-readiness`. Zatrzymanie usług zachowuje tryb. |
+| `test_stack` | Opisuje tylko TEST. Jeśli działa wyłącznie TEST, zarówno `environment`, jak i `test_stack` mogą mieć wartość `running`. Przed użyciem DEV sprawdź go oddzielnie. |
+| `initialization.dev`, `initialization.test` | `ready` oznacza ukończenie ostatniego przebiegu. Przy `failed` lub pozostawionym `in-progress` sprawdź `stage`, `lastFailedStage` i `log`. Brak wpisu nie potwierdza sukcesu. |
+
+Wynik `ls` zawiera listę `environments`. Polecenie `resolve` zwraca opis
+wybranego środowiska. Przy braku jednoznacznego wyboru sprawdź `ambiguous`
+i `candidates` w JSON, nawet jeśli kod zakończenia jest niezerowy.
+Znaczenie pól planu opisują [lokalne plany issue](#lokalne-plany-issue).
+Odczytaj również kod zakończenia. Przykładowo `test-readiness` wypisuje
+`ready` albo `stale`. Oba wyniki oznaczają udany odczyt. Tylko pierwszy
+potwierdza gotowość. `initialization-state` również zwraca tekst.
+
+### Git i postęp operacji
+
+Po `prepare` lub `up` odczytaj pola `fetch`, `sync`, `rebase` i `reason`
+w obiekcie `git_update`. Przy `dirty_worktree` pole `files` wskazuje lokalne zmiany.
+Przy `remote_diverged` porównaj obie historie przed wypchnięciem zmian.
+Przy `fetch_failed` nie zakładaj aktualności lokalnych referencji.
+Sprawdź też `force_with_lease_may_be_needed`. Polecenie nie wykonuje push.
+
+Poniższy przykład pokazuje udany rebase i późniejszy błąd aplikacji.
+
+```json
+{"git_update":{"sync":"not_needed","rebase":"rebased","continued":true},"error":"Application did not respond"}
+```
+
+`continued` dotyczy przejścia z etapu Git do konfiguracji. O wyniku całego
+polecenia rozstrzyga kod zakończenia. Przy konflikcie rebase sprawdź
+`restored` i `head_after`. Wycofanie rebase zachowuje wcześniejszy fast-forward.
+
+`--move-changes` wymaga zgody i czystego docelowego worktree, gdy są zmiany
+do przeniesienia. Po konflikcie sprawdź oba katalogi i wskazany stash.
+Jeśli zastosowanie zmian jest niepewne, nie stosuj stasha drugi raz.
+
+CLI wypisuje zdarzenia faz oznaczone `[env]` na stderr, chyba że ustawiono
+`MULTIENV_QUIET=1`. Polecenie `template build` wypisuje na stdout najpierw
+zdarzenia budowy (po jednym obiekcie JSON w wierszu), a po sukcesie
+wielowierszowy raport JSON z polami `commit` i `templates`. W automatyzacji
+odczytuj zdarzenia i raport oddzielnie.
+
+W logu łącz początek i koniec fazy po `id`. Nie dodawaj czasu zagnieżdżonych etapów
+do czasu całej operacji. `lock-wait` oznacza oczekiwanie
+na blokadę, a `database-preparation-slot-wait` na miejsce do przygotowania
+bazy. Sprawdź równoległe operacje. Nie usuwaj plików blokad.
+
+## Ponowne użycie zależności
+
+| Co widać | Co sprawdzić |
+|---|---|
+| Pominięcie lokalnego etapu | Zgodne wejścia, opcje, środowisko wykonania i wymagane wyniki pozwalają zachować poprzedni sukces. Kontrola podstawowych plików nie wykrywa dowolnej zmiany wewnątrz pakietu. |
+| Próba odtworzenia w nowym worktree | Dla pustych katalogów docelowych silnik może użyć zgodnego wyniku z tej samej instalacji. Sprawdź wynik i aktualne potwierdzenie etapu. Sama faza `*-artifact-restore` potwierdza próbę. |
+| Próba uruchomienia instalatora | Faza `*-execute` może nastąpić także po nieudanej próbie odtworzenia. Sprawdź wynik fazy i komunikat błędu. Zajęta blokada lub niezgodna generacja zapisu mogą zatrzymać próbę przed startem instalatora. Aby ustalić powód ponownej instalacji, sprawdź zmiany obrazu, opcji, wejść i poprzedniego etapu oraz ostatni ręczny zapis. |
+
+Przy [ręcznym zapisie](#ręczny-zapis-zależności) przerwanie po unieważnieniu
+wyniku wymaga ponownego sprawdzenia etapu i jego następców. Najpierw upewnij
+się, że proces zapisujący zakończył pracę. Potem ponów inicjalizację właściwego
+stosu. Dla `ownershipDirectories` silnik naprawia potwierdzoną niezgodność
+właściciela i sprawdza wynik. Przy błędzie odczytu metadanych przywróć dostęp
+do wskazanej ścieżki przed ponowieniem.
+
+## Indeks i sesje narzędzi
+
+Przy włączonym CMM sprawdź `index` w wyniku `resolve`. Aplikacja może już
+działać, gdy indeks czeka w kolejce (`queued`) lub powstaje (`building`).
+Przy `deferred` sprawdź trwające operacje na środowisku. Przy `failed`
+ustal przyczynę przed ponowieniem. Nie uruchamiaj ręcznie `index-build`.
+
+Zwykła aktywacja może zachować sesję z gotowym indeksem. Multienv
+kontroluje start procesów. Obsługę żądań w otwartej sesji określa klient.
+`down` i `destroy` zatrzymują zarządzane procesy narzędzi danego worktree,
+również odłączone procesy potomne rozpoznane po danych uruchomienia.
+Gdy trwa `index-stop`,
+sprawdź log operacji i status narzędzia. Jeśli silnik nie potwierdzi
+zakończenia procesów, zachowaj ich dane i wyjaśnij przeszkodę.
+
+## Bezpieczne ponowienie operacji
+
+Po przerwaniu odczytaj `resolve` i log. Ponawiaj operację w granicach
+[udzielonej zgody](../SKILL.md#zatrzymanie-i-usuwanie). Nie dopisuj
+brakujących potwierdzeń i nie dodawaj `--force` w celu obejścia odmowy.
+
+| Objaw | Bezpieczny następny krok |
+|---|---|
+| Przerwana kopia bazy | Po potwierdzeniu właściciela i zakończenia pracy ponów właściwą aktywację. `reset-db --incomplete` dotyczy tylko niedokończonych kopii. W wyniku `recovered` lista `databases` wskazuje cele do ponownego przygotowania, a `preserved` zachowane bazy. `nothing to recover` oznacza brak kopii do uzgodnienia. |
+| Baza ma stan `credentials-pending` | Sprawdź ustawienia połączenia i log. Stan bazy `ready` potwierdza połączenie danymi aplikacji. Osobno sprawdź migracje i wynik inicjalizacji stosu. |
+| Brak dziennika lub niepewny wynik kroku zmieniającego dane | Zatrzymaj zapisy. Sprawdź [historię generacji](#kroki-wymagające-historii-generacji) i zastosuj instrukcję odzyskiwania danych projektu. |
+| Utrata odpowiedzi po publikacji szablonu | Sprawdź `template ls` i log. Przy ponowieniu silnik sprawdzi zasoby publikacji. Ostrzeżenie o sprzątaniu po publikacji samo w sobie nie wymaga usunięcia szablonu. |
+| TEST po zmianie modelu Compose | Sprawdź `test-readiness`. Przy `stale` zweryfikuj pliki i własność zasobów. Po usunięciu przyczyny ponów dozwoloną aktywację TEST. |
+| `removal incomplete` | Sprawdź pozostałości. Przed ponowieniem `destroy` oceń nową pracę, zmiany gałęzi i nowe zasoby. Poprzednia zgoda nie obejmuje zmian powstałych po ocenie. |
