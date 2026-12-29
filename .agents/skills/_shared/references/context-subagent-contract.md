@@ -199,7 +199,7 @@ Decyzje zadania przekaż osobno w handoffie. Przykład wejścia do `write`:
   pliku. `omitted` oznacza świadome pominięcie, np. nieaktywnej referencji.
   `missing` oznacza niedostępność pliku i wyklucza deklarację jego odczytu.
   Rozłączne sekcje mogą mieć różne stany.
-- `active_overrides` jest puste lub zawiera `CQRS_MONOLITH_STANDARD_OVERRIDES=1`
+- `active_overrides` jest puste lub zawiera `cqrsMonolith`
   przy aktywnym rozszerzeniu profilu PHP. Helper zapisuje z B `repository`,
   `branch`, `head`, `worktree` oraz diagnostyczny czas `generated_at`.
   Dla odczytanych źródeł A dodaje `sha256` całego pliku do wykrywania zmian.
@@ -208,11 +208,9 @@ Decyzje zadania przekaż osobno w handoffie. Przykład wejścia do `write`:
   i sekretów. `validate` sprawdza strukturę i granice ścieżek. `verify` oraz
   `summary` rozdzielają stan Git, zgodność konfiguracji i dostępność odczytanych
   źródeł. Żadna z tych kontroli nie potwierdza kompletności obowiązków.
-- Wersja 1 (także dawny autor `context-refresher`) służy wyłącznie do
-  diagnostyki Git. Odczyty są niepotwierdzone. Sprzeczne `already_read`
-  i `omitted` lub niepełny stan Git wymagają odtworzenia. Przed nową próbą
-  przygotuj wersję 2 z rzeczywistych odczytów, bez przepisywania starych list,
-  historycznych wykonań ani wejść aktywnej próby.
+- Obsługiwana jest wyłącznie wersja 2. Po odrzuceniu formatu uruchom
+  `$context-refresh` i przygotuj manifest z aktualnych odczytów. Zachowaj
+  wejścia aktywnej próby i historię wykonań.
 
 ## Polityka zbierania danych
 

@@ -31,7 +31,7 @@ export function runAgentCacheClear({cachePath, cwd = resolveRepositoryRoot()} = 
 
 async function main() {
     if (process.argv.includes("--help") || process.argv.includes("-h")) {
-        process.stdout.write("Usage: clear.mjs [--help]\nExplicitly empty repository-local CACHE_PATH with workflows stopped; preserve durable storage.\n");
+        process.stdout.write("Usage: clear.mjs [--help]\nEmpty the repository cache (<CACHE_PATH>) after stopping workflows. Durable storage is preserved.\n");
         return;
     }
     if (process.argv.length > 2) { throw new Error("Usage: clear.mjs [--help]"); }

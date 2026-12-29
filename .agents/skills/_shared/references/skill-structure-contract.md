@@ -29,10 +29,18 @@ repozytorium; ten plik opisuje kontrakt, a nie jego implementację.
   w B.
 - `<CACHE_PATH>` to absolutny wynik
   `node <skills_root>/_shared/scripts/artifact-path.mjs cache-root` uruchomionego
-  w B. Resolver ładuje aktywne pliki env B przez `env-load.sh` z A, bez
-  odziedziczonego `CACHE_PATH`; brak lub pusta wartość oznacza
-  `./var/agent/cache` w B. Cache nie jest kluczem `docs_map`.
-- Pozostałe ścieżki `docs_map` czytaj z `AGENTS.md` B i rozwiązuj względem B.
+  w B. Pole `paths.cache` pochodzi z `./.agents/config/_shared.json` w B.
+  Plik `./.agents/config/_shared.local.json` może je nadpisać. Brak lub pusta
+  wartość oznacza `./var/agent/cache`.
+- Ścieżki dokumentów rozwiązuj względem B. Dla każdej potrzebnej ścieżki uruchom
+  w katalogu głównym B `node <skills_root>/_shared/scripts/shared-settings.mjs documentation.MAIN_DOC`,
+  podstawiając właściwy klucz po `documentation.`. Zachowaj wzorzec `MODULE_DOCS_GLOB`.
+  Katalog wiadomości pobieraj osobno przez `paths.commitMessageDir`. Może być absolutny.
+- Czytnik wybiera każde pole z `./.agents/config/_shared.local.json` (ignorowany
+  i nieśledzony), następnie z `./.agents/config/_shared.json`. Nie pobieraj
+  wartości z Markdown ani z szablonu. Kod 1 oznacza brak pola w obu warstwach.
+  Pomiń pole opcjonalne. Przy wymaganym zapytaj o ścieżkę przed zależną czynnością
+  i wstrzymaj tylko tę czynność. Kod 2 oznacza błąd konfiguracji lub wywołania.
   Gdy B różni się od katalogu sesji, używaj jego absolutnego roota w narzędziach
   odczytu/wyszukiwania i jako katalogu pracy helperów z A. Wspólne instrukcje
   nie oznaczają wspólnego stanu workflow.
@@ -58,7 +66,7 @@ Po wybraniu aktywnego skilla stosuj kolejność (od najwyższego priorytetu):
 
 1. Instrukcje systemowe/developerskie środowiska
 2. Polecenie użytkownika z bieżącego zadania
-3. `./AGENTS.md` i dokumenty z `docs_map` (lokalne zasady repo). Dokumentacja
+3. `./AGENTS.md` i dokumenty wskazane przez `documentation` (lokalne zasady repo). Dokumentacja
    modułów (`MODULE_DOCS_GLOB`) opisuje kontrakty modułów, ale nie zmienia zasad.
 4. Bieżący `SKILL.md`
 5. Pliki wskazane w `shared_files`; kolejność aktywnych standardów stacka
@@ -99,7 +107,8 @@ Obejmuje ona cały aktywny `SKILL.md` oraz obowiązkowe wejścia bieżącego kro
   guardu `read-before-write`.
 - Każdy wpis musi wskazywać istniejący, regularny plik pod `skills_root`, a
   lokalne zależności deklarowanych plików `.mjs` również muszą być zadeklarowane,
-  także wywoływane skrypty Bash (np. `env-load.sh` resolvera cache). Dostawa
+  także zależności wywoływane przez Bash. Dla `env-load.sh` dołącz
+  `shared-settings.mjs` z importami, deklarację i szablon właściciela `_shared`. Dostawa
   obejmuje skill i pełne zadeklarowane domknięcie zależności, nie zakłada pełnego
   checkoutu katalogu ani kopiowania instalacji do projektu konsumenta.
 - Semantyka obowiązuje niezależnie od tego, czy harness automatycznie doczytuje
@@ -112,9 +121,10 @@ Obejmuje ona cały aktywny `SKILL.md` oraz obowiązkowe wejścia bieżącego kro
 
 - Ścieżki narzędzi projektu ustalaj wyłącznie przez
   `<skills_root>/_shared/scripts/env-load.sh` (`resolve_tool_cmd`).
-- `resolve_tool_cmd` jest jedynym źródłem prawdy; nie wyprowadzaj ścieżek ręcznie
-  z `BIN_PATH` ani nie składaj ich z fragmentów — env jest ładowany automatycznie
-  w resolverze.
+- Powłoka wymaga Node.js 22+ w `PATH` do odczytu JSON przed wyborem narzędzia.
+  Dotyczy to również wyboru pośrednika `node`. Resolver sprawdza wykonywalny
+  plik w `tools.binPath`, potem kandydatów wywołującego i narzędzie w `PATH`.
+  Pusty prefiks pomija pośrednika. Nie składaj ścieżek ręcznie.
 - W ramach jednego zadania nie mieszaj wielu wariantów entrypointów.
 
 ## Powiązania

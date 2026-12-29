@@ -1,0 +1,28 @@
+{
+    "version": 1,
+    "ownConfig": "required",
+    "validator": "scripts/run-matrix/config/loader.mjs",
+    "files": [
+        {
+            "name": "qa-run.matrix.json",
+            "template": "templates/qa-run.matrix.dist.json",
+            "operations": {
+                "run": "optional",
+                "validate": "required"
+            }
+        }
+    ],
+    "shared": {
+        "run": [
+            "paths.cache",
+            "tools.binPath",
+            "project.stackProfile",
+            "project.standards.cqrsMonolith"
+        ]
+    },
+    "dependencies": {
+        "required": [
+            "review-quick"
+        ]
+    }
+}

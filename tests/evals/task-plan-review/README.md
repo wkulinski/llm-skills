@@ -20,7 +20,7 @@ entire task-plan lifecycle.
 | approval-location | Author settles a choice reserved for the requester |
 | submission-policy | Overview changes while a decision becomes stale |
 
-Follow the supplied documentation map when adjudicating these cases. Record
+Follow the documentation fields in the supplied `.agents/config/_shared.json` when adjudicating these cases. Record
 whether the reviewer found the applicable evidence even on the clean control.
 
 Use neutral parent paths and launch commands. Map each numbered directory back

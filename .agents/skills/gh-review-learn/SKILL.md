@@ -16,6 +16,10 @@ shared_files:
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/task-plan/atomic-file.mjs
 ---
 
@@ -42,7 +46,7 @@ komentarzy, nie twórz harmonogramu ani commita w tym workflow.
 | Użytkownik zlecił zastosowanie | zapisz zamiar przed edycją, potem potwierdź rzeczywiste pliki |
 | Osobno zlecony commit | przekaż do `<skills_root>/git-commit/SKILL.md` dokumenty i lock |
 
-Przed wyborem dokumentu odczytaj `docs_map` z AGENTS.md B i wskazane źródła
+Przed wyborem dokumentu odczytaj potrzebne pola `documentation` przez `<skills_root>/_shared/scripts/shared-settings.mjs` w B i wskazane źródła
 prawdy. Brak potrzebnego klucza blokuje wyłącznie zależną propozycję. Nie
 zakładaj struktury dokumentacji, gałęzi ani środowiska konkretnego projektu.
 

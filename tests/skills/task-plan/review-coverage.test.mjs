@@ -72,7 +72,8 @@ describe("plan-review evaluation fixture isolation and scoring", () => {
                 if (index < 10) {
                     expect(rules).toContain("Read-only review.");
                 } else {
-                    expect(rules).toContain("MODULE_INDEX_DOC: docs/modules/README.md");
+                    expect(rules).toContain(".agents/config/_shared.json");
+                    expect(JSON.parse(files[".agents/config/_shared.json"]).documentation.MODULE_INDEX_DOC).toBe("docs/modules/README.md");
                     expect(files["docs/modules/orders/README.md"]).toContain("../../decisions/07.md");
                     expect(files["docs/decisions/07.md"]).toBeTruthy();
                 }

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import {randomUUID} from "node:crypto";
+import {discoverConsumerConfig, expandSettings, readConfigText, readConsumerConfig} from "../../_shared/scripts/consumer-config.mjs";
 import {resolveArtifactCacheRoot} from "../../_shared/scripts/artifact-path.mjs";
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
 import { collectBundle } from "./lib/collector.mjs";
-import { loadConfig, loadPricing } from "./lib/config.mjs";
+import { runtimeConfig, settings } from "./lib/config.mjs";
 import { OpenCodeReader } from "./lib/opencode.mjs";
 import { parseSince } from "./lib/util.mjs";
 import { createClient } from "./lib/client.mjs";
@@ -15,7 +16,7 @@ import { withManagedServer } from "./lib/server.mjs";
 
 async function main() {
     const args = parseArgs(process.argv.slice(2));
-    await loadEnvironment(resolve(flagOne(args, "directory") ?? process.cwd()));
+
     switch (args.command) {
         case "prepare":
             await prepare(args);
@@ -52,11 +53,8 @@ async function main() {
 async function prepare(args) {
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
     assertNoRemovedOutputFlags(args);
-    const configPath = resolve(cwd, flagOne(args, "config") ?? ".owe/config.json");
-    const pricingPath = resolve(cwd, flagOne(args, "pricing") ?? ".owe/pricing.json");
-    const analysisDir = resolve(cwd, flagOne(args, "analysis-dir") ?? defaultAnalysisDir(cwd));
-    const config = withOverrides(await loadRuntimeConfig(configPath), args, cwd);
-    const pricing = await loadPricing(pricingPath);
+    const {config, analysisDir} = await reportSettings(args, cwd);
+    const {values: pricing} = await readSettings(args, cwd, "pricing");
     const sessions = flagMany(args, "session");
     const sinceLabel = flagOne(args, "since") ?? "30d";
     const contentMode = parseContentMode(flagOne(args, "content") ?? config.collection.content_mode);
@@ -105,10 +103,9 @@ async function prepare(args) {
 async function inspect(args) {
     const sessionId = args.positionals[0];
     if (!sessionId) { throw new Error("Usage: node .agents/skills/opencode-workflow-economics/scripts/owe.mjs inspect <session-id> [options]"); }
-    const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
     args.flags.set("session", [sessionId]);
     if (!args.flags.has("content")) { args.flags.set("content", ["full"]); }
-    args.flags.set("analysis-dir", [resolve(defaultAnalysisDir(cwd), `inspect-${safeId(sessionId)}`)]);
+    args.inspectId = sessionId;
     await prepare(args);
 }
 
@@ -116,7 +113,7 @@ async function list(args) {
     const type = args.positionals[0];
     if (!type) { throw new Error("Usage: owe list patterns|overlaps|roots|subagents|models|activities [options]"); }
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
-    const analysisDir = resolve(cwd, flagOne(args, "analysis-dir") ?? defaultAnalysisDir(cwd));
+    const {analysisDir} = await reportSettings(args, cwd);
     const output = await listReportItems({
         analysis_dir: analysisDir,
         type,
@@ -132,9 +129,7 @@ async function list(args) {
 
 async function brief(args) {
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
-    const analysisDir = resolve(cwd, flagOne(args, "analysis-dir") ?? defaultAnalysisDir(cwd));
-    const configPath = resolve(cwd, flagOne(args, "config") ?? ".owe/config.json");
-    const config = await loadRuntimeConfig(configPath);
+    const {config, analysisDir} = await reportSettings(args, cwd);
     process.stdout.write(await readReportBrief(analysisDir, config.reporting.brief));
 }
 
@@ -143,7 +138,7 @@ async function show(args) {
     const id = args.positionals[1];
     if (!type || !id) { throw new Error("Usage: owe show pattern|overlap|root <id> [--json]"); }
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
-    const analysisDir = resolve(cwd, flagOne(args, "analysis-dir") ?? defaultAnalysisDir(cwd));
+    const {analysisDir} = await reportSettings(args, cwd);
     const output = await showReportItem({
         analysis_dir: analysisDir,
         type,
@@ -157,10 +152,8 @@ async function show(args) {
 
 async function doctor(args) {
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
-    const configPath = resolve(cwd, flagOne(args, "config") ?? ".owe/config.json");
-    const pricingPath = resolve(cwd, flagOne(args, "pricing") ?? ".owe/pricing.json");
-    const config = withOverrides(await loadRuntimeConfig(configPath), args, cwd);
-    await loadPricing(pricingPath);
+    const {config, sources} = await reportSettings(args, cwd);
+    const pricing = await readSettings(args, cwd, "pricing");
     await withManagedServer({
         base_url: config.opencode.base_url,
         directory: config.opencode.directory,
@@ -174,79 +167,55 @@ async function doctor(args) {
         console.log(`OpenCode: ${base_url}`);
         console.log(`Directory: ${config.opencode.directory}`);
         console.log(`Visible sessions: ${sessions.length}`);
-        console.log(`Config: ${configPath}`);
-        console.log(`Pricing: ${pricingPath}`);
+        console.log(`Config: ${sources.join(", ") || "defaults"}`);
+        console.log(`Pricing: ${pricing.sources.join(", ")}`);
     });
+}
+
+const skill = "opencode-workflow-economics";
+const declaration = discoverConsumerConfig(skill);
+
+async function readSettings(args, directory, flag) {
+    const operation = flag === "pricing" ? "estimate" : "report";
+    const file = declaration.files.find(spec => Object.hasOwn(spec.operations, operation)).name;
+    const keys = Object.keys(settings(file).fields);
+    const result = await readConsumerConfig({skill, file, operation, keys, directory, filePath: flagOne(args, flag) ?? undefined});
+    return {values: expandSettings(result.values), sources: [...new Set(Object.values(result.sources))]};
+}
+
+export function defaultAnalysisDir(cwd) {
+    return resolve(resolveArtifactCacheRoot(cwd), "owc");
+}
+
+async function reportSettings(args, cwd) {
+    const {values, sources} = await readSettings(args, cwd, "config");
+    const config = runtimeConfig(values);
+    config.opencode.base_url = flagOne(args, "base-url") ?? config.opencode.base_url;
+    config.opencode.directory = resolve(cwd, flagOne(args, "project") ?? config.opencode.directory);
+    const base = resolve(cwd, flagOne(args, "analysis-dir") ?? values.reportsPath ?? defaultAnalysisDir(cwd));
+    const analysisDir = args.inspectId ? resolve(base, `inspect-${safeId(args.inspectId)}`) : base;
+    return {config, sources, analysisDir};
 }
 
 async function init(args) {
     const force = hasFlag(args, "force");
     const cwd = resolve(flagOne(args, "directory") ?? process.cwd());
-    const skillRoot = fileURLToPath(new URL("..", import.meta.url));
-    const templateSource = resolve(skillRoot, "templates");
-    const configDirectory = resolve(cwd, ".owe");
-    await mkdir(configDirectory, { recursive: true });
-    await copyFilePreserving(resolve(templateSource, "config.json"), resolve(configDirectory, "config.json"), force);
-    await copyFilePreserving(resolve(templateSource, "pricing.json"), resolve(configDirectory, "pricing.json"), force);
-    console.log(`OWE config: ${resolve(configDirectory, "config.json")}`);
-    console.log(`OWE pricing: ${resolve(configDirectory, "pricing.json")}`);
-}
-
-function withOverrides(config, args, cwd) {
-    return {
-        ...config,
-        opencode: {
-            base_url: flagOne(args, "base-url") ?? config.opencode.base_url,
-            directory: resolve(cwd, flagOne(args, "project") ?? config.opencode.directory),
-        },
-    };
-}
-
-async function loadRuntimeConfig(configPath) {
-    return loadConfig(configPath, {
-        onWarning: (warning) => console.warn(`OWE config warning: ${warning}`),
-    });
-}
-
-export function defaultAnalysisDir(cwd) {
-    const configured = process.env.OWC_PATH || resolve(resolveArtifactCacheRoot(cwd), "owc");
-    return resolve(cwd, configured);
-}
-
-async function loadEnvironment(cwd) {
-    const externallySet = new Set(["OWC_PATH"].filter((key) => typeof process.env[key] !== "undefined"));
-    for (const filename of [".env", ".env.local"]) {
-        let content;
-        try {
-            content = await readFile(resolve(cwd, filename), "utf8");
-        } catch (error) {
-            if (error.code === "ENOENT") { continue; }
-            throw error;
+    for (const spec of declaration.files) {
+        const destination = resolve(cwd, spec.project);
+        // Reject links before creating directories or replacing an existing file.
+        if (readConfigText(destination) !== undefined && !force) {
+            console.log(`Preserved existing: ${destination}`);
+            continue;
         }
-        for (const line of content.split(/\r?\n/)) {
-            const match = /^\s*(OWC_PATH)\s*=\s*(.*?)\s*$/.exec(line);
-            if (!match || externallySet.has(match[1])) { continue; }
-            const rawValue = match[2];
-            process.env[match[1]] = rawValue.replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, (_, doubleQuoted, singleQuoted) => doubleQuoted ?? singleQuoted);
+        await mkdir(resolve(cwd, ".agents/config"), {recursive: true});
+        const data = await readFile(resolve(import.meta.dirname, "..", spec.template));
+        const temporary = force ? `${destination}.${randomUUID()}.tmp` : destination;
+        await writeFile(temporary, data, {mode: 0o600, flag: "wx"});
+        if (force) {
+            try { await rename(temporary, destination); }
+            finally { await rm(temporary, {force: true}); }
         }
-    }
-}
-
-async function copyFilePreserving(source, destination, force) {
-    if (!force && await exists(destination)) {
-        console.log(`Preserved existing: ${destination}`);
-        return;
-    }
-    await writeFile(destination, await readFile(source), { mode: 0o600 });
-}
-
-async function exists(path) {
-    try {
-        await stat(path);
-        return true;
-    } catch (error) {
-        if (error.code === "ENOENT") { return false; }
-        throw error;
+        console.log(`OWE ${spec.name}: ${destination}`);
     }
 }
 
@@ -320,7 +289,7 @@ Commands:
   node .agents/skills/opencode-workflow-economics/scripts/owe.mjs show pattern|overlap|root <id> [--json]
 
 Reporting:
-  --analysis-dir PATH  Canonical report directory; takes precedence over OWC_PATH and the default below
+  --analysis-dir PATH  Canonical report directory; takes precedence over reportsPath and the default below
 
 Navigation options:
   --sort total-cost|frequency|median-cost|cost|created
@@ -332,17 +301,17 @@ Navigation options:
   --json               Return machine-readable detail/list output
 
   Common options:
-  --directory PATH   Directory containing .owe configuration (default: cwd)
+  --directory PATH   Project root for both file pairs and relative paths (default: cwd)
   --project PATH     OpenCode project directory (default from config)
-  --config PATH      Config JSON (default: .owe/config.json)
-  --pricing PATH     Pricing JSON (default: .owe/pricing.json)
+  --config PATH      Replace .agents/config/opencode-workflow-economics[.local].json
+  --pricing PATH     Replace .agents/config/opencode-workflow-economics.pricing[.local].json
   --base-url URL     Running OpenCode server (default: http://localhost:4096)
   --server MODE      Server lifecycle: auto (default) or existing
 
   Default analysis directory:
   <CACHE_PATH>/owc, where <CACHE_PATH> is the consumer project's cache resolved
-  from its env files (default: var/agent/cache; an inherited CACHE_PATH is ignored).
-  OWC_PATH overrides this default; --analysis-dir overrides both.
+  from paths.cache in _shared.json or _shared.local.json (default: var/agent/cache).
+  reportsPath overrides this default; --analysis-dir overrides both.
 `);
 }
 

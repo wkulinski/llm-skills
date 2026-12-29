@@ -24,10 +24,15 @@ plugins and consumer configuration before trusting them.
 ## Workflows with external effects
 
 The external plan review of [`$task-plan`](.agents/skills/task-plan/SKILL.md)
-starts a separate agent process through its CLI directly (harness, model and thinking from
-`PLAN_REVIEW_*` in the project env) in the configured harness permission mode (`PLAN_REVIEW_<N>_MODE`), **without
-additional tool restrictions**: the read-only boundary for repository files is only
-the prompt and the `$code-review` rules. The reviewer may drive the dev
+starts a separate CLI process. Both [project and private profiles](docs/CONFIGURATION.md#external-plan-review)
+can select any supported mode. Review the effective list before running a plan.
+Codex `auto-review` requests workspace writes and `full-access` requests
+`danger-full-access`, both with approvals set to `never`. Claude
+`bypassPermissions` requests execution without permission prompts. OpenCode
+uses the configured agent's permissions. The runner passes these arguments
+without verifying the client's effective permissions or adding tool restrictions.
+Reviewers must write their assigned response. The prompt and `$code-review`
+rules instruct them to leave repository sources unchanged. The reviewer may drive the dev
 application through read-only Playwright interactions; changing persistent test
 data requires explicit user authorization. A changed bound input
 ends the round in the owner's self review but does not prevent or undo writes.

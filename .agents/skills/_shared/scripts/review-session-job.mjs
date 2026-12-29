@@ -13,13 +13,14 @@ import {fileURLToPath} from "node:url";
 import {isDeepStrictEqual} from "node:util";
 
 import {resolveArtifactCacheRoot, resolveRepositoryRoot} from "./artifact-path.mjs";
-import {spawnSync} from "./file-process.mjs";
+import {readConsumerConfig} from "./consumer-config.mjs";
+import {DEFAULT_TIMEOUT_SECONDS, MAX_PROFILES, resolveMode, validIdentifiers} from "./review-harness.mjs";
 import {isMainModule} from "./is-main-module.mjs";
 import {inspectReviewFindings} from "./review-report.mjs";
 
 export const JOB_VERSION = 1;
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-export const ATTEMPTS = Object.freeze(["1", "2", "3"]);
+export const ATTEMPTS = Object.freeze(Array.from({length: MAX_PROFILES}, (_, index) => String(index + 1)));
 export const ENVELOPE_STATUSES = Object.freeze(["COMPLETE", "INCOMPLETE", "BLOCKED", "STALE"]);
 export const FAILURE_REASONS = Object.freeze([
     "LAUNCH_FAILED",
@@ -27,20 +28,11 @@ export const FAILURE_REASONS = Object.freeze([
     "TIMEOUT_STOPPED",
     "TIMEOUT_STOP_UNCONFIRMED",
 ]);
-export const DEFAULT_TIMEOUT_SECONDS = 1200;
+export {DEFAULT_TIMEOUT_SECONDS};
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PREFIX_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 const SKILLS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const ENV_LOADER = fileURLToPath(new URL("./env-load.sh", import.meta.url));
-// Keys are positional arguments, never interpolated into shell source.
-const CONFIG_SCRIPT = `set +eu
-source "$1" >/dev/null || exit 1
-ensure_repo_env_loaded "$2" >/dev/null || true
-shift 2
-for key in "$@"; do printf '%s=%s\\0' "$key" "\${!key:-}"; done
-`;
-
 export class JobError extends Error {
     constructor(code, message, details = {}) {
         super(message);
@@ -77,62 +69,45 @@ function contains(root, candidate) {
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function configKeys(prefix) {
-    const keys = [`${prefix}_TIMEOUT_SECONDS`];
-    for (const attempt of ATTEMPTS) {
-        for (const field of ["HARNESS", "MODEL", "THINKING", "MODE"]) {
-            keys.push(`${prefix}_${attempt.toUpperCase()}_${field}`);
-        }
+export async function preparePlanReview(options) {
+    const directory = resolveRepositoryRoot(options.root ?? process.cwd());
+    let values;
+    try {
+        ({values} = await readConsumerConfig({skill: "task-plan", operation: "review", directory,
+            keys: ["review.profiles", "review.timeoutSeconds"]}));
+    } catch (error) {
+        return {job_path: null, next: selfNext("CONFIG_INVALID", error.message)};
     }
-    return keys;
+    return prepareJob(options, {profiles: values["review.profiles"], timeoutSeconds: values["review.timeoutSeconds"]});
 }
 
-/**
- * Read the review configuration from the project env (env-load.sh), so the
- * consumer project's env files decide the reviewer, not the caller's shell.
- */
-export function readProjectConfig(repo, prefix) {
-    const keys = configKeys(prefix);
-    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", CONFIG_SCRIPT, "review-session-config", ENV_LOADER, repo, ...keys], {
-        cwd: repo, env: {...process.env}, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL",
-    });
-    if (result.error || result.status !== 0) {
-        throw new JobError("CONFIG_UNREADABLE", "Cannot read the review configuration through env-load.sh.");
-    }
-    const values = {};
-    for (const entry of String(result.stdout ?? "").split("\0")) {
-        const separator = entry.indexOf("=");
-        if (separator > 0) { values[entry.slice(0, separator)] = entry.slice(separator + 1); }
-    }
-    return values;
-}
+const profileFields = ["harness", "model", "thinking", "mode"];
 
-/**
- * Turn raw env values into attempts. Empty profiles are absent; incomplete
- * profiles produce warnings and are skipped without disabling valid profiles.
- */
-export function resolveAttempts(values, prefix) {
+export function resolveAttempts({profiles = [], timeoutSeconds = DEFAULT_TIMEOUT_SECONDS}) {
     const attempts = [];
     const problems = [];
     const warnings = [];
-    for (const name of ATTEMPTS) {
-        const read = (field) => String(values[`${prefix}_${name.toUpperCase()}_${field}`] ?? "").trim();
-        // HARNESS is the direct CLI: claude (Claude Code), codex (Codex CLI), opencode (OpenCode).
-        const fields = {HARNESS: read("HARNESS"), MODEL: read("MODEL"), THINKING: read("THINKING"), MODE: read("MODE")};
-        const missing = Object.keys(fields).filter(field => fields[field] === "");
-        if (missing.length === 4) { continue; }
-        if (missing.length > 0) {
-            warnings.push({code: "PROFILE_CONFIG_INVALID", profile: name,
-                missing_keys: missing.map(field => `${prefix}_${name}_${field}`),
-                message: `Review profile ${name} skipped: required settings are missing (${missing.join(", ")}).`});
-            continue;
-        }
-        attempts.push({name, provider: fields.HARNESS, model: fields.MODEL, thinking: fields.THINKING, mode: fields.MODE});
+    if (!Array.isArray(profiles) || profiles.length > ATTEMPTS.length) {
+        problems.push("review.profiles must contain at most three profiles");
+    } else {
+        profiles.forEach((profile, index) => {
+            const name = ATTEMPTS[index];
+            const invalid = (missing = []) => warnings.push({code: "PROFILE_CONFIG_INVALID", profile: name,
+                missing_keys: missing, message: `Review profile ${name} skipped: check fields, identifiers and harness mode.`});
+            if (!profile || typeof profile !== "object" || Array.isArray(profile)
+                || Object.entries(profile).some(([key, value]) => !profileFields.includes(key) || typeof value !== "string")) {
+                return invalid();
+            }
+            const missing = profileFields.filter(key => !profile[key]?.trim());
+            if (missing.length === profileFields.length) { return; }
+            if (missing.length) { return invalid(missing); }
+            const [provider, model, thinking, mode] = profileFields.map(key => profile[key].trim());
+            if (!validIdentifiers(model, thinking) || !resolveMode(provider, mode)) { return invalid(); }
+            attempts.push({name, provider, model, thinking, mode});
+        });
     }
-    const rawTimeout = String(values[`${prefix}_TIMEOUT_SECONDS`] ?? "").trim();
-    const timeoutSeconds = rawTimeout === "" ? DEFAULT_TIMEOUT_SECONDS : Number(rawTimeout);
-    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0) {
-        problems.push(`${prefix}_TIMEOUT_SECONDS must be a positive integer`);
+    if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0) {
+        problems.push("review.timeoutSeconds must be a positive integer");
     }
     return {attempts, timeoutSeconds, problems, warnings};
 }
@@ -295,11 +270,11 @@ function previousCycleJob(options, repo, prefix, cwd) {
     return previous;
 }
 
-export function prepareJob(options, {cwd = process.cwd(), now = new Date(), readConfig = readProjectConfig} = {}) {
+export function prepareJob(options, {cwd = process.cwd(), now = new Date(), profiles, timeoutSeconds} = {}) {
     const repo = canonicalPath(resolveRepositoryRoot(options.root ?? cwd));
     const prefix = String(options.prefix ?? "");
     if (!PREFIX_PATTERN.test(prefix)) {
-        throw new JobError("INVALID_PARAMETERS", "--prefix must be an upper-case env prefix, e.g. PLAN_REVIEW.");
+        throw new JobError("INVALID_PARAMETERS", "--prefix must be an upper-case cycle label, e.g. PLAN_REVIEW.");
     }
     if (typeof options.kind !== "string" || !/^[a-z][a-z0-9-]*$/.test(options.kind)) {
         throw new JobError("INVALID_PARAMETERS", "--kind must be a kebab-case label, e.g. plan-review.");
@@ -310,12 +285,7 @@ export function prepareJob(options, {cwd = process.cwd(), now = new Date(), read
     const directory = jobDirectory(repo, options.jobId);
 
     const previous = previousCycleJob(options, repo, prefix, cwd);
-    let config;
-    try {
-        config = resolveAttempts(readConfig(repo, prefix), prefix);
-    } catch (error) {
-        return {job_path: null, next: selfNext("CONFIG_UNREADABLE", error.message)};
-    }
+    const config = resolveAttempts({profiles, timeoutSeconds});
     const incompatible = [];
     config.attempts = config.attempts.filter(attempt => {
         if (attempt.provider !== "codex" || attempt.mode !== "read-only") { return true; }
@@ -844,16 +814,13 @@ export function recordInterruption({jobPath, stopped = true}) {
 
 function usage() {
     return `Usage:
-  review-session-job.mjs prepare --prefix <ENV_PREFIX> --kind <label> --job-id <uuid> --task <file> --context <file>... [--root <repo>] [--previous-job <job.json>]
+  review-session-job.mjs prepare --prefix PLAN_REVIEW --kind <label> --job-id <uuid> --task <file> --context <file>... [--root <repo>] [--previous-job <job.json>]
   review-session-job.mjs bind-session --job <job.json> --inspect <identity.json> [--parent-id <agent-id>]
   review-session-job.mjs accept --job <job.json> --response <assigned-response.json> --inspect <identity.json>
   review-session-job.mjs record-failure --job <job.json> --reason <${FAILURE_REASONS.join("|")}>
 
-Configuration comes from the project env: <PREFIX>_<N>_{HARNESS,MODEL,THINKING,MODE}
-for N=1,2,3 in preference order (empty profiles are skipped; incomplete ones are
-skipped with warnings), and <PREFIX>_TIMEOUT_SECONDS
-(default ${DEFAULT_TIMEOUT_SECONDS}). HARNESS is the direct CLI (claude, codex,
-opencode); MODEL and THINKING are native harness identifiers.
+Read review.profiles and review.timeoutSeconds from task-plan.json and
+task-plan.local.json in .agents/config. The prefix identifies the cycle.
 Pass --previous-job only for another round of the same planning cycle. Unchanged
 failed profiles are skipped; changed settings enable retries. Omit it for a new
 cycle. skipped_profiles is a brief progress notice, not a blocker.
@@ -880,7 +847,7 @@ function parseArgs(argv) {
     return options;
 }
 
-function run(argv) {
+async function run(argv) {
     if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
         process.stdout.write(usage());
         return 0;
@@ -888,7 +855,7 @@ function run(argv) {
     const options = parseArgs(argv);
     let result;
     if (options.command === "prepare") {
-        result = prepareJob(options);
+        result = await preparePlanReview(options);
     } else if (options.command === "bind-session") {
         result = bindSession({jobPath: options.job, inspect: readJson(options.inspect, "INVALID_INSPECT"), parentId: options.parentId ?? null});
     } else if (options.command === "accept") {
@@ -909,7 +876,7 @@ function run(argv) {
 
 if (isMainModule(import.meta.url)) {
     try {
-        process.exitCode = run(process.argv.slice(2));
+        process.exitCode = await run(process.argv.slice(2));
     } catch (error) {
         const payload = {error: error.code ?? "UNEXPECTED", message: error.message, details: error.details ?? {}};
         process.stderr.write(`${JSON.stringify(payload)}\n`);

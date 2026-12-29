@@ -22,6 +22,10 @@ shared_files:
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
 ---
 
 # $skill-review
@@ -139,7 +143,7 @@ node <skill_dir>/scripts/inventory.mjs --mode catalog --root . \
 ```
 
 Raport `catalog-report.json` i `catalog-report.md` powstaje wyłącznie w
-`CACHE_PATH` i nie zmienia repozytorium. Pełny review dopełnij przez
+`<CACHE_PATH>` i nie zmienia repozytorium. Pełny review dopełnij przez
 `--review-file <cache>/review.json` z polami `findings`, `standard_gaps`
 i `verdict`, a deltę audytu licz przez `--previous <poprzedni catalog-report.json>`.
 
@@ -193,7 +197,7 @@ Następnie podaj:
 Gdy nie ma findings, napisz jawnie `No findings.` przed szczegółami i wskaż
 najsilniejszą pozostałą lukę pokrycia.
 
-Dla targetu `catalog` zapisz wynik w sekcji `review` raportu w `CACHE_PATH`
+Dla targetu `catalog` zapisz wynik w sekcji `review` raportu w `<CACHE_PATH>`
 i podaj w odpowiedzi Coverage, Delta oraz Verdict. Nie zmieniaj plików
 repozytorium.
 

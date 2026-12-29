@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "ownConfig": "optional",
+    "validator": "scripts/shared-settings.mjs",
+    "files": [
+        {
+            "name": "_shared.json",
+            "template": "templates/_shared.dist.json",
+            "operations": {"runtime": "optional"}
+        }
+    ]
+}

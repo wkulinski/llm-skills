@@ -1,0 +1,23 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "paths.cache",
+            "tools.binPath",
+            "project.stackProfile",
+            "project.standards.cqrsMonolith",
+            "paths.commitMessageDir",
+            "documentation.HANDOFF_DOC",
+            "documentation.MODULE_DOCS_GLOB",
+            "documentation.MODULE_INDEX_DOC",
+            "documentation.SKILLS_INDEX_DOC"
+        ]
+    },
+    "dependencies": {
+        "required": [
+            "qa-run",
+            "commit-message-write"
+        ]
+    }
+}

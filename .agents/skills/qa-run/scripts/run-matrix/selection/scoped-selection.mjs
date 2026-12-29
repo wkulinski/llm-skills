@@ -12,7 +12,7 @@ const TEST_CHECK_KEYS = new Set(["runner", "selectors"]);
 export function assertSelectionInsideCache(selectionAbsPath, cacheRoot) {
     const relative = path.relative(path.resolve(cacheRoot), path.resolve(selectionAbsPath));
     if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-        throw new Error(`Selection file must be stored under CACHE_PATH (${cacheRoot}): ${selectionAbsPath}`);
+        throw new Error(`Selection file must be inside the project cache directory (${cacheRoot}): ${selectionAbsPath}`);
     }
 }
 

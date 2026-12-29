@@ -65,6 +65,12 @@ export function saveSession(sessionAbsPath, session) {
     console.log(`INFO: Session written: ${sessionAbsPath}`);
 }
 
+/** Without a full pass, the last full-scope run is the only known matrix. */
+export function matrixChangedInSession(session, mode, matrixHash) {
+    const known = session.lastFullPass?.matrixHash ?? session.matrixHash;
+    return mode === "delta" && Boolean(known) && known !== matrixHash;
+}
+
 /**
  * `outcome.status` is the process result; `lastRun.evidenceCurrent` says whether
  * the checked input state still matches the working tree after the run.
@@ -77,15 +83,14 @@ export function updateSession(session, cli, mode, currentState, config, riskAsse
     const postRunSnapshotHash = outcome.postRunState
         ? hashJson(outcome.postRunState.files)
         : snapshotHash;
-    const inputsMutated = postRunSnapshotHash !== snapshotHash;
+    const inputsMutated = postRunSnapshotHash !== snapshotHash || outcome.matrixChanged === true;
     const status = outcome.status ?? "UNKNOWN";
-    const matrixChangedSinceLastFullPass = mode === "delta"
-        && session.lastFullPass?.matrixHash
-        && session.lastFullPass.matrixHash !== matrixHash;
+    const matrixChangedSinceLastFullPass = matrixChangedInSession(session, mode, matrixHash);
     const nextSession = {
         ...session,
         version: SESSION_VERSION,
-        matrixHash,
+        // Scoped runs must not hide a matrix change from the next delta.
+        matrixHash: scope === "full" ? matrixHash : session.matrixHash,
         lastRun: {
             completedAt: new Date().toISOString(),
             evidenceCurrent: !inputsMutated,

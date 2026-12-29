@@ -12,6 +12,11 @@ shared_files:
   - _shared/scripts/file-process.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
   - _shared/references/symbolic-navigation-and-editing-policy.md
 ---
 
@@ -179,7 +184,7 @@ node <skill_dir>/scripts/php-cs-fixer-json-summary.mjs <path>
 Helper wymusza `--dry-run --diff --format=json --show-progress=none` i streszcza wynik. Do właściwego formatowania uruchom komendę `php-cs-fixer` wyznaczoną przez `resolve_tool_cmd`, bez `--dry-run --diff`, nadal tylko dla dotkniętych plików.
 
 ## Kontrakty Projektowe
-- `phpactor`, `rector` i `php-cs-fixer` mają być dostępne przez aktywny `BIN_PATH` oraz `resolve_tool_cmd`; skill nie zakłada konkretnej ścieżki instalacji narzędzi.
+- `phpactor`, `rector` i `php-cs-fixer` mają być dostępne przez `resolve_tool_cmd`; skill nie zakłada konkretnej ścieżki instalacji narzędzi.
 - Entry point narzędzia używanego przez helper JSON/RPC nie może pisać statusów na stdout.
 - Phpactor może wymagać zaufania konfiguracji projektu (`phpactor config:trust --trust`). Jeśli config nie jest ładowany, wykonaj trust lokalnie przez `resolve_tool_cmd phpactor`; wynik powinien trafiać do cache projektu lub użytkownika obsłużonego przez entrypoint.
 

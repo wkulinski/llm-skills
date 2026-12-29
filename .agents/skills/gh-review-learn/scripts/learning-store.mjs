@@ -19,7 +19,7 @@ const freeze = (value) => {
     return value;
 };
 
-/** Durable paths are deliberately unrelated to CACHE_PATH. Never follow links. */
+/** Durable paths are independent of the cache directory. Never follow links. */
 export function durablePath(root, name, fsOps = fs) {
     if (typeof name !== "string" || !name.startsWith(`${STORE_DIRECTORY}/`) || name.includes("\\") || name.split("/").some((part) => !part || [".", "..", ".git"].includes(part))) { throw fail("Unsafe learning-store path"); }
     const parts = name.split("/");

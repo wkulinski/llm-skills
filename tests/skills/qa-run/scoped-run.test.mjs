@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -82,7 +83,7 @@ describe("run-matrix scoped execution", () => {
         ["an unconfigured runner", (fixture) => fixture.run("partial", [{commandIndex: 0, section: "EARLY"}, {runner: "e2e", selectors: ["a"]}])],
         ["an unresolvable tool", (fixture) => fixture.run("partial", [{commandIndex: 0, section: "EARLY"}, {runner: "missing", selectors: ["a"]}])],
         ["a duplicate check", (fixture) => fixture.run("partial", [{commandIndex: 0, section: "EARLY"}, {commandIndex: 0, section: "EARLY"}])],
-        ["a selection outside CACHE_PATH", (fixture) => fixture.run("point", [{commandIndex: 0, section: "EARLY"}], {outsideCache: true})],
+        ["a selection outside the project cache directory", (fixture) => fixture.run("point", [{commandIndex: 0, section: "EARLY"}], {outsideCache: true})],
     ])("rejects %s before running any check", (_name, invoke) => {
         const fixture = createFixture();
         const result = invoke(fixture);
@@ -218,7 +219,7 @@ function createFixture({extraSections = {}, mutateDuringEarly = false, targetedT
     mkdirSync(path.join(workRepo, "bin"), {recursive: true});
     mkdirSync(cacheRoot, {recursive: true});
     spawnSync("git", ["init", "-q"], {cwd: workRepo});
-    writeFileSync(path.join(workRepo, ".env"), "CACHE_PATH=cache\n");
+    writeSharedSettings(workRepo, {tools: {binPath: "bin"}, paths: {cache: "cache"}});
     writeFileSync(path.join(workRepo, ".gitignore"), "cache/\n");
 
     const toolPath = path.join(workRepo, "bin", "fake-test");

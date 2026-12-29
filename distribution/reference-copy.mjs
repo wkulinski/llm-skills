@@ -62,6 +62,7 @@ export function inventory(sourceInput) {
     for (const tree of manifest.trees) {
         walk(tree);
         if (tree !== ".agents/skills/_shared") { fileData(source, `${tree}/SKILL.md`); }
+        fileData(source, `${tree}/consumer.json`);
     }
     for (const entry of manifest.files) { add(entry.source, entry.target); }
     // Frontmatter availability is a hard gate, including files omitted from the source tree.

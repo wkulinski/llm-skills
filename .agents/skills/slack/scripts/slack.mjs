@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {discoverConsumerConfig, expandSettings, readConsumerLayers} from "../../_shared/scripts/consumer-config.mjs";
 import {spawnSync} from "../../_shared/scripts/file-process.mjs";
 import {
     accessSync, appendFileSync, chmodSync, constants, createWriteStream, linkSync, lstatSync, mkdirSync,
@@ -9,7 +10,7 @@ import path from "node:path";
 import {Readable, Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {fileURLToPath} from "node:url";
-import {parseArgs} from "node:util";
+import {isDeepStrictEqual, parseArgs} from "node:util";
 
 const timestampPattern = /^\d+\.\d{6}$/;
 const userIdPattern = /^[UW][A-Z0-9]+$/;
@@ -21,7 +22,8 @@ const downloadTimeoutMs = 120_000;
 const defaultAllowedHosts = ["files.slack.com", "slack-files.com"];
 const maxDirectoryPages = 100;
 const maxPartialMatches = 20;
-const missingRootMessage = "Nie znaleziono .slack/config.json. Uruchom tę komendę z katalogu projektu lub jego podkatalogu.";
+const [spec] = discoverConsumerConfig("slack").files;
+const missingRootMessage = "Nie znaleziono .agents/config/slack.json lub .agents/config/slack.local.json. Uruchom tę komendę z katalogu projektu lub jego podkatalogu.";
 const help = `Slack — node <skill_dir>/scripts/slack.mjs <komenda>
   status
   people <imię i nazwisko> [--limit 1..50]
@@ -37,6 +39,7 @@ const help = `Slack — node <skill_dir>/scripts/slack.mjs <komenda>
 Opcje send/edit/delete/files/download: --thread-ts <ts wiadomości głównej>
 --to przyjmuje U..., alias DM albo dokładne imię i nazwisko.
 Wysyłka do osoby wymaga --confirm; przy niejednoznaczności nic nie jest wysyłane.
+Konfiguracja projektu: .agents/config/slack.json lub .agents/config/slack.local.json.
 find jest read-only; --add dopisuje ID do channels, --remove usuwa ID i jego aliasy, a --alias dodatkowo alias.`;
 
 function fail(message) {
@@ -61,11 +64,7 @@ function canonicalDirectory(candidate, label) {
 }
 
 function hasConfig(root) {
-    try {
-        return statSync(path.join(root, ".slack/config.json")).isFile();
-    } catch {
-        return false;
-    }
+    return [spec.local, spec.project].some(file => lstatSync(path.join(root, file), {throwIfNoEntry: false}));
 }
 
 function assertWithinProject(root, cwd) {
@@ -81,7 +80,7 @@ export function resolveProjectRoot({cwd = process.cwd(), env = process.env} = {}
     if (override) {
         const root = canonicalDirectory(override, "SLACK_PROJECT_ROOT");
         if (!hasConfig(root)) {
-            fail("SLACK_PROJECT_ROOT nie wskazuje katalogu z .slack/config.json.");
+            fail("SLACK_PROJECT_ROOT nie wskazuje katalogu z .agents/config/slack.json lub .agents/config/slack.local.json.");
         }
         return assertWithinProject(root, cwd);
     }
@@ -188,21 +187,21 @@ function assertStringArray(value, label, pattern) {
     }
 }
 
-function validateAliases(config) {
+function validateAliases(config, partial = false) {
     if (typeof config.aliases === "undefined") {
         return;
     }
     if (!isPlainObject(config.aliases)) {
         fail("Pole aliases musi być obiektem.");
     }
-    if (typeof config.channels === "undefined") {
+    if (!partial && typeof config.channels === "undefined") {
         fail("Aliases wymagają skonfigurowanego pola channels.");
     }
     for (const [alias, channel] of Object.entries(config.aliases)) {
-        if (!aliasPattern.test(alias) || typeof channel !== "string") {
+        if (!aliasPattern.test(alias) || typeof channel !== "string" || !channelPattern.test(channel)) {
             fail("Niepoprawny alias kanału.");
         }
-        if (!config.channels.includes(channel)) {
+        if (!partial && !config.channels.includes(channel)) {
             fail("Alias wskazuje kanał spoza listy channels.");
         }
     }
@@ -269,7 +268,7 @@ function validateFiles(config) {
 
 function validateConfig(config) {
     if (!isPlainObject(config)) {
-        fail(".slack/config.json musi zawierać obiekt JSON.");
+        fail(".agents/config/slack.json lub .agents/config/slack.local.json musi zawierać obiekt JSON.");
     }
     assertOptionalString(config.team_id, "team_id");
     assertOptionalString(config.user_id, "user_id");
@@ -283,15 +282,36 @@ function validateConfig(config) {
     validateFiles(config);
 }
 
-function readConfig(root) {
-    let config;
-    try {
-        config = JSON.parse(readFileSync(path.join(root, ".slack/config.json"), "utf8"));
-    } catch {
-        fail("Nie można odczytać .slack/config.json.");
+export function settings() {
+    const fields = {};
+    for (const key of ["team_id", "user_id", "workspace_url", "channels", "aliases", "direct_messages",
+        "dm_policy.mode", "dm_policy.allow_create", "dm_policy.allow_external", "dm_policy.audit",
+        "files.max_bytes", "files.allowed_hosts"]) {
+        fields[key] = {accept(value) {
+            const field = expandSettings({[key]: value});
+            if (key === "aliases") { validateAliases(field, true); }
+            else { validateConfig(field); }
+            return true;
+        }};
     }
-    validateConfig(config);
-    return config;
+    return {fields, validate(values) { validateConfig(expandSettings(values)); }};
+}
+
+function readConfig(root) {
+    const model = settings();
+    const keys = Object.keys(model.fields);
+    try {
+        const input = readConsumerLayers({spec, model, operation: "run"}, root);
+        const {values, sources} = input.resolve(keys);
+        const local = path.join(root, spec.local);
+        const target = input.layers.length === 1 || sources.channels === local || sources.aliases === local
+            ? input.layers[0] : input.layers[1];
+        return {config: expandSettings(values), target, input, keys};
+    } catch (error) {
+        if (!error.diagnostic) { throw error; }
+        const {code, file, field, fix} = error.diagnostic;
+        return fail(`slack.run: ${code} (${file}, ${field}). ${fix}`);
+    }
 }
 
 function dmPolicy(config) {
@@ -556,8 +576,17 @@ function formatChannelCandidates(candidates) {
     }).join("\n") || "(brak kandydatów)";
 }
 
-function writeConfig(root, config) {
-    const filename = path.join(root, ".slack/config.json");
+function writeConfig({root, target, input, keys}, changes) {
+    const filename = target.file;
+    const relative = path.relative(root, filename);
+    if (!Object.keys(changes).length) { return relative; }
+    if (!isDeepStrictEqual(input.layers, readConfig(root).input.layers)) {
+        fail("Konfiguracja Slacka zmieniła się podczas wyszukiwania. Ponów polecenie.");
+    }
+    Object.assign(target.values, changes);
+    // Resolve again before writing so inherited aliases cannot reappear.
+    input.resolve(keys);
+
     const metadata = lstatSync(filename);
     if (!metadata.isFile() || metadata.isSymbolicLink()) {
         fail("Plik konfiguracji musi być zwykłym plikiem, nie dowiązaniem.");
@@ -565,9 +594,11 @@ function writeConfig(root, config) {
     const realFilename = realpathSync(filename);
     assertWithinRoot(root, realFilename);
     const raw = readFileSync(realFilename, "utf8");
+    const config = {...JSON.parse(raw), ...changes};
     const indentMatch = raw.match(/\n([ \t]+)"/);
     const indent = indentMatch ? indentMatch[1] : "  ";
-    const temp = `${realFilename}.tmp-${process.pid}-${Date.now()}`;
+    // The suffix keeps an interrupted write covered by the *.local.json ignore rule.
+    const temp = `${realFilename}.tmp-${process.pid}-${Date.now()}.local.json`;
     try {
         writeFileSync(temp, `${JSON.stringify(config, null, indent)}\n`, {mode: 0o600, flag: "wx"});
         renameSync(temp, realFilename);
@@ -579,7 +610,7 @@ function writeConfig(root, config) {
         }
         throw error;
     }
-    return ".slack/config.json";
+    return relative;
 }
 
 function addChannelToConfig(args, selected, context) {
@@ -605,9 +636,11 @@ function addChannelToConfig(args, selected, context) {
             aliasAdded = true;
         }
     }
-    validateConfig(updated);
     const changed = channelAdded || aliasAdded;
-    const configPath = changed ? writeConfig(context.root, updated) : ".slack/config.json";
+    const configPath = writeConfig(context, {
+        ...(channelAdded ? {channels: updated.channels} : {}),
+        ...(aliasAdded ? {aliases: updated.aliases} : {}),
+    });
     const channel = publicChannel(info);
     return {ok: true, query: args.query, added: channelAdded, alias_added: aliasAdded,
         channel, config: configPath,
@@ -628,9 +661,11 @@ function removeChannelFromConfig(args, selected, context) {
     for (const alias of removedAliases) {
         delete updated.aliases[alias];
     }
-    validateConfig(updated);
     const changed = removed || removedAliases.length > 0;
-    const configPath = changed ? writeConfig(context.root, updated) : ".slack/config.json";
+    const configPath = writeConfig(context, {
+        ...(removed ? {channels: updated.channels} : {}),
+        ...(removedAliases.length > 0 ? {aliases: updated.aliases} : {}),
+    });
     return {ok: true, query: args.query, removed, removed_aliases: removedAliases,
         channel: selected, config: configPath,
         ...(changed ? {} : {note: "Kanał nie jest obecny w konfiguracji."})};
@@ -1400,14 +1435,15 @@ export function run(argv, options = {}) {
     if (args.help) { return help; }
     const root = selectProjectRoot({projectRoot, cwd, env});
     const directory = path.join(root, ".slack");
-    const config = readConfig(root);
+    const selected = readConfig(root);
+    const {config} = selected;
     validateTargetConfirmation(args, config);
     const text = readMessage(args, readInput, stdinIsTTY);
     const childEnv = tokenEnv(env, directory);
     const execute = typeof request === "function" ? request : createApi({projectRoot: root, cwd, env});
     const identity = execute("auth.test", childEnv);
     assertIdentity(identity, config);
-    return dispatch(args, {root, config, childEnv, execute, identity, text, fetchImpl});
+    return dispatch(args, {root, ...selected, childEnv, execute, identity, text, fetchImpl});
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

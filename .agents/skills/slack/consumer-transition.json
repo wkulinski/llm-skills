@@ -1,0 +1,10 @@
+{
+    "version": 1,
+    "mappings": {
+        "file:.slack/config.json": {
+            "file": "slack.json",
+            "operation": "run",
+            "key": "*"
+        }
+    }
+}

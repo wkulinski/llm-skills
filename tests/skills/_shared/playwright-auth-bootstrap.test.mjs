@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -253,6 +254,7 @@ function setupStub(tempRoot) {
     const binDir = path.join(tempRoot, "bin");
     const log = path.join(tempRoot, "cli.log");
     mkdirSync(binDir);
+    writeSharedSettings(tempRoot, {tools: {binPath: binDir}});
     const stubPath = path.join(binDir, "playwright-cli");
     writeFileSync(stubPath, `#!${BASH}\nprintf '%s\\n' "$*" >> "\${PW_CLI_LOG:-/dev/null}"\nexit 0\n`, "utf8");
     chmodSync(stubPath, 0o755);
@@ -371,8 +373,7 @@ function isolatedEnv(binDir, extra = {}) {
     return {
         ...process.env,
         APP_ENV: "test",
-        BIN_PATH: binDir,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        PATH: process.env.PATH,
         PLAYWRIGHT_GUI_LOGIN_URL: "",
         PLAYWRIGHT_GUI_BASE_URL: "",
         PLAYWRIGHT_GUI_STORAGE_STATE: "",
@@ -924,6 +925,7 @@ describe("playwright auth bootstrap wrapper", () => {
             const cliStub = path.join(binDir, "playwright-cli");
             writeFileSync(cliStub, `#!${BASH}\nexit 0\n`, "utf8");
             chmodSync(cliStub, 0o755);
+            writeSharedSettings(tempRoot, {tools: {binPath: binDir}});
             const marker = path.join(tempRoot, "env.txt");
             const nodeStub = path.join(binDir, "node");
             writeFileSync(nodeStub, `#!${BASH}\nprintf '%s\\n' "\${DEBUG:-unset}" "\${PWDEBUG:-unset}" > "${marker}"\nexit 9\n`, "utf8");
@@ -934,8 +936,7 @@ describe("playwright auth bootstrap wrapper", () => {
                 env: {
                     ...process.env,
                     APP_ENV: "test",
-                    BIN_PATH: binDir,
-                    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+                    PATH: process.env.PATH,
                     DEBUG: "pw:api",
                     PWDEBUG: "1",
                     ...baseEnv(),
@@ -955,6 +956,7 @@ describe("playwright auth bootstrap wrapper", () => {
         try {
             const binDir = path.join(tempRoot, "bin");
             mkdirSync(binDir);
+            symlinkSync(process.execPath, path.join(binDir, "node"));
             const result = spawnSync(BASH, [WRAPPER], {
                 cwd: tempRoot,
                 env: {
@@ -1040,7 +1042,7 @@ describe("playwright auth bootstrap wrapper", () => {
         }
     });
 
-    it("uses the node resolved through BIN_PATH before PATH", () => {
+    it("uses tools.binPath for the project Node after bootstrap", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "pw-auth-node-binpath-"));
         try {
             const {binDir, log} = setupStub(tempRoot);
@@ -1063,20 +1065,23 @@ describe("playwright auth bootstrap wrapper", () => {
         }
     });
 
-    it("reports node-missing when node is unavailable in BIN_PATH and PATH", () => {
+    it("reports node-missing before invoking a configured wrapper", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "pw-auth-node-missing-"));
         try {
             const {binDir} = setupStub(tempRoot);
 
+            const marker = path.join(tempRoot, "called");
+            writeFileSync(path.join(binDir, "node"), `#!${BASH}\n: > "${marker}"\n`, {mode: 0o755});
             const result = spawnSync(BASH, [WRAPPER], {
                 cwd: tempRoot,
                 env: isolatedEnv(binDir, {
-                    PATH: binDir,
+                    PATH: path.join(tempRoot, "empty"),
                     ...baseEnv(),
                 }),
                 encoding: "utf8",
             });
 
+            expect(existsSync(marker)).toBe(false);
             expect(result.status).toBe(2);
             expect(result.stdout).toBe("Authentication: FAIL\nReason: node-missing\n");
             expect(`${result.stdout}\n${result.stderr}`).not.toContain(LOGIN_SECRET);

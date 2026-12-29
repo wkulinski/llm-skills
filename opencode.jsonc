@@ -54,12 +54,16 @@
             }
         },
         "context-scout": {
-            "model": "commandcode/deepseek/deepseek-v4.1-flash",
-            "options": {
-                "thinking": {
-                    "type": "disabled"
-                }
-            }
+            "model": "openai/gpt-6.3-astra",
+            "variant": "low"
+        },
+        "explore": {
+            "model": "openai/gpt-6.3-astra",
+            "variant": "low"
+        },
+        "general": {
+            "model": "openai/gpt-6.3-astra",
+            "variant": "low"
         }
     },
     "mcp": {

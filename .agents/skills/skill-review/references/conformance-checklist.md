@@ -17,7 +17,7 @@ a egzekwują je testy repozytorium.
 | S3 | Przenośność modeli | brak nazw modeli, wariantów i reasoningów w tekście normatywnym; role i wskazanie konfiguracji runtime zamiast przypięcia | `inventory.mjs` (`signals`); `rg` po nazwach modeli |
 | S4 | Granice decyzyjne i definicja ukończenia | skill mówi, kiedy działa samodzielnie, kiedy pyta i kiedy oddaje sterowanie; warunek zakończenia jest obserwowalny | sekcje trybu/stop-conditions/końca w korzeniu |
 | S5 | Spójność i sprzeczności | jedna reguła ma jedno kanoniczne miejsce; brak powielonych bloków; brak sprzeczności korzeń ↔ referencja ↔ test | `inventory.mjs` (`metrics.duplicate_blocks`); `rg` po nagłówkach bloków |
-| S6 | Evidence i kontrakty testowe | twierdzenia o zachowaniu helperów mają pokrycie w kodzie albo teście; deklaracje `shared_files` rozwiązują się i nie mają niejawnych zależności | `inventory.mjs` (`metrics.shared_files`); `skills-shared-files.test.mjs` |
+| S6 | Evidence i kontrakty testowe | twierdzenia o zachowaniu helperów mają pokrycie w kodzie albo teście; deklaracje `shared_files` rozwiązują się i nie mają niejawnych zależności; `shared` w `consumer.json` wymienia dla każdej operacji ustawienia wspólne używane przez skill i jego skrypty pomocnicze | `inventory.mjs` (`metrics.shared_files`); `skills-shared-files.test.mjs`; `rg` po `<CACHE_PATH>`, `resolve_tool_cmd`, `resolve_stack_profile` i `documentation.` w porównaniu z `consumer.json` |
 | S7 | Język | opis jest polski; treść spójna językowo w obrębie sekcji | `inventory.mjs` (`metrics.description.language`); odczyt korzenia |
 | S8 | Ekonomia kontekstu | rozmiar korzenia proporcjonalny do roli routera; nadmiar rozwiązany wydzieleniem zgodnie z S2, a nie limitem długości; bloki używane przez kilka skilli w `_shared`; jedna zmiana reguły wymaga edycji w jednym miejscu | `inventory.mjs` (`metrics.root.lines`, `metrics.root.sections`) |
 | S9 | Jakość treści | wymiar 9 standardu: powtórzenia wewnątrz artefaktu, także innymi słowami; błędne ścieżki, komendy i odwołania; szum; niejasność. Powielenie między dokumentami i sprzeczności zostają w S5, pokrycie twierdzeń o zachowaniu w S6 | odczyt korzenia i referencji; `inventory.mjs` (`metrics.duplicate_blocks`); `rg` po ścieżkach i nazwach sekcji |
@@ -31,8 +31,8 @@ Dokumentacja domenowa w `docs/**` należy do `$docs-sync`.
 | # | Wymiar | Co sprawdzić | Evidence |
 |---|---|---|---|
 | R1 | Aktualność | brak zdań nieaktualnych dla bieżącego repo, historii, która przestała obowiązywać, i obietnic bez pokrycia | odczyt punktowy pliku; porównanie z faktycznym stanem repo |
-| R2 | Brak duplikatów | kluczowe bloki, w tym mapa dokumentacji, występują dokładnie raz | `rg` po nagłówkach i kluczach bloków |
-| R3 | Spójność z `docs_map` | odwołania i ścieżki odpowiadają zadeklarowanej mapie; brak martwych wskazań | blok `docs_map` vs treść dokumentu |
+| R2 | Brak duplikatów | kluczowe bloki instrukcji występują dokładnie raz | `rg` po nagłówkach i kluczach bloków |
+| R3 | Ścieżki dokumentacji | sprawdź pola `documentation` badanego projektu po lokalnych nadpisaniach. Przy kontroli istnienia pomiń `HANDOFF_DOC`, wzorce z gwiazdką i ścieżki absolutne | źródło każdego pola bez wartości prywatnej, sygnał `docs-map-path-missing` |
 | R4 | Przenośność reguł runtime | reguły obowiązujące konsumentów żyją w `.agents/skills/**`, nie w `AGENTS.md`; `AGENTS.md` trzyma tylko wskazania lokalne | podział treści między `AGENTS.md` a `_shared` |
 | R5 | Jasność entrypointu | procedura startu, warunkowy refresh kontekstu i role agentów są jednoznaczne; brak „zawsze uruchom” bez warunku | sekcja lifecycle/startu; odwołanie do właściciela procedury |
 | R6 | Właściciel | ocena nie edytuje pliku; synchronizacja i edycja należą do `$rules-sync` | raport końcowy (brak zmian plików) |

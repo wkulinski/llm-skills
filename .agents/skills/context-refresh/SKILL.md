@@ -13,6 +13,10 @@ shared_files:
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/references/cqrs-monolith-standard-overrides.md
   - _shared/references/symbolic-navigation-and-editing-policy.md
   - _shared/references/context-subagent-contract.md
@@ -48,11 +52,14 @@ Instalacja A pochodzi z lokalizacji tego skilla. Projekt B to wskazane drzewo
 robocze, także poza katalogiem sesji. Czytaj instrukcje wspólne z A. Polecenia
 i helpery z A uruchamiaj w katalogu głównym B. Używaj tylko danych i stanu B.
 
-1. Zastosuj obowiązki lokalne z sekcji 1 procedur jakości. Rozwiąż `docs_map`
-   względem B. Wymagany jest `MAIN_DOC`. Przy braku wymaganego klucza zapytaj
-   o ścieżkę i zatrzymaj korzystający z niego skill.
+1. Zastosuj obowiązki lokalne z sekcji 1 procedur jakości. W katalogu B uruchom
+   `node <skills_root>/_shared/scripts/shared-settings.mjs documentation.MAIN_DOC`.
+   Rozwiąż wynik względem B. Przy braku ścieżki w obu warstwach JSON zapytaj
+   o nią i wstrzymaj odświeżenie. Pozostałe klucze z sekcji 2 pobieraj osobno
+   z prefiksem `documentation.` dopiero po spełnieniu warunku odczytu.
+   Lokalne nadpisanie jednego pola zachowuje pozostałe ustawienia projektu.
 2. Przy każdym odświeżeniu rozstrzygnij profil i override przez
-   `<skills_root>/_shared/references/project-profiles.md` w aktywnym env B.
+   `<skills_root>/_shared/references/project-profiles.md` w ustawieniach JSON projektu B.
    Błąd zatrzymuje procedurę. Przestrzegaj wskazanych tam terminów odczytu
    aktywnych standardów. Nie pobieraj nieaktywnych.
 3. Wyznacz absolutny `<CACHE_PATH>` poleceniem
@@ -88,7 +95,7 @@ Dla pozostałych skonfigurowanych dokumentów najpierw oceń warunek.
 | `TESTS_README` | Praca dotyczy testów lub ich uruchamiania | Zawsze |
 | Aktywne standardy | Przed zależną pracą techniczną | Zawsze |
 
-Odnotuj niedostępne źródła opcjonalne. Jeśli dokument jest wymagany przez
+Pomiń nieskonfigurowane pola opcjonalne. Odnotuj niedostępne źródła opcjonalne. Jeśli dokument jest wymagany przez
 projekt lub bieżącą czynność, jego brak wyklucza sukces.
 
 ### Jak interpretować `MODULE_INDEX_DOC`
@@ -109,7 +116,7 @@ Przygotuj JSON wersji 2 według sekcji „Manifest kontekstu” w
 `role: primary`, `stack_profile`, `active_overrides`, ograniczenia projektu
 w `constraints` i jedną listę `sources` dla zasad i dokumentacji odświeżenia.
 Pomiń pliki znalezione tylko przy eksploracji. Odróżnij źródła B (`project`)
-od instrukcji A (`skills`). Wersję 1 traktuj jako diagnostykę Git. Odtwórz
+od instrukcji A (`skills`). Odtwórz
 wykaz z aktualnych odczytów. Wybierz osobny plik, jeśli dotychczasowy jest
 wejściem trwającej próby, i używaj tej samej ścieżki we wszystkich krokach.
 
@@ -124,6 +131,9 @@ node <skills_root>/_shared/scripts/context-manifest.mjs validate "<CACHE_PATH>/c
 node <skills_root>/_shared/scripts/context-manifest.mjs verify "<CACHE_PATH>/context-refresh/context-manifest.json"
 ```
 
+Helper zapisuje `documentation_sha256` dla efektywnych ścieżek dokumentacji.
+Zmiana lokalnej ścieżki unieważnia odczyty także przy zgodnym stanie Git.
+Przy starszym manifeście bez tego pola odtwórz odczyty przed użyciem.
 Porównaj fingerprint spisu zmian z manifestem. Jeśli stan drzewa zmienił się
 podczas pracy, zaktualizuj zależne odczyty i wygeneruj oba artefakty ponownie.
 

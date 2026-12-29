@@ -1,9 +1,9 @@
 ---
 name: commit-message-write
 description: >-
-  Generuje treść commita na podstawie bieżących zmian i zapisuje ją do
-  `COMMIT_MESSAGE_DIR/commit-message.txt`. Użyj, gdy chcesz przygotować commit
-  message przed `$git-commit`.
+  Generuje treść commita na podstawie bieżących zmian i zapisuje ją w pliku
+  `commit-message.txt` w katalogu wskazanym przez `paths.commitMessageDir`.
+  Użyj, gdy chcesz przygotować wiadomość przed `$git-commit`.
 shared_files:
   - _shared/references/runtime-core.md
   - _shared/references/skill-routing-policy.md
@@ -14,6 +14,11 @@ shared_files:
   - _shared/scripts/issue-branch.mjs
   - _shared/scripts/slugify-title.mjs
   - _shared/scripts/is-main-module.mjs
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/repo-root.mjs
 ---
 
 # $commit-message-write
@@ -25,7 +30,7 @@ shared_files:
 
 ## Cel
 Celem jest przygotowanie kompletnej treści commita (subject + body) na podstawie bieżących zmian i zapisanie jej do jednego pliku roboczego:
-`<COMMIT_MESSAGE_DIR>/commit-message.txt`.
+`<paths.commitMessageDir>/commit-message.txt`.
 
 ## Model tworzenia treści (draft strukturalny -> prune -> render)
 Ten skill działa dwuetapowo:
@@ -38,12 +43,16 @@ Ten skill działa dwuetapowo:
    - commitowalne = `tracked` + `staged` + `untracked` nieignorowane przez git,
    - elementy, których nie da się powiązać z commitowalnym zakresem plików, nie mogą trafić do finalnego `commit-message.txt`.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+W B pobierz `paths.commitMessageDir` przez `<skills_root>/_shared/scripts/shared-settings.mjs`.
+Ścieżkę względną rozwiąż od katalogu głównego B, absolutną zachowaj.
+Nazwy dokumentów oznaczają osobne pola `documentation.<KLUCZ>`.
+
 - Wymagane:
-  - `COMMIT_MESSAGE_DIR`: katalog dla pliku `commit-message.txt`.
+  - `paths.commitMessageDir`: katalog dla pliku `commit-message.txt`.
 
 ## Reguła języka commit message
-- Źródłem prawdy dla języka commita są `AGENTS.md` oraz dokument wskazany przez `docs_map.AGENT_RULES_DOC`, jeśli taki klucz jest zdefiniowany.
+- Źródłem prawdy dla języka commita są `AGENTS.md` oraz dokument wskazany przez `documentation.AGENT_RULES_DOC`, jeśli taki klucz jest zdefiniowany.
 - Jeśli dokumentacja projektu jawnie wymaga konkretnego języka, użyj tego języka dla subjectu i body.
 - Jeśli dokumentacja projektu nie narzuca języka, użyj języka bieżącej komunikacji z użytkownikiem.
 - Format Conventional Commits nie narzuca języka całej treści commita.
@@ -86,11 +95,11 @@ Body:
 - kolejność punktów w obrębie sekcji idzie od zmian najbardziej istotnych do pomocniczych.
 
 ## Kroki
-1. Otwórz `AGENTS.md` i odczytaj mapę `docs_map`.
-2. Odczytaj klucz `COMMIT_MESSAGE_DIR`.
-   - Jeśli mapy lub klucza brakuje: zatrzymaj się i dopytaj użytkownika o ścieżkę katalogu.
-3. Ustal plik wyjściowy: `<COMMIT_MESSAGE_DIR>/commit-message.txt`.
-4. Upewnij się, że katalog `COMMIT_MESSAGE_DIR` istnieje (`mkdir -p`).
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
+2. Pobierz katalog poleceniem `node <skills_root>/_shared/scripts/shared-settings.mjs paths.commitMessageDir` w B.
+   - Jeśli klucza brakuje: zatrzymaj się i dopytaj użytkownika o ścieżkę katalogu.
+3. Ustal plik wyjściowy: `<paths.commitMessageDir>/commit-message.txt`.
+4. Upewnij się, że katalog `paths.commitMessageDir` istnieje (`mkdir -p`).
    - Jeśli nie da się utworzyć katalogu: przerwij z błędem.
 5. Zbierz zakres commitowalnych zmian i upewnij się, że rozumiesz ich treść:
    - `git status -sb`
@@ -107,7 +116,7 @@ Body:
      - jeśli liczba plików w `COMMIT_SCOPE` jest mała (np. <= 20): przejrzyj diff każdego pliku lub kluczowe fragmenty,
      - jeśli jest duża: przejrzyj pełne diffy przynajmniej dla plików high-risk (procedury, konfiguracje, security/migracje, core domena) oraz dla obszaru wskazanego przez użytkownika; resztę opisz na podstawie `--stat/--numstat` + krótkiej inspekcji plików.
 6. Ustal `COMMIT_LANGUAGE` przed tworzeniem draftu:
-   - sprawdź, czy `AGENTS.md` lub dokument wskazany przez `docs_map.AGENT_RULES_DOC` narzucają język treści commita,
+   - sprawdź, czy `AGENTS.md` lub dokument wskazany przez `documentation.AGENT_RULES_DOC` narzucają język treści commita,
    - jeśli tak: ustaw `COMMIT_LANGUAGE` na język wymagany przez dokumentację projektu,
    - jeśli nie: ustaw `COMMIT_LANGUAGE` na język bieżącej komunikacji z użytkownikiem,
    - nie przełączaj języka domyślnie na angielski tylko dlatego, że commit ma format Conventional Commits.
@@ -129,7 +138,7 @@ Body:
      - `- ...`
      - `cli: <nagłówek sekcji>`
      - `- ...`
-   - wskaż `--output <COMMIT_MESSAGE_DIR>/commit-message.txt`,
+   - wskaż `--output "<paths.commitMessageDir>/commit-message.txt"`,
    - helper zapisuje commit message bezpośrednio do pliku docelowego, bez plików pośrednich,
    - helper pomija puste sekcje, odrzuca sekcję bez nagłówka i fillery typu `Brak zmian`.
 11. Po renderze zweryfikuj, że plik istnieje, jest czytelny i nie jest pusty.
@@ -142,8 +151,8 @@ Body:
 
 ## Format odpowiedzi
 - Wynik: potwierdź, że plik został utworzony lub nadpisany.
-- Użyte klucze dokumentacji:
-  - `COMMIT_MESSAGE_DIR=<resolved-path>`
+- Użyte ustawienia:
+  - `paths.commitMessageDir=<resolved-path>`
 - Uwagi: podaj ścieżkę pliku i krótko potwierdź, że treść jest gotowa do `git commit -F`.
 
 ## Przykłady wejścia
@@ -156,20 +165,19 @@ Body:
 ## Przykłady wyjścia
 - ```text
   Wynik: plik commit message utworzony.
-  Użyte klucze dokumentacji: COMMIT_MESSAGE_DIR=/tmp/
+  Użyte ustawienia: paths.commitMessageDir=/tmp/
   Uwagi: `/tmp/commit-message.txt` gotowy do `git commit -F`.
   ```
 - ```text
   Wynik: plik commit message nadpisany.
-  Użyte klucze dokumentacji: COMMIT_MESSAGE_DIR=/tmp/
+  Użyte ustawienia: paths.commitMessageDir=/tmp/
   Uwagi: `/tmp/commit-message.txt` gotowy do `git commit -F`.
   ```
 
 ## Efekt
-`<COMMIT_MESSAGE_DIR>/commit-message.txt` zawiera kompletną treść commita (subject + body) dla bieżących zmian.
+`<paths.commitMessageDir>/commit-message.txt` zawiera kompletną treść commita (subject + body) dla bieżących zmian.
 
 ## Przypadki brzegowe
-- Brak mapy `docs_map` w `AGENTS.md` — dopytaj użytkownika o ścieżkę katalogu.
-- Brak klucza `COMMIT_MESSAGE_DIR` w `docs_map` — dopytaj użytkownika o ścieżkę katalogu.
+- Brak klucza `paths.commitMessageDir` — dopytaj użytkownika o ścieżkę katalogu.
 - `COMMIT_SCOPE` pusty (brak tracked/staged/untracked nieignorowanych) — przerwij z informacją, że brak commitowalnych zmian do opisania.
-- Brak możliwości zapisu do `COMMIT_MESSAGE_DIR` lub do `commit-message.txt` — przerwij z błędem.
+- Brak możliwości zapisu do `paths.commitMessageDir` lub do `commit-message.txt` — przerwij z błędem.

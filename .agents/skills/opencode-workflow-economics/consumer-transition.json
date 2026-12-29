@@ -1,0 +1,20 @@
+{
+    "version": 1,
+    "mappings": {
+        "file:.owe/config.json": {
+            "file": "opencode-workflow-economics.json",
+            "operation": "report",
+            "key": "*"
+        },
+        "file:.owe/pricing.json": {
+            "file": "opencode-workflow-economics.pricing.json",
+            "operation": "estimate",
+            "key": "*"
+        },
+        "env:OWC_PATH": {
+            "file": "opencode-workflow-economics.json",
+            "operation": "report",
+            "key": "reportsPath"
+        }
+    }
+}

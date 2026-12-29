@@ -8,7 +8,7 @@ import {
     bindSession,
     jobDirectory,
     prepareJob,
-    readProjectConfig,
+    preparePlanReview,
     recordFailure,
     resolveAttempts,
 } from "../../../.agents/skills/_shared/scripts/review-session-job.mjs";
@@ -19,17 +19,9 @@ const MAIN_SESSION = "5b50c09c-8c97-4034-8ea0-3f34f38ba8ea";
 const FALLBACK_SESSION = "9c1d2e3f-8c97-4034-8ea0-3f34f38ba8eb";
 const SKILLS_ROOT = path.resolve(import.meta.dirname, "../../../.agents/skills");
 
-const BOTH = {
-    PLAN_REVIEW_1_HARNESS: "claude",
-    PLAN_REVIEW_1_MODEL: "claude-opus-5-5",
-    PLAN_REVIEW_1_THINKING: "high",
-    PLAN_REVIEW_1_MODE: "auto",
-    PLAN_REVIEW_2_HARNESS: "codex",
-    PLAN_REVIEW_2_MODEL: "gpt-6.1-sol",
-    PLAN_REVIEW_2_THINKING: "high",
-    PLAN_REVIEW_2_MODE: "auto-review",
-};
-
+const first = {harness: "claude", model: "claude-opus-5-5", thinking: "high", mode: "auto"};
+const second = {harness: "codex", model: "gpt-6.1-sol", thinking: "high", mode: "auto-review"};
+const BOTH = {profiles: [first, second]};
 let repo;
 
 function write(relativePath, content) {
@@ -45,7 +37,7 @@ function prepare(config = BOTH, overrides = {}) {
         task: path.join(repo, "task.md"),
         context: [path.join(repo, "docs/plans/plan.md")],
         ...overrides,
-    }, {cwd: repo, readConfig: () => config});
+    }, {cwd: repo, ...config});
 }
 
 function jobPath() {
@@ -103,7 +95,7 @@ afterEach(() => {
 
 describe("review-session configuration", () => {
     it("builds ordered attempts from complete profiles", () => {
-        expect(resolveAttempts(BOTH, "PLAN_REVIEW")).toEqual({
+        expect(resolveAttempts(BOTH)).toEqual({
             attempts: [
                 {name: "1", provider: "claude", model: "claude-opus-5-5", thinking: "high", mode: "auto"},
                 {name: "2", provider: "codex", model: "gpt-6.1-sol", thinking: "high", mode: "auto-review"},
@@ -118,39 +110,82 @@ describe("review-session configuration", () => {
         expect(prepare().next.launch).toMatchObject({mode: "auto"});
     });
 
-    it.each(["HARNESS", "MODEL", "THINKING", "MODE"])("skips a profile missing %s and warns without exposing values", field => {
-        const values = {...BOTH, [`PLAN_REVIEW_1_${field}`]: " "};
+    it.each(["harness", "model", "thinking", "mode"])("skips a profile missing %s and warns without exposing values", field => {
+        const values = {profiles: [{...first, [field]: " "}, second]};
         const result = prepare(values);
         expect(result.next).toMatchObject({action: "launch", attempt: "2", launch: {mode: "auto-review"}});
         expect(result.warnings).toEqual([expect.objectContaining({code: "PROFILE_CONFIG_INVALID", profile: "1",
-            missing_keys: [`PLAN_REVIEW_1_${field}`]})]);
+            missing_keys: [field]})]);
         expect(readJob().config_warnings).toEqual(result.warnings);
     });
 
     it("warns and uses self review when no valid profiles remain", () => {
-        const result = prepare({PLAN_REVIEW_2_MODE: "build"});
+        const result = prepare({profiles: [{}, {mode: "build"}]});
         expect(result.next).toEqual({action: "self", reason: "NO_VALID_PROFILES"});
-        expect(result.warnings[0]).toMatchObject({profile: "2", missing_keys: ["PLAN_REVIEW_2_HARNESS", "PLAN_REVIEW_2_MODEL", "PLAN_REVIEW_2_THINKING"]});
+        expect(result.warnings[0]).toMatchObject({profile: "2", missing_keys: ["harness", "model", "thinking"]});
         expect(fs.existsSync(path.join(repo, "var"))).toBe(false);
     });
 
-    it("reads values from the project env files", () => {
-        write(".env.local", "PLAN_REVIEW_1_HARNESS=opencode\nPLAN_REVIEW_TIMEOUT_SECONDS=600\n");
-        const values = readProjectConfig(repo, "PLAN_REVIEW");
-        expect(values.PLAN_REVIEW_1_HARNESS).toBe("opencode");
-        expect(values.PLAN_REVIEW_TIMEOUT_SECONDS).toBe("600");
+    function fromFiles(team, local) {
+        write(".gitignore", "/var/\n*.local.json\n");
+        write(".env.local", "PLAN_REVIEW_TIMEOUT_SECONDS=5\n");
+        if (team) { write(".agents/config/task-plan.json", JSON.stringify({review: team})); }
+        if (local) { write(".agents/config/task-plan.local.json", JSON.stringify({review: local})); }
+        return preparePlanReview({root: repo, prefix: "PLAN_REVIEW", kind: "plan-review", jobId: JOB_ID,
+            task: path.join(repo, "task.md"), context: [path.join(repo, "docs/plans/plan.md")]});
+    }
+
+    it.each([
+        [{...BOTH, timeoutSeconds: 30}, {profiles: [second]}, "codex", 30],
+        [BOTH, {timeoutSeconds: 60}, "claude", 60],
+        [undefined, {profiles: [second]}, "codex", 1200],
+    ])("resolves list and timeout independently %#", async (team, local, provider, timeout) => {
+        const result = await fromFiles(team, local);
+        expect(result.next.launch).toMatchObject({provider, wait_timeout_seconds: timeout});
+        expect(readJob().attempts).toHaveLength(local.profiles ? 1 : 2);
     });
+
+    it("lets a private empty list select self review", async () => {
+        expect((await fromFiles(BOTH, {profiles: []})).next.reason).toBe("NOT_CONFIGURED");
+    });
+
+    it("rejects a fourth profile without launching any reviewer", async () => {
+        expect((await fromFiles({profiles: [first, second, first, second]})).next.reason).toBe("CONFIG_INVALID");
+    });
+
+    it("reads private settings through the prepare CLI in the consumer repository", () => {
+        write(".gitignore", "*.local.json\n");
+        write(".agents/config/task-plan.local.json", JSON.stringify({review: BOTH}));
+        const output = execFileSync(process.execPath, [path.join(SKILLS_ROOT, "_shared/scripts/review-session-job.mjs"),
+            "prepare", "--prefix", "PLAN_REVIEW", "--kind", "plan-review", "--job-id", JOB_ID,
+            "--task", "task.md", "--context", "docs/plans/plan.md"], {cwd: repo});
+        expect(JSON.parse(output).next.launch.provider).toBe("claude");
+    });
+
+    it.each([0, -1, 0.1, "600", null])("rejects invalid timeout %j", async timeoutSeconds => {
+        expect((await fromFiles(BOTH, {timeoutSeconds})).next.reason).toBe("CONFIG_INVALID");
+    });
+
+    it.each([true, false])("skips unsafe profiles from either layer (private=%s)", async local => {
+        const review = {profiles: [{...first, args: ["--other"]}, {...second, mode: "plan"}, second]};
+        const result = await fromFiles(local ? undefined : review, local ? review : undefined);
+        expect(result.warnings.map(item => item.profile)).toEqual(["1", "2"]);
+        expect(readJob().attempts.map(item => item.name)).toEqual(["3"]);
+    });
+
+    it.each([{harness: "/tmp/claude"}, {model: "--flag"}, {thinking: "high --flag"},
+        {model: "$(echo x)"}, {mode: "constructor"}, {model: false}, {command: "run"}])(
+        "never schedules an unsafe profile %j", patch => {
+            const result = prepare({profiles: [{...first, ...patch}]});
+            expect(result.next.reason).toBe("NO_VALID_PROFILES");
+            expect(result.warnings[0].code).toBe("PROFILE_CONFIG_INVALID");
+        });
 });
 
-const THREE = {
-    ...BOTH,
-    PLAN_REVIEW_3_HARNESS: "opencode",
-    PLAN_REVIEW_3_MODEL: "commandcode/deepseek/deepseek-v4.1-flash",
-    PLAN_REVIEW_3_THINKING: "high",
-    PLAN_REVIEW_3_MODE: "build",
-};
+const thirdProfile = {harness: "opencode", model: "commandcode/deepseek/deepseek-v4.1-flash", thinking: "high", mode: "build"};
+const THREE = {profiles: [first, second, thirdProfile]};
 const THIRD_INSPECT = {Id: "ab1c2d3e-8c97-4034-8ea0-3f34f38ba8eb", Provider: "opencode",
-    Model: THREE.PLAN_REVIEW_3_MODEL, Thinking: "high"};
+    Model: thirdProfile.model, Thinking: "high"};
 
 describe("ordered review profiles", () => {
     it("tries three profiles in order, then returns self", () => {
@@ -163,9 +198,9 @@ describe("ordered review profiles", () => {
     });
 
     it("continues from profile 1 to 3 when profile 2 is incomplete", () => {
-        const result = prepare({...THREE, PLAN_REVIEW_2_MODE: ""});
+        const result = prepare({profiles: [first, {...second, mode: ""}, thirdProfile]});
         expect(result.next.attempt).toBe("1");
-        expect(result.warnings[0]).toMatchObject({profile: "2", missing_keys: ["PLAN_REVIEW_2_MODE"]});
+        expect(result.warnings[0]).toMatchObject({profile: "2", missing_keys: ["mode"]});
         expect(recordFailure({jobPath: jobPath(), reason: "PROVIDER_ERROR"}).next.attempt).toBe("3");
         expect(readJob().attempts.map(a => a.name)).toEqual(["1", "3"]);
     });
@@ -180,10 +215,8 @@ describe("ordered review profiles", () => {
     });
 
     it("skips empty profiles, including the first", () => {
-        const thirdOnly = Object.fromEntries(Object.entries(THREE).filter(([key]) => key.includes("_3_")));
-        expect(prepare(thirdOnly).next.attempt).toBe("3");
-        expect(resolveAttempts({...BOTH, PLAN_REVIEW_2_HARNESS: "", PLAN_REVIEW_2_MODEL: "", PLAN_REVIEW_2_THINKING: "", PLAN_REVIEW_2_MODE: "", ...thirdOnly}, "PLAN_REVIEW")
-            .attempts.map(x => x.name)).toEqual(["1", "3"]);
+        expect(prepare({profiles: [{}, {}, thirdProfile]}).next.attempt).toBe("3");
+        expect(resolveAttempts({profiles: [first, {}, thirdProfile]}).attempts.map(x => x.name)).toEqual(["1", "3"]);
     });
 
     it("stops on a complete report requesting changes", () => {
@@ -213,7 +246,7 @@ describe("review-session preparation", () => {
     });
 
     it("falls back to self review for an invalid configuration", () => {
-        expect(prepare({...BOTH, PLAN_REVIEW_TIMEOUT_SECONDS: "0"}).next).toMatchObject({action: "self", reason: "CONFIG_INVALID"});
+        expect(prepare({...BOTH, timeoutSeconds: 0}).next).toMatchObject({action: "self", reason: "CONFIG_INVALID"});
     });
 
     it("binds the inputs and returns the preferred launch", () => {
@@ -272,7 +305,7 @@ describe("review-session attempts", () => {
     });
 
     it("goes straight to self review with only one profile", () => {
-        const mainOnly = Object.fromEntries(Object.entries(BOTH).filter(([key]) => key.includes("_1_")));
+        const mainOnly = {profiles: [first]};
         prepare(mainOnly);
         expect(recordFailure({jobPath: jobPath(), reason: "LAUNCH_FAILED"}).next).toMatchObject({action: "self"});
     });
@@ -359,7 +392,7 @@ describe("profile memory within a planning cycle", () => {
     });
     it("re-enables a profile when its settings change", () => {
         secondProfileAccepted();
-        expect(next({...THREE, PLAN_REVIEW_1_MODE: "changed-mode"}).next.attempt).toBe("1");
+        expect(next({profiles: [{...first, mode: "plan"}, second, thirdProfile]}).next.attempt).toBe("1");
     });
     it("resets the ladder for a new cycle without a previous-job link", () => {
         secondProfileAccepted();
@@ -404,9 +437,9 @@ describe("profile memory within a planning cycle", () => {
         expect(next(BOTH).next.attempt).toBe("2");
     });
     it("does not repeat an unchanged configuration warning in the next round", () => {
-        const config = {...THREE, PLAN_REVIEW_1_MODE: ""};
-        const first = prepare(config);
-        expect(first.warnings[0].profile).toBe("1");
+        const config = {profiles: [{...first, mode: ""}, second, thirdProfile]};
+        const prepared = prepare(config);
+        expect(prepared.warnings[0].profile).toBe("1");
         bindSession({jobPath: jobPath(), inspect: inspect(FALLBACK_INSPECT)});
         acceptResult({jobPath: jobPath(), envelopeText: envelope(readJob()), inspect: inspect(FALLBACK_INSPECT)});
         expect(next(config)).not.toHaveProperty("warnings");

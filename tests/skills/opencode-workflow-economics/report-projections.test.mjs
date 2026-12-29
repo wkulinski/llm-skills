@@ -1,6 +1,6 @@
 import {mkdtempSync} from "node:fs";
 import {execFile} from "node:child_process";
-import {createServer} from "node:http";
+import {startInspectServer} from "./inspect-server.mjs";
 import {readFile, rm, writeFile} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -247,15 +247,14 @@ describe("OWE bounded baseline projections", () => {
         const configPath = path.join(root, "config.json");
         const pricingPath = path.join(root, "pricing.json");
         await writeFile(configPath, JSON.stringify({
+            reportsPath: analysisDir,
             opencode: {base_url: server.url, directory: "/tmp/owe-inspect-project"},
             collection: {content_mode: "metadata", concurrency: 1},
         }), "utf8");
         await writeFile(pricingPath, JSON.stringify({version: 1, currency: "USD", models: {}}), "utf8");
 
         try {
-            await runCli(["inspect", "inspect-session", "--directory", root, "--config", configPath, "--pricing", pricingPath, "--server", "existing"], {
-                env: {...process.env, OWC_PATH: analysisDir},
-            });
+            await runCli(["inspect", "inspect-session", "--directory", root, "--config", configPath, "--pricing", pricingPath, "--server", "existing"]);
         } finally {
             await server.close();
         }
@@ -292,31 +291,4 @@ function temporaryDirectory() {
 async function runCli(args, options = {}) {
     const result = await execFileAsync(process.execPath, [CLI, ...args], {encoding: "utf8", ...options});
     return result.stdout;
-}
-
-async function startInspectServer() {
-    const session = {id: "inspect-session", parentID: null, time: {created: 1, updated: 2}};
-    const server = createServer((request, response) => {
-        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-        let payload;
-        if (pathname.endsWith("/children")) { payload = {children: []}; }
-        else if (pathname.endsWith("/message")) { payload = {messages: []}; }
-        else if (pathname.includes("/session/inspect-session")) { payload = session; }
-        else if (pathname.startsWith("/session")) { payload = {sessions: [session]}; }
-        else {
-            response.writeHead(404);
-            response.end();
-            return;
-        }
-        response.writeHead(200, {"content-type": "application/json"});
-        response.end(JSON.stringify(payload));
-    });
-    await new Promise((resolvePromise, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolvePromise);
-    });
-    return {
-        url: `http://127.0.0.1:${server.address().port}`,
-        close: () => new Promise((resolvePromise, reject) => server.close((error) => error ? reject(error) : resolvePromise())),
-    };
 }

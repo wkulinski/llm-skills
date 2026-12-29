@@ -1,3 +1,6 @@
+import {spawnSync} from "node:child_process";
+import os from "node:os";
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -7,6 +10,41 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const SKILLS_ROOT = path.join(ROOT, ".agents/skills");
 
 describe("skill shared_files contract", () => {
+    it("discovers every owner using only its own directory and declared dependencies", async () => {
+        for (const file of skillFiles()) {
+            const owner = path.basename(path.dirname(file));
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-"));
+            try {
+                fs.cpSync(path.dirname(file), path.join(root, owner), {recursive: true});
+                for (const name of parseSharedFiles(fs.readFileSync(file, "utf8"), file)) {
+                    const target = path.join(root, name);
+                    fs.mkdirSync(path.dirname(target), {recursive: true});
+                    fs.copyFileSync(path.join(SKILLS_ROOT, name), target);
+                }
+                const reader = await import(path.join(root, "_shared/scripts/consumer-config.mjs"));
+                const declaration = reader.discoverConsumerConfig(owner);
+                expect(declaration.owner).toBe(owner);
+                if (declaration.sharedConfig) {
+                    const shared = await import(path.join(root, "_shared/scripts/shared-settings.mjs"));
+                    for (const key of Object.values(declaration.shared).flat()) {
+                        expect(Object.hasOwn(shared.settings().fields, key), owner + "." + key).toBe(true);
+                    }
+                }
+                for (const spec of declaration.files) {
+                    for (const operation of Object.keys(spec.operations)) {
+                        await reader.prepareConsumerFile(root, declaration, spec, operation);
+                    }
+                }
+                if (owner === "agent-cache-clear") {
+                    expect(declaration.ownConfig).toBe("none");
+                    const {readSharedSettingsAtRoot} = await import(path.join(root, "_shared/scripts/shared-settings.mjs"));
+                    const result = readSharedSettingsAtRoot(root, ["paths.cache"]);
+                    expect(result.sources["paths.cache"]).toBe("default");
+                }
+            } finally { fs.rmSync(root, {recursive: true, force: true}); }
+        }
+    }, 30000);
+
     it("resolves every declared shared file to an existing regular file", () => {
         const failures = [];
 
@@ -80,13 +118,50 @@ describe("skill shared_files contract", () => {
         expect(failures, ["Undeclared local shared file dependencies:", ...failures].join("\n")).toEqual([]);
     });
 
-    it("declares the Bash env loader for every shared cache resolver consumer", () => {
+    it("ships shell dependencies when needed and the shared startup reader with every skill", () => {
         for (const skillFile of skillFiles()) {
             const declared = parseSharedFiles(fs.readFileSync(skillFile, "utf8"), skillFile);
-            if (declared.includes("_shared/scripts/artifact-path.mjs")) {
+            if (declared.some(name => name.endsWith(".sh") && name !== "_shared/scripts/env-load.sh"
+                && fs.readFileSync(path.join(SKILLS_ROOT, name), "utf8").includes("env-load.sh"))) {
                 expect(declared, skillFile).toContain("_shared/scripts/env-load.sh");
             }
+            for (const name of ["consumer.json", "templates/_shared.dist.json", "scripts/shared-settings.mjs",
+                "scripts/consumer-config.mjs", "scripts/is-main-module.mjs", "scripts/repo-root.mjs"]) {
+                expect(declared, skillFile).toContain(`_shared/${name}`);
+            }
         }
+    });
+
+    it("resolves wrappers, caller candidates and native tools from a selective installation", () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "shell delivery-"));
+        try {
+            const skill = path.join(SKILLS_ROOT, "context-refresh/SKILL.md");
+            for (const name of parseSharedFiles(fs.readFileSync(skill, "utf8"), skill)) {
+                const target = path.join(root, "A", name);
+                fs.mkdirSync(path.dirname(target), {recursive: true});
+                fs.copyFileSync(path.join(SKILLS_ROOT, name), target);
+            }
+            const cwd = path.join(root, "B");
+            fs.mkdirSync(path.join(cwd, "proxy"), {recursive: true});
+            const wrapper = path.join(cwd, "proxy/node");
+            fs.writeFileSync(wrapper, "#!/bin/sh\nexit 99\n", {mode: 0o755});
+            const run = (args, env = process.env, directory = cwd) => spawnSync("/bin/bash",
+                ["-c", 'source "$1"; shift; resolve_tool_cmd node "$@"', "test",
+                    path.join(root, "A/_shared/scripts/env-load.sh"), ...args], {cwd: directory, env, encoding: "utf8"});
+            writeSharedSettings(cwd, {tools: {binPath: "proxy/"}});
+            expect(run(["bash"]).stdout).toBe("./proxy/node\n");
+            expect(run([], {PATH: "/nonexistent"})).toMatchObject({status: 2, stdout: ""});
+            const nested = path.join(cwd, "nested");
+            fs.mkdirSync(path.join(nested, "proxy"), {recursive: true});
+            fs.copyFileSync(wrapper, path.join(nested, "proxy/node"));
+            expect(spawnSync("git", ["init", "-q"], {cwd}).status).toBe(0);
+            fs.writeFileSync(path.join(cwd, ".gitignore"), "*.local.json\n");
+            expect(run(["bash"], process.env, nested).stdout.trim()).toBe(wrapper);
+            fs.chmodSync(wrapper, 0o644);
+            expect(run(["bash"]).stdout).toBe("bash\n");
+            writeSharedSettings(cwd, {tools: {binPath: ""}}, true);
+            expect(run([], {...process.env, BIN_PATH: "proxy"}).stdout).toBe("node\n");
+        } finally { fs.rmSync(root, {recursive: true, force: true}); }
     });
 
     it("declares every shared file imported by a skill script", () => {

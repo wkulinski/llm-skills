@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "ownConfig": "required",
+    "validator": "scripts/slack.mjs",
+    "files": [
+        {
+            "name": "slack.json",
+            "template": "templates/slack.dist.json",
+            "operations": {
+                "run": "required"
+            }
+        }
+    ]
+}

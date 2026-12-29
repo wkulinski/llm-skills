@@ -204,9 +204,7 @@ function withSession(callback) {
         fs.writeFileSync(path.join(root, "plan.md"), "---\nrevision: 1\n---\n# Plan\n");
         const prepared = prepareJob({root, prefix: "TEST_REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
             task: path.join(root, "task.md"), context: [path.join(root, "plan.md"), path.join(root, "request.json")]},
-        {readConfig: () => Object.fromEntries([1, 2].flatMap(n => [
-            [`TEST_REVIEW_${n}_HARNESS`, "opencode"], [`TEST_REVIEW_${n}_MODEL`, "deepseek"], [`TEST_REVIEW_${n}_THINKING`, "high"], [`TEST_REVIEW_${n}_MODE`, "build"],
-        ]))});
+        {profiles: [1, 2].map(() => ({harness: "opencode", model: "deepseek", thinking: "high", mode: "build"}))});
         const jobPath = path.resolve(root, prepared.job_path);
         const inspect = {Id: "session", Provider: "opencode", Model: "deepseek", Thinking: "high", Cwd: root};
         const bind = () => bindSession({jobPath, inspect});

@@ -12,6 +12,12 @@ shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
 ---
 
 # $dev-mate
@@ -35,7 +41,7 @@ Użyj tego skilla, gdy pojawia się potrzeba:
 ## Źródło komend
 1. Załaduj helper `env-load.sh` wskazany w `shared_files`.
 2. Wyznacz `<MATE_CMD>` wyłącznie przez `resolve_tool_cmd mate`.
-3. Jeśli potrzebujesz wrócić do standardowych entrypointów repo, wyznacz je tak samo przez `resolve_tool_cmd` zamiast ręcznie składać ścieżki z `BIN_PATH`.
+3. Jeśli potrzebujesz wrócić do standardowych entrypointów repo, wyznacz je tak samo przez `resolve_tool_cmd` zamiast ręcznie składać ścieżki z `tools.binPath`.
 
 ## Granica MCP i CLI
 - Ten skill jest CLI-only: wszystkie narzędzia Mate wywołuj przez `<MATE_CMD> mcp:tools:*`; nie wymaga bezpośredniego serwera MCP Mate w kliencie agenta.

@@ -7,7 +7,7 @@ CLI; no persisted index or detail files are required.
 ## Standard report directory
 
 The default output root is `<CACHE_PATH>/owc`, using the consumer project's
-resolved cache (default: `./var/agent/cache`). `OWC_PATH` overrides that default;
+resolved cache (default: `./var/agent/cache`). `reportsPath` overrides that default;
 an explicit `--analysis-dir` takes precedence over both.
 
 ```text
@@ -23,7 +23,7 @@ regenerated; they are not migrated.
 ### `brief`
 
 The standard input for the analysis agent. It is deterministically generated on
-stdout from `report.json` and constrained by `reporting.brief.max_bytes`. It
+stdout from `report.json` and limited to 14 KiB by default. It
 contains data quality, total usage, baseline cost, top agent/model/activity
 projections, selected main-agent patterns, subagent aggregates, delegation
 economics, strongest overlap signals, fallback economics, warnings, omitted

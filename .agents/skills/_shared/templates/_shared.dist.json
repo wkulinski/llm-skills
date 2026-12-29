@@ -1,0 +1,18 @@
+{
+    "project": {
+        "stackProfile": "generic",
+        "standards": {"cqrsMonolith": false}
+    },
+    "tools": {"binPath": ""},
+    "paths": {"cache": "var/agent/cache", "commitMessageDir": "/tmp/"},
+    "documentation": {
+        "MAIN_DOC": "README.md",
+        "AGENT_RULES_DOC": "AGENTS.md",
+        "MODULE_INDEX_DOC": "docs/modules/README.md",
+        "MODULE_DOCS_GLOB": "docs/modules/*/README.md",
+        "SKILLS_INDEX_DOC": "docs/SKILLS.md",
+        "HANDOFF_DOC": "var/agent/HANDOFF.md",
+        "TESTS_README": "tests/README.md",
+        "QUALITY_PROCEDURES_DOC": "docs/QUALITY.md"
+    }
+}

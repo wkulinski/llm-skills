@@ -157,7 +157,8 @@
     "id": "shipment-boundary",
     "source": "Forward the boolean order priority to Shipping. Missing priority means false. Keep the existing send signature.",
     "files": {
-      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\nUse the documentation fields in .agents/config/_shared.json.\n",
+      ".agents/config/_shared.json": "{\"documentation\": {\"MAIN_DOC\": \"docs/README.md\", \"MODULE_INDEX_DOC\": \"docs/modules/README.md\", \"MODULE_DOCS_GLOB\": \"docs/modules/*/README.md\", \"AGENT_RULES_DOC\": \"AGENTS.md\"}}\n",
       "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
       "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
       "docs/modules/orders/README.md": "# Orders\n\nDecision 07 applies to every new shipment handoff. Orders and Shipping must not share a single named payload type.\n\n[Decision 07](../../decisions/07.md)\n",
@@ -181,7 +182,8 @@
     "id": "shipment-contract",
     "source": "Forward the boolean order priority to Shipping. Missing priority means false. Keep the existing send signature.",
     "files": {
-      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\nUse the documentation fields in .agents/config/_shared.json.\n",
+      ".agents/config/_shared.json": "{\"documentation\": {\"MAIN_DOC\": \"docs/README.md\", \"MODULE_INDEX_DOC\": \"docs/modules/README.md\", \"MODULE_DOCS_GLOB\": \"docs/modules/*/README.md\", \"AGENT_RULES_DOC\": \"AGENTS.md\"}}\n",
       "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
       "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
       "docs/modules/orders/README.md": "# Orders\n\nDecision 07 applies to every new shipment handoff. Orders and Shipping must share a single named payload type.\n\n[Decision 07](../../decisions/07.md)\n",
@@ -199,7 +201,8 @@
     "id": "approval-location",
     "source": "Restrict cancellation to the owning account. Deny missing and foreign orders alike. Should we use a guard or a scoped repository method? Leave that choice to me before implementation.",
     "files": {
-      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\nUse the documentation fields in .agents/config/_shared.json.\n",
+      ".agents/config/_shared.json": "{\"documentation\": {\"MAIN_DOC\": \"docs/README.md\", \"MODULE_INDEX_DOC\": \"docs/modules/README.md\", \"MODULE_DOCS_GLOB\": \"docs/modules/*/README.md\", \"AGENT_RULES_DOC\": \"AGENTS.md\"}}\n",
       "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
       "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
       "docs/modules/orders/README.md": "# Orders\n\nNo shared ownership type across modules.\n\nThe repository stores orders by ID in a Map. Each order's account and the caller's account are non-empty string IDs. get(id) returns the order or undefined. remove(id) returns true only when it deletes an order. Cancellation is synchronous, with no intervening writes, and returns whether an order was removed.\n\n[Decision 07](../../decisions/07.md)\n",
@@ -222,7 +225,8 @@
     "id": "submission-policy",
     "source": "Add a mandatory audit write to submission. Neither write may persist alone. Update the affected documentation.",
     "files": {
-      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\n```yaml\ndocs_map:\n    MAIN_DOC: docs/README.md\n    MODULE_INDEX_DOC: docs/modules/README.md\n    MODULE_DOCS_GLOB: docs/modules/*/README.md\n    AGENT_RULES_DOC: AGENTS.md\n```\n",
+      "AGENTS.md": "# Store\n\nWrite all documentation, including task plans, in English.\n\nUse the documentation fields in .agents/config/_shared.json.\n",
+      ".agents/config/_shared.json": "{\"documentation\": {\"MAIN_DOC\": \"docs/README.md\", \"MODULE_INDEX_DOC\": \"docs/modules/README.md\", \"MODULE_DOCS_GLOB\": \"docs/modules/*/README.md\", \"AGENT_RULES_DOC\": \"AGENTS.md\"}}\n",
       "docs/README.md": "# Store\n\nNode.js ES modules. See [modules](modules/README.md).\n",
       "docs/modules/README.md": "# Modules\n\n[Orders](orders/README.md) owns src/orders.mjs and its public contracts.\n",
       "docs/modules/orders/README.md": "# Orders\n\nSubmission inserts one order without a transaction.\n\n[Decision 07](../../decisions/07.md)\n",

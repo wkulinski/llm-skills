@@ -1,0 +1,9 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "tools.binPath"
+        ]
+    }
+}

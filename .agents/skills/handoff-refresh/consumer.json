@@ -1,0 +1,9 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "documentation.HANDOFF_DOC"
+        ]
+    }
+}

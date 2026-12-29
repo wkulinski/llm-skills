@@ -17,6 +17,10 @@ shared_files:
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/task-plan/atomic-file.mjs
   - _shared/scripts/task-plan/difficulty.mjs
   - _shared/scripts/task-plan/source.mjs
@@ -94,7 +98,7 @@ stan `$code-implement` służą do wznowienia implementacji, ale nie są drugim
 1. Jeśli użytkownik podał ścieżkę, użyj jej.
 2. W przeciwnym razie odczytaj
    `./var/agent/plan-execute/last-plan.txt` względem repozytorium konsumenta,
-   niezależnie od `CACHE_PATH`.
+   niezależnie od `<CACHE_PATH>`.
 3. Pointer musi zawierać dokładnie jedną repo-relative ścieżkę do
    `docs/plans/*.md`.
 4. Każde rozwiązanie planu — jawne (z podanej ścieżki) lub pośrednie (z

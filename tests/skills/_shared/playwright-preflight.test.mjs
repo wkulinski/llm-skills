@@ -1,4 +1,5 @@
-import {chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
+import {symlinkSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
@@ -57,6 +58,10 @@ function setupStub(tempRoot) {
     const binDir = path.join(tempRoot, "bin");
     const log = path.join(tempRoot, "cli.log");
     mkdirSync(binDir);
+    writeSharedSettings(tempRoot, {tools: {binPath: binDir}});
+    const startup = path.join(tempRoot, "path-without-playwright-cli");
+    mkdirSync(startup);
+    symlinkSync(process.execPath, path.join(startup, "node"));
     writeExecutable(path.join(binDir, "playwright-cli"), stubCli());
     return {binDir, log};
 }
@@ -69,7 +74,7 @@ function calls(log) {
 }
 
 describe("playwright preflight helper", () => {
-    it("resolves from BIN_PATH without PATH and closes the local session", () => {
+    it("resolves from tools.binPath with only Node on PATH and closes the local session", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "pw-preflight-local-"));
         try {
             const {binDir, log} = setupStub(tempRoot);
@@ -262,6 +267,7 @@ describe("playwright preflight helper", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "pw-preflight-secrets-"));
         try {
             const {binDir, log} = setupStub(tempRoot);
+            const before = readdirSync(tempRoot, {recursive: true}).sort();
             const endpoint = "http://127.0.0.1:9333/secret-cdp-value";
             const result = run(isolatedEnv(binDir, {
                 PW_CLI_LOG: log,
@@ -275,8 +281,7 @@ describe("playwright preflight helper", () => {
             expect(combined).not.toContain("cli-error-secret");
             expect(result.stdout).toContain("Browser cleanup: OK");
 
-            const unexpected = readdirSync(tempRoot).filter((name) => name !== "bin" && name !== "cli.log");
-            expect(unexpected).toEqual([]);
+            expect(readdirSync(tempRoot, {recursive: true}).filter(name => name !== "cli.log").sort()).toEqual(before);
         } finally {
             rmSync(tempRoot, {force: true, recursive: true});
         }

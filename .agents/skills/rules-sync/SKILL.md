@@ -13,6 +13,12 @@ shared_files:
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
   - _shared/references/cqrs-monolith-standard-overrides.md
 ---
 
@@ -29,7 +35,10 @@ Celem jest precyzyjna synchronizacja lokalnych zasad repo z aktualnym stanem ski
 - zostawić lokalne, repo-specyficzne reguły i świadome odstępstwa,
 - jawnie wypisać lokalne nadpisania względem `_shared`/skills, aby użytkownik widział różnice.
 
-## Klucze dokumentacji (docs_map)
+## Ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Preferowane:
   - `AGENT_RULES_DOC`: lokalny dokument zasad współpracy/architektury.
   - `QUALITY_PROCEDURES_DOC`: lokalny dokument procedur jakości.
@@ -38,7 +47,7 @@ Celem jest precyzyjna synchronizacja lokalnych zasad repo z aktualnym stanem ski
   - `MODULE_DOCS_GLOB`: pozwala wykluczyć dokumentację modułową z heurystyki.
   - `SKILLS_INDEX_DOC`: indeks skilli (pomocny do walidacji linków po deduplikacji).
 
-## Kompatybilność wsteczna (starsze docs_map)
+## Wyszukiwanie dokumentów opcjonalnych
 Ten skill działa także w repozytoriach, które nie mają jeszcze `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`.
 
 Fallback resolve ścieżek:
@@ -91,10 +100,9 @@ Przed krokami poniżej rozstrzygnij profil według
 zatrzymuje procedurę przed zmianami. Nie usuwaj lokalnych zasad stacka jako
 duplikatów nieaktywnych standardów; migracja należy do tej referencji.
 
-1. Otwórz `AGENTS.md` i odczytaj `docs_map`.
-   - Jeśli mapy brak: zatrzymaj się i dopytaj użytkownika.
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
 2. Odczytaj `MAIN_DOC` (jeśli istnieje) i wyznacz bazowy katalog wyszukiwania `<dirname(MAIN_DOC)>`.
-3. Wyznacz ścieżki dokumentów zasad (sekcja "Kompatybilność wsteczna"):
+3. Wyznacz ścieżki dokumentów zasad (sekcja "Wyszukiwanie dokumentów opcjonalnych"):
    - `agent_rules_doc_path`,
    - `quality_procedures_doc_path`.
    - Jeśli którejś ścieżki nie da się wyznaczyć: zatrzymaj się i dopytaj użytkownika.
@@ -116,7 +124,7 @@ duplikatów nieaktywnych standardów; migracja należy do tej referencji.
    - `LOCAL_OVERRIDE`: zachowaj regułę lokalną i dopisz ją do jawnej listy nadpisań.
    - `LOCAL_UNIQUE`: zostaw bez zmian.
 10. Utrzymaj podział odpowiedzialności dokumentów:
-   - `AGENTS.md`: entrypoint i mapa dokumentacji, bez duplikowania procedur.
+   - `AGENTS.md`: reguły startowe i odsyłacz do wspólnego odczytu JSON, bez duplikowania procedur.
    - `agent_rules_doc_path`: lokalne zasady architektury/projektu (bez proceduralnych duplikatów).
    - `quality_procedures_doc_path`: zasady jakości + mapa do skilli + sekcja nadpisań lokalnych.
 11. Zaktualizuj lub utwórz w pliku z `quality_procedures_doc_path` sekcję:
@@ -168,9 +176,8 @@ duplikatów nieaktywnych standardów; migracja należy do tej referencji.
 Lokalna dokumentacja zasad jest odchudzona, nie dubluje procedur ze skilli/_shared, a wszystkie repo-specyficzne odstępstwa są jawnie zebrane i widoczne dla użytkownika.
 
 ## Przypadki brzegowe
-- Brak mapy `docs_map` w `AGENTS.md` — dopytaj użytkownika i wstrzymaj wykonanie.
 - Brak `MAIN_DOC` i jednocześnie brak klucza `AGENT_RULES_DOC` lub `QUALITY_PROCEDURES_DOC` — dopytaj użytkownika (brak punktu startu do wyszukiwania).
-- Brak klucza `AGENT_RULES_DOC` lub `QUALITY_PROCEDURES_DOC` — użyj fallbacków (sekcja "Kompatybilność wsteczna"), wyszukiwanie rozpocznij od `MAIN_DOC`.
+- Brak klucza `AGENT_RULES_DOC` lub `QUALITY_PROCEDURES_DOC` — użyj fallbacków (sekcja "Wyszukiwanie dokumentów opcjonalnych"), wyszukiwanie rozpocznij od `MAIN_DOC`.
 - Wielu kandydatów o tym samym priorytecie i bez rozstrzygających słów kluczowych — rozstrzygnij głębokością ścieżki, potem alfabetycznie.
 - Brak pliku `quality_procedures_doc_path` — utwórz minimalny dokument i kontynuuj.
 - Brak pliku `agent_rules_doc_path` — pomiń bez błędu i zgłoś to w raporcie.

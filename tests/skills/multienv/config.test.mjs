@@ -193,6 +193,28 @@ describe("v2 standard installers", () => {
 
 describe("multienv configuration v2", () => {
     const minimal = () => ({version: 2, namespace: "example", git: {baseRef: "origin/main"}});
+    it("uses a private manifest alone, inherits sibling fields and isolates explicit files", async () => {
+        const root = repo();
+        const file = path.join(root, ".agents/config/multienv.json");
+        const local = file.replace("multienv.json", "multienv.local.json");
+        const load = selected => loadProjectConfiguration(selected, {managementRoot: root});
+        writeFileSync(path.join(root, ".gitignore"), ".agents/config/*.local.json\n");
+        mkdirSync(path.dirname(file), {recursive: true});
+        writeFileSync(local, JSON.stringify(minimal()));
+        expect((await load()).namespace).toBe("example");
+        save(root, {...minimal(), integrations: ["plans"]});
+        writeFileSync(local, JSON.stringify({git: {branchPrefix: "private/", branchName: "private/{issue}-{slug}"}, integrations: []}));
+        expect(await load()).toMatchObject({git: {baseRef: "origin/main", branchPrefix: "private/"}, features: {plans: false}});
+        expect((await load(file)).features.plans).toBe(true);
+        save(root, {...minimal(), commands: [123]});
+        writeFileSync(local, JSON.stringify({commands: []}));
+        await expect(load()).rejects.toThrow("$.commands[0]: Expected object.");
+        save(root, {...minimal(), integrations: ["plans"]});
+        writeFileSync(local, "{private-marker");
+        await expect(load()).rejects.toThrow("INVALID_JSON");
+        expect((await load(file)).namespace).toBe("example");
+    });
+
     const declaration = () => ({...minimal(),
         ports: {base: 20000, issueStep: 10, bindings: {
             http: {offset: 0, kinds: ["dev"]}, db: {offset: 1, kinds: ["dev"]}, testDb: {offset: 2, kinds: ["test"]},

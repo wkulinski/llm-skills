@@ -22,6 +22,12 @@ shared_files:
   - _shared/references/symfony-ux-twig-components.md
   - _shared/references/symfony-ux-live-components.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
   - _shared/scripts/playwright-access-prepare.sh
   - _shared/scripts/playwright-preflight.sh
   - _shared/scripts/playwright-auth-bootstrap.sh
@@ -58,7 +64,7 @@ Celem jest szybka weryfikacja bieżących zmian pod kątem zgodności z promptem
 - Jeśli uruchamiasz komendy pomocnicze podczas weryfikacji:
   - użyj helpera `env-load.sh` wskazanego w `shared_files` (`resolve_tool_cmd`),
   - komendy wyznaczaj wyłącznie przez `resolve_tool_cmd`,
-  - nie wyprowadzaj ścieżek ręcznie z `BIN_PATH`; resolver ładuje aktywne pliki env repo automatycznie.
+  - nie wyprowadzaj ścieżek ręcznie z `tools.binPath`; resolver ładuje aktywne pliki env repo automatycznie.
 - Jeśli review dotyczy regresji runtime, logów, profilera albo DI:
   - możesz pomocniczo użyć `$dev-mate` (`<skills_root>/dev-mate/SKILL.md`),
   - ale findings nadal mają mapować się do kodu, konfiguracji lub zachowania aplikacji.

@@ -1,0 +1,10 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "documentation.MAIN_DOC",
+            "documentation.MODULE_DOCS_GLOB"
+        ]
+    }
+}

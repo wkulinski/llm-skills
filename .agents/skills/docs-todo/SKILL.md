@@ -1,7 +1,7 @@
 ---
 name: docs-todo
 description: >-
-  Wypisuje sekcje TODO z dokumentacji wskazanej przez `AGENTS.md` (README główny
+  Wypisuje sekcje TODO z dokumentacji wskazanej w `documentation` (README główny
   i README modułów). Użyj, gdy potrzebujesz listy otwartych zadań
   dokumentacyjnych bez ich implementacji.
 shared_files:
@@ -10,6 +10,12 @@ shared_files:
   - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/repo-root.mjs
+  - _shared/scripts/is-main-module.mjs
 ---
 
 # $docs-todo
@@ -22,17 +28,20 @@ shared_files:
 ## Cel
 Celem jest zebranie wszystkich otwartych TODO z dokumentacji głównej i modułowej w jednym zestawieniu. Dzięki temu użytkownik widzi pełną listę prac do wykonania bez przeszukiwania plików.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Wymagane:
   - `MAIN_DOC`: główny dokument opisowy projektu.
   - `MODULE_DOCS_GLOB`: glob dla README dokumentacji modułów.
 
 ## Kroki
-1. Otwórz `AGENTS.md` i odczytaj mapę `docs_map`.
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
 2. Znajdź:
    - główny dokument opisowy projektu (`MAIN_DOC`),
    - dokumentację modułową (`MODULE_DOCS_GLOB`, np. `docs/modules/*/README.md`).
-   - Jeśli mapy lub któregoś wymaganego klucza brakuje: zatrzymaj się i dopytaj użytkownika.
+   - Jeśli któregoś wymaganego klucza brakuje: zatrzymaj się i dopytaj użytkownika.
 3. Przeczytaj `MAIN_DOC` oraz wszystkie pliki pasujące do `MODULE_DOCS_GLOB`.
 4. Wyciągnij sekcje TODO (nagłówki zawierające "TODO" lub "Otwarte zadania / TODO") wraz z listą punktów.
 5. Zgłoś wyniki pogrupowane wg ścieżki pliku, zachowując oryginalne brzmienie punktów.
@@ -54,7 +63,7 @@ Celem jest zebranie wszystkich otwartych TODO z dokumentacji głównej i moduło
 ## Przykłady wyjścia
 - ```text
   Wynik:
-  (poniższe tokeny to nazwy kluczy mapy, nie literalne ścieżki)
+  (poniższe tokeny to nazwy pól dokumentacji, nie literalne ścieżki)
   `<MAIN_DOC>`
   - TODO: doprecyzować proces aktualizacji dokumentacji po zmianach w architekturze.
   `<MODULE_DOCS_GLOB>/Billing/README.md`
@@ -74,7 +83,7 @@ Zwrócona lista TODO jest kompletna i pogrupowana per plik, albo podana jest inf
 
 ## Przypadki brzegowe
 - Brak sekcji TODO w całej dokumentacji.
-- Brak mapy `docs_map` lub brak wymaganego klucza (`MAIN_DOC`, `MODULE_DOCS_GLOB`) — dopytaj użytkownika i wstrzymaj wykonanie do czasu uzupełnienia.
+- Brak wymaganego klucza (`MAIN_DOC`, `MODULE_DOCS_GLOB`) — dopytaj użytkownika i wstrzymaj wykonanie do czasu uzupełnienia.
 
 ## Uwagi
-- Aby szybko znaleźć nagłówki TODO, użyj: `rg -n "TODO" <ścieżki dokumentacji z AGENTS.md>`.
+- Aby szybko znaleźć nagłówki TODO, użyj: `rg -n "TODO" <ścieżki z pola documentation>`.

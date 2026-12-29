@@ -35,7 +35,7 @@ node <skill_dir>/scripts/slack.mjs find "git-hub" --add --alias github
 
 - wymaga dokładnie jednego dopasowania,
 - odrzuca kanał archiwalny,
-- dopisuje ID do `channels` w `<consumer>/.slack/config.json`,
+- dopisuje ID do `channels` w [wybranym pliku konfiguracji](configuration.md),
 - jest idempotentne: istniejące ID nie jest duplikowane.
 
 `--alias <alias>` dodatkowo dopisuje mapowanie `alias -> ID` do `aliases`.

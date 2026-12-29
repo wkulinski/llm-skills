@@ -1,5 +1,6 @@
 import {getActiveSectionNames} from "../patterns/section-activation.mjs";
 import {hashJson} from "../shared/hashing.mjs";
+import {matrixChangedInSession} from "./session-store.mjs";
 
 export function assessRiskForFullFinalPass(activeSections, config) {
     const changedSections = getActiveSectionNames(activeSections)
@@ -20,11 +21,7 @@ export function assessRiskForFullFinalPass(activeSections, config) {
 }
 
 export function includeSessionRiskForFullFinalPass(riskAssessment, session, config, mode) {
-    const matrixChangedSinceLastFullPass = mode === "delta"
-        && session.lastFullPass?.matrixHash
-        && session.lastFullPass.matrixHash !== hashJson(config.raw);
-
-    if (!matrixChangedSinceLastFullPass) {
+    if (!matrixChangedInSession(session, mode, hashJson(config.raw))) {
         return riskAssessment;
     }
 

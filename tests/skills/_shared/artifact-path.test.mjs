@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,9 +15,10 @@ const roots = [];
 function project(configuration) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "artifact cache project-"));
     roots.push(root);
-    fs.mkdirSync(path.join(root, ".git"));
+    spawnSync("git", ["init", "-q"], {cwd: root});
+    fs.writeFileSync(path.join(root, ".gitignore"), "*.local.json\n");
     fs.mkdirSync(path.join(root, "src"));
-    if (configuration !== undefined) { fs.writeFileSync(path.join(root, ".env"), configuration); }
+    if (configuration !== undefined) { writeSharedSettings(root, {paths: {cache: configuration}}); }
     return root;
 }
 afterEach(() => {
@@ -26,44 +28,18 @@ afterEach(() => {
 
 describe("project cache resolver", () => {
 
-    it.each([false, true])("captures output through private regular files and cleans up (abort=%s)", (abort) => {
-        const scratch = project();
-        vi.stubEnv("TMPDIR", scratch);
-        const root = project([
-            "test -f /dev/stderr || exit 91",
-            abort ? "echo 'capture failure' >&2; exit 3" : "CACHE_PATH=file-capture",
-            "",
-        ].join("\n"));
-        const before = fs.readdirSync(scratch);
-        if (abort) {
-            expect(() => resolveArtifactCacheRoot(root)).toThrow(/exit 3: capture failure/);
-        } else {
-            expect(resolveArtifactCacheRoot(root)).toBe(path.join(root, "file-capture"));
-        }
-        expect(fs.readdirSync(scratch)).toEqual(before);
-    });
-
-    it("cleans up capture files when Bash cannot be launched", () => {
-        const scratch = project();
-        const root = project();
-        vi.stubEnv("TMPDIR", scratch);
-        vi.stubEnv("PATH", "");
-        const before = fs.readdirSync(scratch);
-        expect(() => resolveArtifactCacheRoot(root)).toThrow(/ENOENT/);
-        expect(fs.readdirSync(scratch)).toEqual(before);
-    });
-
-    it("reports an unavailable capture directory as a cache resolver error", () => {
-        const root = project();
+    it("resolves without running Bash, reading env or using temporary files", () => {
+        const root = project("local");
+        fs.writeFileSync(path.join(root, ".env"), "exit 3\n");
         vi.stubEnv("TMPDIR", path.join(root, "missing-tmp"));
-        expect(() => resolveArtifactCacheRoot(root))
-            .toThrow(/Cannot resolve project CACHE_PATH through env-load\.sh \(capture dir in .*missing-tmp: ENOENT\)/);
+        vi.stubEnv("PATH", "");
+        expect(resolveArtifactCacheRoot(root)).toBe(path.join(root, "local"));
     });
 
     it.each([
-        ["CACHE_PATH='local cache'\nUNRELATED_VALUE=not-for-output\n", "local cache"],
+        ["local cache", "local cache"],
         [undefined, "var/agent/cache"],
-        ["CACHE_PATH=\n", "var/agent/cache"],
+        ["", "var/agent/cache"],
     ])("uses project configuration or its default, ignoring inherited cache: %s", (configuration, expected) => {
         const root = project(configuration);
         vi.stubEnv("CACHE_PATH", "/another-environment/cache");
@@ -84,60 +60,44 @@ describe("project cache resolver", () => {
         expect(process.env.UNRELATED_VALUE).toBeUndefined();
     });
 
-    it("memoizes configuration per root without mixing projects or global env", () => {
-        const first = project("CACHE_PATH=shared-name\n");
-        const second = project("CACHE_PATH=shared-name\n");
+    it("isolates two checkouts and restores the team value after a private override", () => {
+        const first = project("team");
+        const second = project("other");
         vi.stubEnv("CACHE_PATH", "parent-cache");
-        expect(resolveArtifactCacheRoot(first)).toBe(path.join(first, "shared-name"));
-        expect(resolveArtifactCacheRoot(second)).toBe(path.join(second, "shared-name"));
-        fs.writeFileSync(path.join(first, ".env"), "CACHE_PATH=changed-on-disk\n");
-        expect(resolveArtifactCacheRoot(first)).toBe(path.join(first, "shared-name"));
+        fs.writeFileSync(path.join(first, ".env.test"), "CACHE_PATH=wrong\n");
+        const file = writeSharedSettings(first, {paths: {cache: "private"}}, true);
+        for (const env of ["test", "dev"]) {
+            vi.stubEnv("APP_ENV", env);
+            expect(resolveArtifactCacheRoot(first)).toBe(path.join(first, "private"));
+            expect(resolveArtifactCacheRoot(second)).toBe(path.join(second, "other"));
+        }
+        fs.unlinkSync(file);
+        expect(resolveArtifactCacheRoot(first)).toBe(path.join(first, "team"));
         expect(process.env.CACHE_PATH).toBe("parent-cache");
         expect(assertStorageLayout({cwd: first, cachePath: "explicit"}).cacheRoot).toBe(path.join(first, "explicit"));
         expect(() => assertStorageLayout({cwd: first, cachePath: "../outside"})).toThrow();
     });
 
-    it("honors active env file precedence through the existing Bash loader", () => {
-        const root = project("CACHE_PATH=base\n");
-        fs.writeFileSync(path.join(root, ".env.local"), "CACHE_PATH=local\n");
-        fs.writeFileSync(path.join(root, ".env.test"), "CACHE_PATH=test-cache\n");
-        fs.writeFileSync(path.join(root, ".env.test.local"), "CACHE_PATH=test-local\n");
-        vi.stubEnv("APP_ENV", "test");
-        expect(resolveArtifactCacheRoot(root)).toBe(path.join(root, "test-local"));
-    });
-
-    it("tolerates undefined references in project env files like other env-load callers", () => {
-        // Shell interpolation in the env file, not a JavaScript template.
-        const root = project("DATABASE_URL=$" + "{DB_HOST}/app\nAPP_SECRET=abc$undefined_part\nCACHE_PATH=interpolated-cache\n");
-        fs.writeFileSync(path.join(root, ".env.local"), "DB_HOST=localhost\n");
-        expect(resolveArtifactCacheRoot(root)).toBe(path.join(root, "interpolated-cache"));
-        const result = spawnSync(process.execPath, [CLI, "cache-root"], {cwd: root, encoding: "utf8"});
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toBe(`${path.join(root, "interpolated-cache")}\n`);
-    });
-
-    it("reports a bounded loader diagnostic when project env aborts the resolver", () => {
-        const root = project("echo 'env loader aborted' >&2\nexit 3\n");
-        expect(() => resolveArtifactCacheRoot(root)).toThrow(expect.objectContaining({
-            code: "INVALID_CACHE_PATH",
-            message: expect.stringContaining("exit 3: env loader aborted"),
-        }));
+    it("rejects malformed configuration instead of silently clearing the default", () => {
+        const root = project("cache");
+        fs.writeFileSync(path.join(root, ".agents/config/_shared.json"), "{");
+        expect(() => resolveArtifactCacheRoot(root)).toThrow(/INVALID_JSON/);
     });
 
     it.each(["../outside", "/outside/cache", ".", "var/agent", "var/agent/task-plan", "docs/plans/nested"])(
         "rejects unsafe project cache %s in the API, qa-run and CLI", (cachePath) => {
-            const root = project(`CACHE_PATH='${cachePath}'\n`);
-            expect(() => resolveArtifactCacheRoot(root)).toThrow(expect.objectContaining({code: "INVALID_CACHE_PATH"}));
-            expect(() => getCacheRoot(root)).toThrow(expect.objectContaining({code: "INVALID_CACHE_PATH"}));
+            const root = project(cachePath);
+            expect(() => resolveArtifactCacheRoot(root)).toThrow(expect.objectContaining({code: "INVALID_CACHE_DIRECTORY"}));
+            expect(() => getCacheRoot(root)).toThrow(expect.objectContaining({code: "INVALID_CACHE_DIRECTORY"}));
             const result = spawnSync(process.execPath, [CLI, "cache-root"], {cwd: root, encoding: "utf8"});
             expect(result.status).toBe(1);
             expect(result.stdout).toBe("");
-            expect(result.stderr).toContain("INVALID_CACHE_PATH");
+            expect(result.stderr).toContain("INVALID_CACHE_DIRECTORY");
         },
     );
 
-    it("rechecks physical boundaries even after configuration has been memoized", () => {
-        const root = project("CACHE_PATH=cache\n");
+    it("rechecks physical boundaries on each read", () => {
+        const root = project("cache");
         expect(resolveArtifactCacheRoot(root)).toBe(path.join(root, "cache"));
         fs.mkdirSync(path.join(root, "target"));
         fs.symlinkSync(path.join(root, "target"), path.join(root, "cache"));

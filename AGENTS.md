@@ -14,7 +14,7 @@ Use `kebab-case` for new skill directories (for example, `my-new-skill`).
 ## Build, Test, and Development Commands
 There is no single build system; use lightweight validation commands:
 
-- `cp .env.dist .env.local`: initialize local config.
+- `cp .env.dist .env.local`: initialize local application variables.
 - `rg --files .agents/skills`: quickly list tracked skill files.
 - `find .agents/skills -type f -path '*/scripts/*.sh' -print0 | xargs -0 -n1 bash -n`: syntax-check shell scripts.
 - `find .agents/skills -type f -path '*/scripts/*.sh' -print0 | xargs -0 -n1 shellcheck`: lint shell scripts (if installed).
@@ -52,29 +52,19 @@ PRs should include:
 ## Security & Configuration Tips
 - Never commit secrets (`GH_TOKEN`, local `.env.local` values).
 - Resolve tool entrypoints through `.agents/skills/_shared/scripts/env-load.sh` (`resolve_tool_cmd`) instead of composing paths manually.
-- Keep generated cache/state under `CACHE_PATH`/`var/` out of version control.
+- Keep generated files under `<CACHE_PATH>` and durable state under `var/agent/` out of version control.
+- Follow the [catalog's private settings policy](docs/CONFIGURATION.md#private-settings-in-this-catalog). Keep reviewer profiles, OWE prices and personal overrides in ignored, untracked `.local.json` files.
 
-## Documentation path map contract
-Skills that read/write project documentation use a path map from the **consumer project** `AGENTS.md`.
+## Documentation paths
+Run `node .agents/skills/_shared/scripts/shared-settings.mjs documentation.MAIN_DOC`
+from consumer project B. Request each needed field separately. The reader prefers
+the ignored, untracked `.agents/config/_shared.local.json` over `.agents/config/_shared.json`
+per field. Resolve document paths and module globs relative to B, even when the
+session runs elsewhere. Read `paths.commitMessageDir` for commit preparation.
+It may be absolute. If a required field is unset in both files, ask for the path
+and pause only the step that needs it. Skip unset optional fields.
 
-Active `docs_map` for this repository:
-```yaml
-docs_map:
-    MAIN_DOC: docs/README.md
-    AGENT_RULES_DOC: AGENTS.md
-    MODULE_INDEX_DOC: docs/modules/README.md
-    MODULE_DOCS_GLOB: docs/modules/*/README.md
-    COMMIT_MESSAGE_DIR: /tmp/
-    HANDOFF_DOC: var/agent/HANDOFF.md
-    SKILLS_INDEX_DOC: docs/SKILLS.md
-```
-
-Notes:
-- This is a minimal map, not a full matrix for every skill.
-- In target projects define only keys required by skills you plan to run.
-- Missing required key should block only that skill and trigger a question for the missing path.
-- Resolve documentation paths from the consumer project B, including when it differs from the session directory. `COMMIT_MESSAGE_DIR` may remain absolute.
-- Configure `CACHE_PATH` in B's active env, not in `docs_map`; a legacy map entry is ignored. Obtain its absolute path through the shared `artifact-path.mjs cache-root` helper running in B.
+- Set `paths.cache`, `tools.binPath`, `project.stackProfile` and `project.standards.cqrsMonolith` in B's optional `.agents/config/_shared.json`. The ignored, untracked `_shared.local.json` overrides individual fields. Node.js 22+ must be on PATH before selecting wrappers. Run `node .agents/skills/_shared/scripts/artifact-path.mjs cache-root` in B for the absolute `<CACHE_PATH>`.
 
 ## Zrozumiała komunikacja
 

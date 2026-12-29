@@ -60,6 +60,11 @@ node <skills_root>/_shared/scripts/review-session-job.mjs prepare \
   > <CACHE_PATH>/task-plan/review-prepare-<uuid>.json
 ```
 
+Przygotowanie pobiera `review.profiles` i `review.timeoutSeconds` z konfiguracji
+`task-plan` projektu B. Obowiązują zasady z sekcji „Konfiguracja” w
+`<skills_root>/_shared/references/review-session-contract.md`. Argument
+`--prefix` wiąże rundy cyklu. Zmiana pliku JSON dotyczy nowych zleceń.
+
 `<source_artifact>` pochodzi z front matter planu. Dodaj `--context` także dla
 `context_report` i `context_criteria`, jeśli front matter je wskazuje. Wyłącznie w delta-review
 po pierwszym dodaj też `--context <raport_ostatniej_rundy>` zgodnie
@@ -68,7 +73,7 @@ których same ID i severity nie przenoszą. Raport ostatniej rundy i poprzedni
 job to osobne referencje; po self-review nie używaj starszego raportu zewnętrznego.
 Odczytaj też `prepare.warnings`: przy najbliższym komunikacie postępu lub
 wyniku krótko poinformuj użytkownika o pominiętych wadliwych profilach i brakujących
-kluczach, bez wartości env, pytania ani zatrzymania. Puste profile nie wymagają
+kluczach, bez wartości ustawień, pytania ani zatrzymania. Puste profile nie wymagają
 komunikatu. Wynik `self` (`NOT_CONFIGURED`, `NO_VALID_PROFILES`, `CONFIG_INVALID`)
 kończy mechanizm dla tej rundy. Tak samo traktuj `CYCLE_PROFILES_EXHAUSTED`.
 Odczytaj `prepare.skipped_profiles` i krótko zaznacz pomijanie profili znanych

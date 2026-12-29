@@ -57,11 +57,11 @@ export function createCmm({exec: {exec, spawnDetached}, git, lock: {withLock}, n
             const previousStatus = state.status;
             Object.assign(state, {status: "queued", ticket});
             try {
-                if (!configFile || !lstatSync(cli, {throwIfNoEntry: false})?.isFile()) {
+                if (configFile === undefined || !lstatSync(cli, {throwIfNoEntry: false})?.isFile()) {
                     throw new Error("The installed multienv CLI or its configuration path is unavailable.");
                 }
                 await spawnDetached(process.execPath, [cli, "--management-root", paths.main, "--caller-root", worktree,
-                    "--config", configFile, "index-build", String(issue)], {
+                    ...(configFile === null ? [] : ["--config", configFile]), "index-build", String(issue)], {
                     cwd: worktree, env: {...process.env, [INDEX_GENERATION]: generation, [INDEX_TICKET]: ticket},
                 });
             } catch (error) {

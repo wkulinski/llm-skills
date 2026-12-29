@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "tools.binPath"
+        ]
+    },
+    "dependencies": {
+        "required": [
+            "gh-issue-status-set"
+        ]
+    }
+}

@@ -12,6 +12,12 @@ shared_files:
   - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/file-process.mjs
   - _shared/references/skill-structure-contract.md
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/repo-root.mjs
+  - _shared/scripts/is-main-module.mjs
 ---
 
 # $slack
@@ -36,14 +42,15 @@ połączenie HTTPS wyłącznie w celu pobrania pliku z dozwolonego hosta Slacka.
 
 ## Root projektu i konfiguracja
 Skrypt ustala root konsumenta jako najbliższy katalog nadrzędny bieżącego
-katalogu zawierający `./.slack/config.json`. Dzięki temu działa też w podkatalogach.
+katalogu z `./.agents/config/slack.json` lub `./.agents/config/slack.local.json`.
+Czyta oba pliki tylko z tego projektu. Lokalne wartości zastępują projektowe.
 Opcjonalna zmienna `SLACK_PROJECT_ROOT` wskazuje root jawnie; jest
 kanonikalizowana i musi zawierać konfigurację. Nie pozwala uruchamiać operacji
 spoza wybranego projektu (także przez dowiązanie do obcego katalogu).
 Nie ma fallbacku do katalogu skilla ani do tego repozytorium.
 
 Poniższe ścieżki `./` są względem rootu projektu konsumenta:
-- `./.slack/config.json` — opcjonalna konfiguracja kanałów, aliasów, DM-ów i plików;
+- Wymagany jest co najmniej jeden z powyższych plików. Wystarczy `{}`.
 - `./.slack/user-token` — lokalny sekret `xoxp-`, zwykły plik należący
   do bieżącego użytkownika, prawa dokładnie `600`;
 - `./var/cache/slack/` — cache i katalog konfiguracji Slack CLI;
@@ -58,7 +65,7 @@ Pełna lista wymaganych uprawnień i ograniczeń: `<skill_dir>/README.md`.
 
 | Warunek | Plik |
 |---|---|
-| schemat `config.json`, pola opcjonalne, cache i audit | `<skill_dir>/references/configuration.md` |
+| schemat `slack.json`, pola opcjonalne, cache i audit | `<skill_dir>/references/configuration.md` |
 | wyszukiwanie osoby, `--to`, `dm_policy`, dopasowania i audit DM | `<skill_dir>/references/direct-messages.md` |
 | metadane plików, `files`, `download`, limity i hosty | `<skill_dir>/references/files.md` |
 | `find`, dopasowanie kanałów i aktualizacja `channels`/`aliases` | `<skill_dir>/references/channels.md` |
@@ -105,8 +112,10 @@ użytkownika.
 - `--remove` usuwa ID z `channels` oraz wszystkie aliasy wskazujące na ten
   kanał; jest idempotentne.
 - `find` nie dołącza do kanału i nie tworzy kanałów. Nie wymaga nowych scope'ów.
-- `find --add` i `find --remove` zmieniają wyłącznie lokalny
-  `.slack/config.json`; nie wykonują operacji zapisu w Slacku.
+- `find --add` i `find --remove` zmieniają tylko konfigurację na dysku.
+  Gdy istnieje tylko plik lokalny lub zawiera on `channels` albo `aliases`,
+  zapisz zmianę w `./.agents/config/slack.local.json`. W pozostałych przypadkach
+  użyj `./.agents/config/slack.json`. Wynik wskazuje wybrany plik.
 
 ### DM-y i wyszukiwanie osób
 - `people` jest read-only i zwraca minimalne dane: bez e-maili i telefonów.

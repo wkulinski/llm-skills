@@ -14,6 +14,12 @@ shared_files:
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
   - _shared/references/symbolic-navigation-and-editing-policy.md
 ---
 
@@ -37,7 +43,10 @@ Dodatkowo ten skill traktuje **skille jako nadrzędne źródło prawdy dla proce
 
 Na koniec: opisy domeny i modułów muszą odpowiadać bieżącemu stanowi.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Wymagane:
   - `MAIN_DOC`: główny dokument opisowy projektu.
   - `MODULE_INDEX_DOC`: indeks modułów.
@@ -81,7 +90,7 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
    - krótki opis intencji,
    - ograniczenia/inwarianty,
    - link do odpowiedniego skilla (np. `<skills_root>/qa-run/SKILL.md`).
-2. Jeśli wykryjesz, że ktoś dopisał/zmienił procedurę w dokumentacji projektu (np. `AGENTS.md` lub dokumentach przez niego wskazanych), a jest to procedura pokryta przez skill:
+2. Jeśli wykryjesz, że ktoś dopisał/zmienił procedurę w dokumentacji projektu (np. `AGENTS.md` lub dokumentach wskazanych przez `documentation`), a jest to procedura pokryta przez skill:
    - **przenieś zmianę do właściwego skilla** (update `../<skill>/SKILL.md`),
    - w docs zostaw tylko link (i ewentualnie inwariant, jeśli to nie jest „krok po kroku”).
 3. Nie dubluj list komend/step-by-step (np. `git add`, `git commit`, `lint:*`) w dokumentacji projektu, jeżeli istnieje skill, który te komendy opisuje i orkiestruje.
@@ -92,8 +101,8 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
    - zbierz listę zmienionych plików (`git diff --name-only`) i nowe pliki (`git ls-files --others --exclude-standard`),
    - określ, które moduły są dotknięte zmianami (`src/<Module>/...`) i czy spełniony jest threshold kompletności (sekcja wyżej).
    - rozstrzygnij profil według `<skills_root>/_shared/references/project-profiles.md` przed zmianami i uwzględnij wyłącznie aktywowane standardy; po błędzie konfiguracji przerwij.
-2. (Faza domenowa) Odczytaj wymagane klucze mapy `docs_map`: `MAIN_DOC`, `MODULE_INDEX_DOC`, `MODULE_DOCS_GLOB`.
-   - Jeśli mapy lub któregoś wymaganego klucza brakuje: zatrzymaj się i dopytaj użytkownika.
+2. (Faza domenowa) Odczytaj wymagane pola `documentation`: `MAIN_DOC`, `MODULE_INDEX_DOC`, `MODULE_DOCS_GLOB`.
+   - Jeśli któregoś wymaganego klucza brakuje: zatrzymaj się i dopytaj użytkownika.
    - Odczytaj też `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`, jeśli te klucze są zdefiniowane (będą użyte obowiązkowo w fazie proceduralnej).
 3. (Faza domenowa) Zweryfikuj README główny dokumentacji pod kątem aktualności i kompletności:
    - czy opis high-level nadal odpowiada kodowi,
@@ -126,12 +135,12 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
      - odświeżenie indeksu skills → `$skills-index-refresh`
 8. (Faza proceduralna / skills-first) Przeskanuj dokumentację pod kątem duplikatów procedur już pokrytych przez skille:
    - obowiązkowo: README główny dokumentacji i indeks modułów,
-   - obowiązkowo: `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`, jeśli klucze są zdefiniowane w `docs_map`,
-   - opcjonalnie (jeśli istnieją): inne dokumenty wskazane przez `AGENTS.md` oraz indeks skilli,
+   - obowiązkowo: `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`, jeśli klucze są zdefiniowane w `documentation`,
+   - opcjonalnie (jeśli istnieją): inne dokumenty wskazane przez `documentation` oraz indeks skilli,
    - moduły: README dokumentacji modułów,
    - (opcjonalnie, ale zalecane): README testów oraz inne istotne dokumenty, jeśli istnieją odwołania do QA/commit.
 9. (Faza proceduralna / skills-first) Wykryj „proceduralne duplikaty” (heurystyka; nie musisz idealnie, ale bądź konsekwentny):
-   - listy komend QA lub kolejność lintów/testów (np. wzmianki o `lint:*`, komendach z `BIN_PATH` albo natywnych entrypointach repo),
+   - listy komend QA lub kolejność lintów/testów (np. wzmianki o `lint:*`, komendach z `tools.binPath` albo natywnych entrypointach repo),
    - opis krok po kroku commitowania (np. `git add`, `git commit`, `git commit -F`, format message, staging check),
    - procedury commit-message (np. generowanie/format `commit-message.txt`),
    - procedury „review po QA” (jeśli istnieje dedykowany skill),
@@ -172,7 +181,7 @@ Jeśli zmiany w kodzie spełniają **którykolwiek** z warunków poniżej, trakt
   - (Faza proceduralna / skills-first) lista wykrytych duplikatów/sprzeczności proceduralnych,
   - (Faza proceduralna / skills-first) lista miejsc, gdzie zastąpiono procedurę linkiem do skilla,
   - lista skilli, które zaktualizowano, bo to one są źródłem prawdy.
-- Użyte klucze dokumentacji: lista użytych kluczy `docs_map` z resolved paths.
+- Użyte klucze dokumentacji: pola `documentation` i ustalone ścieżki.
 - Uwagi: opcjonalne ryzyka lub braki.
 - Wskaż ewentualne rozbieżności docs względem standardów aktywowanych według `<skills_root>/_shared/references/project-profiles.md`.
 - Jeśli brak rozbieżności, napisz: "Brak rozbieżności w dokumentacji."
@@ -203,4 +212,4 @@ Dokumentacja jest spójna, bez duplikatów procedur, a wszystkie procedury opera
 ## Przypadki brzegowe
 - Brak README modułu wskazanego w indeksie modułów.
 - Dokument zawiera zarówno inwarianty jak i procedurę: usuń część proceduralną, zostaw inwariant + link do skilla.
-- Brak mapy `docs_map` lub brak wymaganego klucza (`MAIN_DOC`, `MODULE_INDEX_DOC`, `MODULE_DOCS_GLOB`) — dopytaj użytkownika i wstrzymaj wykonanie.
+- Brak wymaganego klucza (`MAIN_DOC`, `MODULE_INDEX_DOC`, `MODULE_DOCS_GLOB`) — dopytaj użytkownika i wstrzymaj wykonanie.

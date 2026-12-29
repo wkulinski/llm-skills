@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,13 +15,12 @@ function fixture(worktree = false, profile = "generic") {
     const git = (cwd, ...args) => execFileSync("git", args, {cwd, stdio: "pipe"});
     git(root, "init", "-q"); git(root, "config", "user.name", "Fixture"); git(root, "config", "user.email", "fixture@example.test");
     fs.writeFileSync(path.join(root, "AGENTS.md"), "Repository Guidelines\n".repeat(140));
-    fs.writeFileSync(path.join(root, ".env"), "APP_ENV=dev\nSKILLS_STACK_PROFILE=generic\nCQRS_MONOLITH_STANDARD_OVERRIDES=0\n");
-    fs.writeFileSync(path.join(root, ".gitignore"), "var/\n.env.local\n"); git(root, "add", "."); git(root, "commit", "-qm", "fixture");
+    fs.writeFileSync(path.join(root, ".gitignore"), "var/\n*.local.json\n"); git(root, "add", "."); git(root, "commit", "-qm", "fixture");
     let cwd = root;
     if (worktree) { cwd = path.join(root, "issue"); git(root, "worktree", "add", "--detach", cwd); }
     const dir = path.join(cwd, "var/agent/cache/scout"); fs.mkdirSync(dir, {recursive: true});
     const write = (name, value) => { const file = path.join(dir, name); fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value)); return file; };
-    fs.writeFileSync(path.join(cwd, ".env.local"), `SKILLS_STACK_PROFILE=${profile}\n`);
+    writeSharedSettings(cwd, {project: {stackProfile: profile}}, true);
     const manifest = createContextManifest({constraints: [], sources: [
         {origin: "project", path: "AGENTS.md", kind: "rules", status: "full"},
     ]}, cwd);
@@ -128,7 +128,9 @@ test("duplicate claim and wrong token cannot take ownership", () => {
 test("preflight still rejects wrong evidence paths and inputs outside consumer cache", () => {
     const f = fixture(); f.write("criteria.json", {criteria: [{id: "C1", description: "Missing path.", required_evidence: [{path: "missing.php"}]}]});
     assert.throws(() => prepareScout(f.args, f.cwd), /INVALID_CRITERIA_PATH/);
-    assert.throws(() => prepareScout({...f.args, "prompt-file": path.join(f.cwd, "AGENTS.md")}, f.cwd), /CACHE_PATH/);
+    assert.throws(() => prepareScout({...f.args, "prompt-file": path.join(f.cwd, "AGENTS.md")}, f.cwd), {
+        code: "INVALID_ARTIFACT_PATH", message: /prompt must be inside the project cache directory/,
+    });
 });
 test("historical two-scout protocol state is not resumed", () => {
     const f = fixture(); const state = JSON.parse(fs.readFileSync(f.prepared.statePath)); state.protocolVersion = 5;
@@ -160,24 +162,27 @@ for (const stage of ["claim", "settle", "repair"]) {
             assert.equal(settleScout(c.args).phase, "REPAIR_REQUIRED");
         }
         if (c) { fs.writeFileSync(c.scoutPath, JSON.stringify(report())); }
-        const config = stage === "repair" ? "SKILLS_STACK_PROFILE=invalid" :
-            "SKILLS_STACK_PROFILE=php-symfony-postgres" + (c ? "\nCQRS_MONOLITH_STANDARD_OVERRIDES=1" : "");
-        fs.writeFileSync(path.join(f.cwd, ".env.local"), config + "\n");
+        writeSharedSettings(f.cwd, {project: {
+            stackProfile: stage === "repair" ? "invalid" : "php-symfony-postgres",
+            standards: {cqrsMonolith: Boolean(c)},
+        }}, true);
         assert.throws(() => c ? settleScout(c.args) : claimScout(f.common), /git=matched; profile:/);
         const state = JSON.parse(fs.readFileSync(f.prepared.statePath));
         assert.equal(state.phase, "ABORTED");
         assert.equal(state.snapshot_changed, false);
         assert.deepEqual(fs.readFileSync(f.args.manifest), before);
-        assert.throws(() => prepareScout(f.args, f.cwd), /git=matched; profile:/);
+        // New preparations validate the shared file while checking input paths, before the manifest.
+        assert.throws(() => prepareScout(f.args, f.cwd),
+            stage === "repair" ? /INVALID_STACK_PROFILE/ : /git=matched; profile:/);
     });
 }
 
 for (const stage of ["claim", "settle"]) {
-    test(`malformed active env aborts ${stage} instead of matching the default profile`, () => {
+    test(`malformed shared JSON aborts ${stage} instead of matching the default profile`, () => {
         const f = fixture();
         const claim = stage === "settle" ? start(f) : null;
         if (claim) { fs.writeFileSync(claim.scoutPath, JSON.stringify(report())); }
-        fs.writeFileSync(path.join(f.cwd, ".env.local"), 'SKILLS_STACK_PROFILE="php-symfony-postgres\n');
+        fs.writeFileSync(path.join(f.cwd, ".agents/config/_shared.local.json"), '{"project":{"stackProfile":');
         assert.throws(() => claim ? settleScout(claim.args) : claimScout(f.common), /git=matched; profile: configuration unavailable/);
         assert.equal(JSON.parse(fs.readFileSync(f.prepared.statePath)).phase, "ABORTED");
     });

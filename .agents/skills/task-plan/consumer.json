@@ -1,0 +1,25 @@
+{
+    "version": 1,
+    "ownConfig": "optional",
+    "validator": "scripts/review-settings.mjs",
+    "files": [
+        {
+            "name": "task-plan.json",
+            "template": "templates/task-plan.dist.json",
+            "operations": {
+                "review": "optional"
+            }
+        }
+    ],
+    "shared": {
+        "review": [
+            "paths.cache",
+            "tools.binPath"
+        ]
+    },
+    "dependencies": {
+        "required": [
+            "code-review"
+        ]
+    }
+}

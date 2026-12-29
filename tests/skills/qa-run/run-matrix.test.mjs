@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -497,7 +498,7 @@ describe("run-matrix output contract", () => {
         expect(spawnSync("git", ["init", "--quiet", tempRoot]).status).toBe(0);
         mkdirSync(path.dirname(path.join(tempRoot, file)), {recursive: true});
         writeFileSync(path.join(tempRoot, file), "# Synthetic instruction\n");
-        writeFileSync(path.join(tempRoot, ".env"), "CACHE_PATH=cache\n");
+        writeSharedSettings(tempRoot, {paths: {cache: "cache"}});
         writeFileSync(path.join(tempRoot, ".gitignore"), "cache/\n");
         const result = spawnSync("node", [runnerPath, "--config", configPath, "--rerun-reason", "initial"], {
             cwd: tempRoot,
@@ -520,6 +521,65 @@ describe("run-matrix output contract", () => {
         expect(detectActiveSections(["src/Application.php"], config, "rerun").INSTRUCTIONS_CHANGED).toBe(false);
         expect(detectActiveSections(["src/Application.php"], config, "rerun").PUBLIC_DOCS_CHANGED).toBe(false);
         expect(detectActiveSections([], config, "rerun").INSTRUCTIONS_CHANGED).toBe(false);
+    });
+
+    it("selects and executes the same local list and invalidates a changed private matrix", () => {
+        const {root, matrix, run} = matrixConsumer();
+        mkdirSync(path.dirname(matrix), {recursive: true});
+        const local = matrix.replace(".matrix.json", ".matrix.local.json");
+        writeFileSync(local, JSON.stringify({sectionOrder: [], sections: {}}));
+        expect(run().stderr).toContain("UNSAFE_LOCAL");
+        writeFileSync(path.join(root, ".gitignore"), "var/\n.agents/config/*.local.json\n");
+        expect(readSummary(run(), root)).toMatchObject({status: "PASS", commands: []});
+        expect(existsSync(matrix)).toBe(false);
+
+        const team = sessionConfig();
+        team.sections.ALWAYS_FULL.commands = ["exit 1", "exit 2"];
+        writeFileSync(matrix, JSON.stringify(team));
+        const override = commands => writeFileSync(local, JSON.stringify({sections: {ALWAYS_FULL: {commands}}}));
+        override(["touch var/local"]);
+        const preview = (...args) => JSON.parse(run("--dry-run", "--file", "x", "--json", ...args).stdout);
+        const plan = preview();
+        expect(plan.sections[0].commands).toEqual(["touch var/local"]);
+        expect(preview("--config", matrix).sections[0].commands).toEqual(team.sections.ALWAYS_FULL.commands);
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        expect(readSummary(result, root).matrixHash).toBe(plan.matrixHash);
+        expect(existsSync(path.join(root, "var/local"))).toBe(true);
+        expect(readFileSync(matrix, "utf8")).toBe(JSON.stringify(team));
+        override(["echo '{}' > .agents/config/qa-run.matrix.local.json"]);
+        expect(run().stdout).toContain("evidence=stale");
+
+        writeFileSync(matrix, JSON.stringify({...team, sections: {ALWAYS_FULL: {...team.sections.ALWAYS_FULL, commands: [123]}}}));
+        override(["true"]);
+        expect(run().stderr).toContain(`INVALID_VALUE (${matrix}, sections)`);
+    });
+
+    it.each([
+        ["repaired after a failed run", ["exit 3", "exit 4"], 3],
+        ["replaced during a passing run", ["cp var/next.json .agents/config/qa-run.matrix.local.json"], 0],
+    ])("requires a full final pass for an ignored matrix %s", (_, commands, status) => {
+        const {root, matrix, run} = matrixConsumer();
+        const local = matrix.replace(".matrix.json", ".matrix.local.json");
+        const content = list => {
+            const config = sessionConfig();
+            config.sections.ALWAYS_FULL.commands = list;
+            return JSON.stringify(config);
+        };
+        writeFileSync(path.join(root, ".gitignore"), "var/\n.agents/config/*.local.json\n");
+        mkdirSync(path.dirname(matrix), {recursive: true});
+        mkdirSync(path.join(root, "var"));
+        writeFileSync(path.join(root, "var/next.json"), content(["exit 5"]));
+        writeFileSync(local, content(commands));
+        const session = ["--session", "var/session.json"];
+        expect(run(...session, "--rerun-reason", "initial", "--snapshot-write", "var/snapshot.json").status).toBe(status);
+        writeFileSync(local, content(["exit 5"]));
+
+        const delta = run(...session, "--rerun-reason", "post-fix-delta", "--delta-from-snapshot", "var/snapshot.json");
+        expect(delta.status, delta.stderr).toBe(0);
+        expect(readSummary(delta, root).commands).toEqual([]);
+        expect(JSON.parse(readFileSync(path.join(root, "var/session.json"), "utf8")).pendingFinalFullPass).toBe(true);
+        expect(run(...session, "--rerun-reason", "full-final-pass").status).toBe(5);
     });
 
     it("initializes the consumer from the empty template and reports current evidence", () => {

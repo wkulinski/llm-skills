@@ -10,6 +10,12 @@ shared_files:
   - _shared/references/runtime-quality-procedures.md
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/repo-root.mjs
+  - _shared/scripts/is-main-module.mjs
 ---
 
 # $handoff-refresh
@@ -22,12 +28,15 @@ shared_files:
 ## Cel
 Celem jest przygotowanie zwięzłego handoffu dla kolejnego agenta, zawierającego aktualny stan, ryzyka i kolejne kroki. Dzięki temu następna osoba może płynnie kontynuować pracę.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Wymagane:
   - `HANDOFF_DOC`: ścieżka pliku handoffu.
 
 ## Kroki
-1. Otwórz `AGENTS.md` i odczytaj mapę `docs_map`.
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
 2. Odczytaj klucz `HANDOFF_DOC`.
    - Jeśli klucza brakuje: zatrzymaj się i dopytaj użytkownika o ścieżkę.
 3. Jeśli plik z `HANDOFF_DOC` nie istnieje, utwórz go razem z brakującymi katalogami nadrzędnymi.
@@ -76,5 +85,4 @@ Celem jest przygotowanie zwięzłego handoffu dla kolejnego agenta, zawierające
 `HANDOFF_DOC` zawiera aktualny, krótki zapis stanu z kluczowymi punktami i ewentualnymi ryzykami.
 
 ## Przypadki brzegowe
-- Brak mapy `docs_map` w `AGENTS.md` — dopytaj użytkownika o ścieżkę handoffu.
-- Brak klucza `HANDOFF_DOC` w `docs_map` — dopytaj użytkownika o ścieżkę handoffu.
+- Brak klucza `HANDOFF_DOC` — dopytaj użytkownika o ścieżkę handoffu.

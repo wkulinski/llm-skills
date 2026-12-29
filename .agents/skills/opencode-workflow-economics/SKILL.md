@@ -14,6 +14,10 @@ shared_files:
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/read-purpose.mjs
   - _shared/scripts/context-manifest.mjs
@@ -37,7 +41,7 @@ OWE is a **diagnostic skill**. It analyzes existing OpenCode history. It does no
 
 Runtime requires Node.js and Bash, this skill directory, and all files declared
 in `shared_files` (including their local transitive dependencies). The shared
-cache resolver invokes the installation's `env-load.sh` in the consumer project.
+cache resolver reads `paths.cache` from the consumer's shared JSON settings.
 No build, package installation, full catalog checkout or copy of the skills into
 the consumer project is required.
 
@@ -58,7 +62,19 @@ Initialize project files once:
 node <skill_dir>/scripts/owe.mjs init
 ```
 
-Edit `.owe/pricing.json`, then verify the OpenCode connection:
+`init` creates `./.agents/config/opencode-workflow-economics.json` and
+`./.agents/config/opencode-workflow-economics.pricing.json`. It preserves existing
+files unless you pass `--force`. Neither mode changes private files. For each file,
+insert `.local` before `.json` for ignored, untracked overrides. Local settings
+win per field. Unknown settings stop the command before it reads a report.
+See `<skill_dir>/templates/opencode-workflow-economics.dist.json` for examples. The pricing `models` map replaces the entire project map.
+The optional pricing `metadata` object records notes about the rates. Migration
+preserves it as a unit. It does not set rates or appear in the report.
+
+Use `--directory` to select the project (default is the working directory).
+Relative paths start there. For report commands, `--config` and `--pricing`
+each replace their corresponding pair with one file. Configuration is optional.
+Edit the sample rates before requesting an estimate, then verify the OpenCode connection.
 
 ```bash
 node <skill_dir>/scripts/owe.mjs doctor
@@ -97,7 +113,7 @@ are not migrated; the CLI asks the user to run `owe prepare` again.
 Reports are local diagnostic artifacts and may contain user prompts, task prompts, paths,
 queries and assistant responses when enabled in the privacy configuration. By default they
 are written under `<CACHE_PATH>/owc`, where `<CACHE_PATH>` is resolved for the
-consumer project through the shared resolver. `OWC_PATH` overrides this default,
+consumer project through the shared resolver. `reportsPath` overrides this default,
 and an explicit `--analysis-dir` takes precedence over both.
 The generated files are disposable and should be removed when their source sessions are no
 longer needed.

@@ -60,37 +60,35 @@ wcześniej wyłączone profile.
 
 ## Konfiguracja
 
-Wartości pochodzą z env projektu B (pliki ładowane przez
-`<skills_root>/_shared/scripts/env-load.sh`). `<PREFIX>` wybiera skill
-zlecający, np. `PLAN_REVIEW`.
+Przy `prepare` właściciel `task-plan` określa dwa niezależne pola w
+`./.agents/config/task-plan.json`. Plik `./.agents/config/task-plan.local.json`
+może samodzielnie ustawić każde z nich. Dla obu plików obowiązują te same reguły.
+Pominięte pole dziedziczy wartość projektu, a potem domyślną.
 
-| Klucz | Znaczenie |
-| --- | --- |
-| `<PREFIX>_<N>_HARNESS`, `_<N>_MODEL`, `_<N>_THINKING` | Profil review, gdzie `N` to `1`, `2` albo `3`. Niższy numer oznacza wyższą preferencję; puste profile są pomijane. Bez żadnego profilu `prepare` zwraca `self` (`NOT_CONFIGURED`). |
-| `<PREFIX>_<N>_MODE` | Wymagany tryb uprawnień harnessu (mapowanie na CLI opisane poniżej), dobrany do sesji bez nadzoru. |
-| `<PREFIX>_TIMEOUT_SECONDS` | Limit oczekiwania na jedną próbę; domyślnie 1200. |
+- `review.profiles` to lista do trzech wpisów w kolejności prób. Lokalna lista
+  zastępuje całą projektową. Domyślne `[]` oznacza ocenę własną.
+- `review.timeoutSeconds` to dodatnia liczba całkowita sekund na próbę,
+  domyślnie 1200. Błąd konfiguracji pliku daje `self` z `CONFIG_INVALID`.
 
-Profil z wszystkimi czterema polami pustymi jest nieobecny: pomiń go bez
-ostrzeżenia. Profil częściowy, także z samym `MODE`, jest pomijany z ostrzeżeniem
-`PROFILE_CONFIG_INVALID`; pozostałe kompletne profile nadal są próbowane w
-kolejności. `prepare.warnings` zawiera numer profilu, brakujące klucze i krótki
-komunikat, bez wartości env. Ostrzeżenia są zachowane w `job.config_warnings`.
+Profil zawiera wyłącznie tekstowe `harness`, `model`, `thinking` i `mode`.
+Pusty obiekt lub same puste pola pomijaj bez komunikatu. Niekompletny wpis,
+obce pola, błędne typy, flagi, polecenia, ścieżki programów i nieobsługiwane
+pary programu z trybem powodują pominięcie wpisu z `PROFILE_CONFIG_INVALID`.
+Numery prób odpowiadają pozycjom na liście. Ostrzeżenia w `prepare.warnings`
+i `job.config_warnings` podają numer profilu i brakujące pola bez ich wartości.
 Jeśli nie ma poprawnego profilu, wynik to `self` (`NO_VALID_PROFILES`), a brak
 jakichkolwiek profili nadal daje `NOT_CONFIGURED`.
 
 Koordynator pokazuje ostrzeżenia użytkownikowi przy okazji najbliższego komunikatu
 postępu lub wyniku, bez pytania i bez zatrzymywania workflow. Także odrzucenie
 parametrów przez CLI (np. nieznany model albo tryb) zgłoś krótko przy okazji,
-zapisz porażkę próby i przejdź według `next`. Helper sprawdza kompletność profilu;
-Runner sprawdza obsługiwany harness i mode; CLI sprawdza model i thinking przy
+zapisz porażkę próby i przejdź według `next`. Przygotowanie i runner stosują wspólne mapowanie trybów.
+CLI sprawdza dostępność modelu i wariantu przy
 uruchomieniu. Nie uruchamiaj profilu bez jawnego `MODE`.
 
-Niepoprawny wspólny timeout nadal daje `self` (`CONFIG_INVALID`) z listą
-problemów, ponieważ dotyczy wszystkich prób.
-
 `HARNESS` wybiera bezpośrednie CLI: `claude`, `codex` albo `opencode`.
-Entrypoint jest ustalany przez `resolve_tool_cmd` z env projektu B (w tym
-`BIN_PATH`). `MODEL` i `THINKING` to natywne identyfikatory harnessu; dostępność
+Entrypoint jest ustalany przez `resolve_tool_cmd` z ustawień projektu B (w tym
+`tools.binPath`). `MODEL` i `THINKING` to natywne identyfikatory harnessu; dostępność
 modelu i wariantu zależy od konfiguracji providera. Runner nie wybiera zamiennika.
 
 | Harness | Model / thinking | MODE |
@@ -109,8 +107,8 @@ OpenCode nie dostaje `--auto`. Żaden harness nie dostaje flagi kontynuacji sesj
 
 Runner wykonuje jedną próbę na POSIX (Windows: WSL), zapisuje prywatne logi
 w katalogu joba i zatrzymuje grupę procesów po timeout lub przerwaniu
-SIGINT/SIGTERM/SIGHUP. Env projektu B służy wyłącznie do ustalenia entrypointu
-CLI (`resolve_tool_cmd`, `BIN_PATH`); CLI działa ze środowiskiem koordynatora,
+SIGINT/SIGTERM/SIGHUP. Resolver używa `tools.binPath` projektu B.
+CLI działa ze środowiskiem koordynatora,
 więc zmienne z plików env aplikacji (np. klucze API) do niego nie trafiają.
 PID i czas startu grupy procesów runner zapisuje w katalogu joba zaraz po
 uruchomieniu (`running-<id>.json`).
@@ -134,8 +132,7 @@ Nowe zlecenia pomijają Codex `read-only` przed uruchomieniem z ostrzeżeniem
 są nadal próbowane. Wcześniejsze zlecenia z wynikiem tekstowym zachowują obsługę
 tego trybu.
 
-Stare klucze env `MAIN_*` i `FALLBACK_*` zastąp odpowiednio `1_*` i `2_*`.
-Helper nie odczytuje starych nazw. Istniejące zlecenia i wpisy review planów
+Istniejące zlecenia i wpisy review planów
 z nazwami prób `main` i `fallback` pozostają czytelne.
 
 Kompletny, przyjęty raport kończy próby także wtedy, gdy żąda zmian w planie.

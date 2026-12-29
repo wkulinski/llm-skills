@@ -14,6 +14,10 @@ shared_files:
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
   - _shared/scripts/is-main-module.mjs
@@ -41,7 +45,7 @@ Uruchomić QA w sposób deterministyczny:
 
 ## Zasada minimalnej heurystyki
 - Runner nie analizuje semantyki diffu (np. "to tylko komentarz", "to tylko PHPDoc").
-- Decyzje o sekcjach wynikają z jawnych patternów ścieżek w `./.agents/config/qa-run.matrix.json`.
+- Decyzje o sekcjach wynikają z jawnych patternów ścieżek w macierzy po uwzględnieniu ustawień lokalnych.
 - Decyzje o finalnym pełnym przebiegu wynikają z jawnego pola `requiresFinalFullPass` w konfiguracji sekcji.
 - Agent nie dobiera komend "na wyczucie"; wykonuje komendy z matrixa i fazy opisane w tym skillu.
 
@@ -68,7 +72,7 @@ Opcjonalnie przekazuj sesję:
 - `--session <ścieżka>` zapisuje ledger QA: hash matrixa, ostatni przebieg (zakres, wybór, status, hashe stanu przed i po wykonaniu, `evidenceCurrent`), ostatni full pass i `pendingFinalFullPass`.
 - `lastFullPass` powstaje tylko po udanym przebiegu `scope=full` i `mode=full`, gdy working tree nie zmienił się w trakcie kontroli. Zaległość `pendingFinalFullPass` czyści taki przebieg `full-final-pass` albo jego zakończenie przez `failed-tests` po błędach testów.
 
-Każdy przebieg QA zapisuje artefakty w `CACHE_PATH/qa-run/<run-id>/` (domyślnie `var/agent/cache/qa-run/<run-id>/`):
+Każdy przebieg QA zapisuje artefakty w `<CACHE_PATH>/qa-run/<run-id>/` (domyślnie `var/agent/cache/qa-run/<run-id>/`):
 - `summary.json`: maszynowy wynik przebiegu, status komend, ścieżki logów i skróty błędów,
 - `summary.txt`: zwięzłe streszczenie dla człowieka,
 - `commands/*.stdout.log` i `commands/*.stderr.log`: pełne logi komend.
@@ -174,7 +178,7 @@ node <skill_dir>/scripts/run-matrix.mjs --scope point --selection var/agent/cach
 node <skill_dir>/scripts/run-matrix.mjs --scope partial --selection var/agent/cache/qa-selection.json --session <session>
 ```
 
-Plik wyboru leży pod `CACHE_PATH`. `matrixHash` to SHA-256 z `JSON.stringify` aktualnej macierzy (to samo pole w `summary.json`):
+Plik wyboru leży pod `<CACHE_PATH>`. `matrixHash` to SHA-256 z `JSON.stringify` aktualnej macierzy (odczytaj to pole z wyniku `--dry-run --json` lub z aktualnego `summary.json`):
 
 ```json
 {
@@ -196,11 +200,17 @@ Plik wyboru leży pod `CACHE_PATH`. `matrixHash` to SHA-256 z `JSON.stringify` a
 ## Konfiguracja repo (JSON)
 Domyślna ścieżka: `./.agents/config/qa-run.matrix.json`.
 
-Runner używa istniejącej macierzy projektu. Gdy brakuje jej w domyślnej
-lokalizacji, a istnieje `./.agents/qa-run.matrix.json`, kończy pracę z kodem 2
-i wskazuje obie ścieżki. Przenieś dotychczasowy plik do nowej lokalizacji.
+Opcjonalny `./.agents/config/qa-run.matrix.local.json` może sam zawierać całą
+macierz. W Git musi być ignorowany i nieśledzony. Lokalnie można nadpisać
+każde pole sekcji. Lista, np. `commands`, zastępuje całą listę projektu.
+Jawny `--config` wybiera jeden plik. Walidacja, dobór kontroli, wykonanie
+i sprawdzanie sesji używają tej samej macierzy. Runner nie zapisuje połączonych
+ustawień do projektu.
 
-Gdy brakuje obu plików, zwykły przebieg QA tworzy katalog i kopiuje
+Jeśli runner zgłosi konieczność przeniesienia macierzy, zastosuj ścieżki
+z komunikatu przed ponowieniem QA.
+
+W nowym projekcie bez obu warstw zwykły przebieg QA tworzy katalog i kopiuje
 `<skill_dir>/templates/qa-run.matrix.dist.json`. Brak szablonu jest błędem.
 Szablon zawiera `{"sectionOrder": [], "sections": {}}`. Taka macierz jest
 poprawna dla projektu bez automatycznych kontroli. Pełny przebieg zwraca
@@ -427,6 +437,7 @@ Zmiana dotyczy testów; linty i inne kontrole zachowują zasady rerunów delta.
 ## Final full pass
 - `pending_final_full_pass=1` nie oznacza natychmiastowego pełnego rerunu.
 - Agent kumuluje ten stan w sesji QA.
+- Runner ustawia go też w rerunie delta, gdy macierz różni się od użytej w ostatnim pełnym `PASS`, a bez niego w ostatnim przebiegu `scope=full`.
 - Pełny finalny przebieg wolno uruchomić najwyżej raz na końcu sesji, po:
   - udanych rerunach delta,
   - wykonaniu `$review-quick`,

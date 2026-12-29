@@ -160,6 +160,13 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
         git(main, "worktree", "add", "-qb", "issue/91-test", caller);
         expect(fs.statSync(path.join(caller, ".git")).isFile()).toBe(true);
         configureObservation(main);
+        write(main, ".gitignore", ".worktree\nvar\n.agents/config/*.local.json\n");
+        write(main, ".agents/config/multienv.local.json", JSON.stringify({maxIssue: 100}));
+        write(caller, ".agents/config/multienv.local.json", "invalid from another checkout");
+
+        write(caller, "explicit.json", read(main, ".agents/config/multienv.json"));
+        write(caller, "explicit.local.json", "must be ignored");
+
         write(main, "var/private.txt", "main-private");
         write(caller, "var/private.txt", "worktree-private");
         const registry = {version: 1, installationId: UUID, environments: [
@@ -185,6 +192,10 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
             expect(cli(installed, cwd, ["initialization-state", "91", "test"]).stdout).toBe("pending\n");
             expect(fs.statSync(path.join(main, ".worktree/state/locks/issue-7.lock")).ino).toBe(lockInode);
         }
+        expect(cli(installed, main, ["resolve", "101"]).stderr).toContain("between 1 and 100");
+        const explicit = cli(installed, caller, ["--config", "explicit.json", "initialization-state", "91", "test"]);
+        expect(explicit.status, explicit.stderr).toBe(0);
+        expect(explicit.stdout).toBe("pending\n");
         const resolution = cli(installed, caller, ["resolve", "7"]);
         expect(resolution.status, resolution.stderr).toBe(0);
         expect(JSON.parse(resolution.stdout)).toMatchObject({worktree: path.join(main, ".worktree/i7"), environment: "prepared"});
@@ -339,7 +350,8 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
         const installed = installMultienv(temp), main = repository(), branch = "issue/7-delivery", worktree = path.join(main, ".worktree/i7");
         const api = await import(pathToFileURL(path.join(installed, SKILL, "scripts/project-runtime.mjs")));
         expect(api.capabilities).toEqual({composeBase: 1, projectRuntime: 1, dependencyWrite: 1});
-        write(main, ".agents/config/multienv.json", read(ROOT, "tests/fixtures/multienv/config.json"));
+        write(main, ".gitignore", ".agents/config/*.local.json\n");
+        write(main, ".agents/config/multienv.local.json", read(ROOT, "tests/fixtures/multienv/config.json"));
         git(main, "worktree", "add", "-qb", branch, worktree);
         write(main, ".worktree/state/locks/issue-7.lock", "");
         write(main, ".worktree/state/installation-id", UUID);

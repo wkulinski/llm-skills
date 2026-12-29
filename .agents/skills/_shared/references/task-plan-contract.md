@@ -921,7 +921,7 @@ do `var/agent/task-plan/<plan-id>/evidence/<set-id>/report.json` oraz `criteria.
 Magazyn sprawdza ścieżki i oczekiwane hashe, zapisuje identyczne bajty atomowo bez
 nadpisywania istniejących kopii i weryfikuje komplet przed publikacją dokumentu
 pod istniejącą blokadą i tokenem bazy. Identyczna kopia jest używana ponownie;
-sprzeczna kończy zapis błędem. Wszystkie te katalogi są niezależne od `CACHE_PATH`.
+sprzeczna kończy zapis błędem. Wszystkie te katalogi są niezależne od `<CACHE_PATH>`.
 
 `COMPLETE` wymaga obu plików. `INCOMPLETE` i `BLOCKED` zachowują status i wszystkie
 dostarczone referencje. `NOT_REQUIRED` nie ma referencji i nie tworzy zestawu.

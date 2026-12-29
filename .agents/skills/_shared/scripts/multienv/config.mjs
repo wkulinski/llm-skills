@@ -1,5 +1,6 @@
 import {readFileSync, mkdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
+import {readDomainConfig} from "../consumer-config.mjs";
 import {createHooks, loadProjectHooks} from "./hooks.mjs";
 import {projectVersion2} from "./config-v2.mjs";
 import {dependencyWriterProtocol, installerCommands} from "./installers.mjs";
@@ -142,9 +143,10 @@ const predicates = {
     absolute: value => typeof value === "string" && value.startsWith("/") && value !== "/" && safePath(value.slice(1)),
     pattern: value => { try { return typeof value === "string" && value.length > 0 && Boolean(new RegExp(value)); } catch { return false; } },
 };
-function inspect(value, definition, field, errors) {
+function inspect(value, definition, field, errors, layer = false) {
+    if (layer && value === undefined) { return; }
     const fail = message => errors.push({path: field, message});
-    if (definition.optional && Object.keys(definition).length === 1) { if (value !== undefined) { inspect(value, definition.optional, field, errors); } return; }
+    if (definition.optional && Object.keys(definition).length === 1) { if (value !== undefined) { inspect(value, definition.optional, field, errors, layer); } return; }
     if (typeof definition === "string") { if (!predicates[definition](value)) { fail(`Expected ${definition}.`); } return; }
     if (definition.oneOf) {
         if (!definition.oneOf.some(rule => { const alternative = []; inspect(value, rule, field, alternative); return !alternative.length; })) { fail(definition.message ?? "Expected a path or a source/target link object."); }
@@ -153,6 +155,10 @@ function inspect(value, definition, field, errors) {
     if (definition.choice) { if (!definition.choice.includes(value)) { fail(`Expected ${definition.choice.join(" or ")}.`); } return; }
     if (definition.array) {
         if (!Array.isArray(value)) { fail("Expected array."); return; }
+        if (layer && field === "$.commands") { // Resolve presets after inheritance.
+            value.forEach((entry, index) => { if (!object(entry)) { errors.push({path: `${field}[${index}]`, message: "Expected object."}); } });
+            return;
+        }
         value.forEach((entry, index) => inspect(entry, definition.array, `${field}[${index}]`, errors)); return;
     }
     if (!object(value)) { fail("Expected object."); return; }
@@ -163,7 +169,7 @@ function inspect(value, definition, field, errors) {
             inspect(entry, definition.record, `${field}.${key}`, errors);
         } else if (!Object.hasOwn(definition, key)) { errors.push({path: `${field}.${key}`, message: "Unknown field."}); }
     }
-    if (!definition.record) { for (const [key, entry] of Object.entries(definition)) { inspect(value[key], entry, `${field}.${key}`, errors); } }
+    if (!definition.record) { for (const [key, entry] of Object.entries(definition)) { inspect(value[key], entry, `${field}.${key}`, errors, layer); } }
 }
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function variables(template) { return [...template.matchAll(/\{([^{}]+)\}/g)].map(match => match[1]); }
@@ -620,6 +626,43 @@ export function assertConfiguration(configuration) {
     if (!normalized.has(configuration)) { throw new ConfigurationError([{path: "$", message: "Engine requires normalized configuration from config.mjs."}]); }
     return configuration;
 }
+// Traverse only schema sections. Records, lists and alternative definitions are atomic.
+function overlaySection(base, local, rule) {
+    if (!object(local) || !object(base) || !rule) { return local; }
+    const group = rule.optional ?? rule;
+    if (group.record || group.array || group.oneOf || group.choice) { return local; }
+    return {...base, ...Object.fromEntries(Object.entries(local).map(([key, value]) =>
+        [key, overlaySection(base[key], value, group[key])]))};
+}
+
+// Inspect supplied leaves with the existing schema. Required siblings and command
+// presets are checked after inheritance by staticProject.
+function checkLayer(data, layers) {
+    const version = data?.version ?? layers.find(layer => layer.values?.version !== undefined)?.values.version;
+    const errors = [];
+    inspect(data, version === 2 ? schemaV2 : schema, "$", errors, true);
+    if (errors.length) { throw new ConfigurationError(errors); }
+}
+
+export function settings() {
+    const fields = {};
+    for (const [key, rule] of Object.entries({...schema, ...schemaV2})) {
+        const type = rule.optional ?? rule;
+        const accept = key === "version" ? value => value === 1 || value === 2
+            : typeof type === "string" ? predicates[type] : type.array ? Array.isArray : object;
+        fields[key] = {accept};
+    }
+    return {
+        fields,
+        parseLayer(data, layers) {
+            checkLayer(data, layers);
+            const {_comment, ...settings} = data;
+            return settings;
+        },
+        overlay: (team, local) => overlaySection(team, local, (local.version ?? team.version) === 2 ? schemaV2 : schema),
+    };
+}
+
 function readConfiguration(file) {
     let input;
     try { input = JSON.parse(readFileSync(file, "utf8")); }
@@ -636,7 +679,7 @@ function validatePresetManifest(input) {
 }
 // File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
 export async function loadProjectConfiguration(file, {managementRoot, launcherName, configJson}) {
-    const input = configJson === undefined ? readConfiguration(file) : JSON.parse(configJson);
+    const input = configJson === undefined ? readDomainConfig("multienv", settings(), managementRoot, file) : JSON.parse(configJson);
     if (!(input?.version === 2 && input.hooks?.module) && (!Array.isArray(input?.commands) || !input.commands.some(usesPreset))) { return normalizeConfiguration(input, {launcherName}); }
     validatePresetManifest(input);
     let exports;

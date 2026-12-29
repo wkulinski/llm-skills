@@ -1,13 +1,19 @@
 ---
 name: skills-index-refresh
 description: >-
-  Aktualizuje indeks lokalnych skilli w dokumentacji wskazanej przez
-  `AGENTS.md`. Użyj, gdy lista skilli, ich opisy lub tabela triggerów wymagają
+  Aktualizuje indeks lokalnych skilli w dokumencie wskazanym przez
+  `documentation.SKILLS_INDEX_DOC`. Użyj, gdy lista skilli, ich opisy lub tabela triggerów wymagają
   odświeżenia.
 shared_files:
   - _shared/references/runtime-core.md
   - _shared/references/runtime-quality-procedures.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/skill-routing-policy.md
@@ -23,7 +29,10 @@ shared_files:
 ## Cel
 Celem jest odświeżenie indeksu skilli tak, aby odzwierciedlał zestaw skilli projektu i pozwalał wybrać skill po intencji. Indeks zawiera alfabetyczną listę skilli projektu oraz tabelę triggerów (intencja → skill → następny krok); odświeżenie aktualizuje lub zachowuje oba elementy i nie zastępuje tabeli gołą listą. Routing głównego workflow pozostaje własnością `<skills_root>/_shared/references/skill-routing-policy.md`.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Wymagane:
   - `SKILLS_INDEX_DOC`: ścieżka pliku indeksu skilli.
 - Przy tworzeniu nieistniejącego indeksu:
@@ -85,9 +94,9 @@ katalogów lub zmianą indeksu zakończ wszystkie poniższe kontrole.
    Ta sama ścieżka zakwalifikowana przez Git i LSM liczy się raz.
 
 ## Kroki
-1. Otwórz `AGENTS.md` i odczytaj mapę `docs_map`.
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
 2. Odczytaj klucz `SKILLS_INDEX_DOC`.
-   - Jeśli mapy lub klucza brakuje: zatrzymaj się i dopytaj użytkownika o ścieżkę indeksu skilli.
+   - Jeśli klucza brakuje: zatrzymaj się i dopytaj użytkownika o ścieżkę indeksu skilli.
    - Jeśli indeks istnieje: ustal język z jego treści i zachowaj go, niezależnie od języka tego skilla lub rozmowy.
    - Jeśli plik nie istnieje: odczytaj `MAIN_DOC` i ustal język przyszłego indeksu. Na tym etapie niczego nie twórz. Brak klucza, dokumentu lub niejednoznaczny język blokuje tylko utworzenie indeksu — dopytaj zamiast zgadywać.
 3. Ustal zakres według sekcji „Które skille należą do projektu”. Tylko dla wybranych skilli zbierz triggery z pól `description` (`Użyj, gdy …`).
@@ -128,5 +137,4 @@ katalogów lub zmianą indeksu zakończ wszystkie poniższe kontrole.
 - Katalog skilla bez `SKILL.md` — zgłoś i pomiń przy skanowaniu. Zachowaj wpisy skilli wskazanych przez LSM.
 - Istniejący indeks bez tabeli triggerów — dodaj tabelę zamiast poprzestawać na liście.
 - Skill bez czytelnego triggera w `description` — zbuduj intencję z opisu i zgłoś to w Uwagach.
-- Brak mapy `docs_map` w `AGENTS.md` — dopytaj użytkownika o ścieżkę indeksu skilli.
-- Brak klucza `SKILLS_INDEX_DOC` w `docs_map` — dopytaj użytkownika o ścieżkę indeksu skilli.
+- Brak klucza `SKILLS_INDEX_DOC` — dopytaj użytkownika o ścieżkę indeksu skilli.

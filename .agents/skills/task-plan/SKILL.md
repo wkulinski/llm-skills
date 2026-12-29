@@ -20,6 +20,9 @@ shared_files:
   - _shared/references/repository-context-scout-playbook.md
   - _shared/references/user-facing-behavior-assessment.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
   - _shared/scripts/context-criteria.mjs
   - _shared/scripts/context-handoff.mjs
   - _shared/scripts/context-manifest.mjs
@@ -39,6 +42,8 @@ shared_files:
   - _shared/scripts/task-plan/publication.mjs
   - _shared/scripts/task-plan/document.mjs
   - _shared/scripts/task-plan/validate.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/review-harness.mjs
   - _shared/scripts/review-session-job.mjs
   - _shared/scripts/review-report.mjs
   - _shared/references/review-report-format.md
@@ -307,7 +312,7 @@ do zwykłego zapisu `store.mjs`. Magazyn utrwala identyczne bajty w niemutowalny
 zestawie `./var/agent/task-plan/<plan-id>/evidence/<set-id>/` i dopiero wtedy
 publikuje referencje oraz hashe trwałych kopii we frontmatterze. Źródło pozostaje
 w `./var/agent/task-plan/<plan-id>/source.json`; te ścieżki są niezależne od
-`CACHE_PATH`. Nie odwzorowuj prób, fallbacków ani faz helpera we własnym workflow.
+`<CACHE_PATH>`. Nie odwzorowuj prób, fallbacków ani faz helpera we własnym workflow.
 
 `INCOMPLETE` albo `BLOCKED` nie uruchamia automatycznego retry i zawsze blokuje
 plan, ponieważ każde criterion dotyczy decyzji mogącej zmienić plan. Przed
@@ -425,9 +430,10 @@ jeśli opis nadal wymaga od czytelnika odgadywania intencji albo wyboru
 nierozstrzygniętej naprawy.
 
 Każdą rundę (pełne review i delta-review) zacznij od
-`<skill_dir>/references/external-plan-review.md`: przy skonfigurowanym
-`PLAN_REVIEW_*` review wykonuje osobna sesja agenta (profile `1`, `2`, `3` w kolejności
-preferencji). W każdym profilu wymagane są `HARNESS`, `MODEL`, `THINKING` i `MODE`.
+`<skill_dir>/references/external-plan-review.md`: osobną sesję wybiera lista
+`review.profiles` w `./.agents/config/task-plan.json` lub `./.agents/config/task-plan.local.json`.
+Lokalna lista zastępuje całą projektową (do trzech wpisów), a lokalny limit
+`review.timeoutSeconds` zastępuje wyłącznie limit. Pusta lista oznacza ocenę własną.
 W kolejnych rundach tego samego cyklu przekaż `prepare --previous-job`
 z ostatnim zakończonym jobem: profile, które zawiodły, pozostają wyłączone,
 a zmiana ich ustawień pozwala na ponowną próbę. Poprawny raport z findings

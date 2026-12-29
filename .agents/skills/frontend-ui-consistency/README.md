@@ -22,8 +22,8 @@ bash <skills_root>/_shared/scripts/playwright-access-prepare.sh
 
 Współdzielony helper przygotowania wywołuje preflight, który rozwiązuje `playwright-cli`
 przez `resolve_tool_cmd playwright-cli playwright-cli`: najpierw sprawdza
-`BIN_PATH`, a następnie używa `PATH` jako fallbacku. Globalna komenda w `PATH` nie
-jest więc wymagana, jeśli `BIN_PATH` wskazuje wykonywalny CLI.
+`tools.binPath`, a następnie używa `PATH` jako fallbacku. Globalna komenda w `PATH` nie
+jest więc wymagana, jeśli `tools.binPath` wskazuje wykonywalny CLI.
 
 Po instalacji zweryfikuj działanie jednym krokiem przygotowania dostępu (nie
 składaj preflightu ręcznie):
@@ -47,7 +47,7 @@ blokadę. Nie zgaduj trasy i nie używaj domyślnego `localhost`.
 
 Sesja aplikacji ponownie rozwiązuje CLI przez ten sam `resolve_tool_cmd` co
 preflight (`PW_CLI`); bezpośrednie `playwright-cli` nie działa w konfiguracji
-`BIN_PATH`-only.
+z pośrednikiem w `tools.binPath`.
 
 Opcjonalny `PLAYWRIGHT_GUI_STORAGE_STATE` musi być repo-relative, rozwiązywać się
 do regular file pod `.playwright-cli/auth/` i być ignorowany przez Git. Przed

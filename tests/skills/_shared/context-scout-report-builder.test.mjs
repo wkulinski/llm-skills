@@ -18,7 +18,7 @@ describe("context scout report builder", () => {
             encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(1);
-        expect(result.stderr).toMatch(/must be under repository-local CACHE_PATH/);
+        expect(result.stderr).toMatch(/must be inside the project cache directory/);
     });
 
     it("stores enriched criteria in the ledger for every builder validation path", () => {
@@ -44,7 +44,7 @@ describe("context scout report builder", () => {
             encoding: "utf8",
         });
         expect(result.status).toBe(1);
-        expect(result.stderr).toMatch(/must be under repository-local CACHE_PATH/);
+        expect(result.stderr).toMatch(/must be inside the project cache directory/);
     });
 
     it("records read ranges and permits a justified follow-up on the same file", () => {

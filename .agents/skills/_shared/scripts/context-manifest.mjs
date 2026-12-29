@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import {accessSync, constants, realpathSync, statSync, lstatSync, readFileSync, readlinkSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {execFileSync, spawnSync} from "./file-process.mjs";
+import {documentationKeys, resolveSharedSettings} from "./shared-settings.mjs";
+import {execFileSync} from "./file-process.mjs";
 
 import {isMainModule} from "./is-main-module.mjs";
 import {requireRepositoryRoot} from "./repo-root.mjs";
@@ -21,9 +22,7 @@ const REQUIRED_KEYS = [
     "worktree",
 ];
 
-const ROLES = new Set(["primary", "context-refresher"]);
 const STACK_PROFILES = new Set(["generic", "php-symfony-postgres"]);
-const PATH_KEYS = ["rules", "documentation", "already_read", "omitted"];
 const WORKTREE_HASH_KEYS = ["staged_sha256", "unstaged_sha256", "untracked_sha256", "combined_sha256"];
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 function gitValue(args, execFile = execFileSync, cwd = process.cwd()) {
@@ -122,22 +121,16 @@ function isStringArray(value) {
 }
 
 const SKILLS_ROOT = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
-const ENV_LOADER = fileURLToPath(new URL("./env-load.sh", import.meta.url));
-const CQRS = "CQRS_MONOLITH_STANDARD_OVERRIDES=1";
+const CQRS = "cqrsMonolith";
 const READ = new Set(["full", "partial"]);
 
 function currentContextProfile(cwd) {
-    const script = `source "$1" || exit 1
-ensure_repo_env_loaded "$2" >/dev/null || exit 1
-resolve_stack_profile "$2" || exit 1
-if [ "\${CQRS_MONOLITH_STANDARD_OVERRIDES:-0}" = 1 ]; then echo "${CQRS}"; fi`;
-    const result = spawnSync("bash", ["-c", script, "manifest", ENV_LOADER, cwd], {cwd, encoding: "utf8"});
-    const [stack_profile, ...active_overrides] = (result.stdout ?? "").trim().split("\n");
-    if (result.status !== 0 || !STACK_PROFILES.has(stack_profile)
-        || active_overrides.some(value => value !== CQRS)) {
-        throw new Error("Cannot resolve project profile or CQRS override through env-load.sh");
-    }
-    return {stack_profile, active_overrides};
+    const {values} = resolveSharedSettings(cwd, ["project.stackProfile", "project.standards.cqrsMonolith", ...documentationKeys]);
+    return {
+        documentation_sha256: sha256(JSON.stringify(documentationKeys.map(key => values[key]))),
+        stack_profile: values["project.stackProfile"],
+        active_overrides: values["project.standards.cqrsMonolith"] ? [CQRS] : [],
+    };
 }
 
 function normalizePath(value) {
@@ -240,27 +233,31 @@ export function validateContextManifest(manifest, cwd = process.cwd()) {
         return {valid: false, errors: ["manifest must be an object"]};
     }
 
+    if (manifest.version !== 2) {
+        return {valid: false, errors: ["MANIFEST_REGENERATION_REQUIRED: expected context manifest v2, run context-refresh"]};
+    }
     const errors = REQUIRED_KEYS
         .filter((key) => !(key in manifest))
         .map((key) => `missing key: ${key}`);
 
-    const legacy = manifest.version === 1;
-    if (!legacy && manifest.version !== 2) { errors.push("version must be 1 or 2"); }
-    if (!legacy) {
-        if (manifest.role !== "primary") { errors.push("v2 role must be primary"); }
-        if (Object.keys(manifest).some(key => ![...REQUIRED_KEYS, "sources", "generated_at"].includes(key))) {
-            errors.push("unexpected or legacy field in v2 manifest");
-        }
-        if (typeof manifest.generated_at !== "string" || !Number.isFinite(Date.parse(manifest.generated_at))) {
-            errors.push("generated_at must be a timestamp");
-        }
-        if (isStringArray(manifest.active_overrides) && manifest.active_overrides.length
-            && (manifest.stack_profile !== "php-symfony-postgres" || manifest.active_overrides.length !== 1
-                || manifest.active_overrides[0] !== CQRS)) { errors.push("invalid active_overrides"); }
-        try { validateSources(manifest.sources, cwd, errors); }
-        catch { errors.push("cannot establish project root"); }
-    } else if ("sources" in manifest) { errors.push("v1 cannot contain sources"); }
-    if (legacy && !ROLES.has(manifest.role)) { errors.push("role must be primary or context-refresher"); }
+    if (manifest.role !== "primary") { errors.push("v2 role must be primary"); }
+    if (Object.keys(manifest).some(key => ![...REQUIRED_KEYS, "sources", "generated_at", "documentation_sha256"].includes(key))) {
+        errors.push("unexpected field in v2 manifest");
+    }
+    if ("documentation_sha256" in manifest && (typeof manifest.documentation_sha256 !== "string"
+        || !SHA256_PATTERN.test(manifest.documentation_sha256))) {
+        errors.push("invalid documentation_sha256");
+    }
+    if (typeof manifest.generated_at !== "string" || !Number.isFinite(Date.parse(manifest.generated_at))) {
+        errors.push("generated_at must be a timestamp");
+    }
+    if (isStringArray(manifest.active_overrides) && manifest.active_overrides.length
+        && (manifest.stack_profile !== "php-symfony-postgres" || manifest.active_overrides.length !== 1
+            || manifest.active_overrides[0] !== CQRS)) {
+        errors.push("MANIFEST_REGENERATION_REQUIRED: invalid active_overrides, run context-refresh");
+    }
+    try { validateSources(manifest.sources, cwd, errors); }
+    catch { errors.push("cannot establish project root"); }
     if (!STACK_PROFILES.has(manifest.stack_profile)) {
         errors.push("stack_profile must be generic or php-symfony-postgres (result of resolve_stack_profile)");
     }
@@ -269,7 +266,7 @@ export function validateContextManifest(manifest, cwd = process.cwd()) {
             errors.push(`${key} must be a non-empty string`);
         }
     }
-    for (const key of ["active_overrides", "constraints", ...(legacy ? PATH_KEYS : [])]) {
+    for (const key of ["active_overrides", "constraints"]) {
         if (!isStringArray(manifest[key])) {
             errors.push(`${key} must be an array of strings`);
         }
@@ -279,26 +276,13 @@ export function validateContextManifest(manifest, cwd = process.cwd()) {
         errors.push("MANIFEST_REGENERATION_REQUIRED: regenerate the manifest with context-manifest.mjs write before prepare");
         errors.push("worktree must be an object");
     } else {
-        if (!legacy && Object.keys(manifest.worktree).some(key => !WORKTREE_HASH_KEYS.includes(key))) {
+        if (Object.keys(manifest.worktree).some(key => !WORKTREE_HASH_KEYS.includes(key))) {
             errors.push("unexpected worktree field");
         }
         for (const key of WORKTREE_HASH_KEYS) {
             if (typeof manifest.worktree[key] !== "string" || !SHA256_PATTERN.test(manifest.worktree[key])) {
                 errors.push(`worktree.${key} must be a lowercase sha256 hash`);
             }
-        }
-    }
-
-    for (const key of PATH_KEYS) {
-        if (isStringArray(manifest[key]) && manifest[key].some((value) => value.startsWith("/") || value.startsWith("~"))) {
-            errors.push(`${key} must contain repo-relative paths`);
-        }
-    }
-
-    if (legacy && isStringArray(manifest.already_read) && isStringArray(manifest.omitted)) {
-        const read = new Set(manifest.already_read.map(value => path.posix.normalize(value)));
-        if (manifest.omitted.some(value => read.has(path.posix.normalize(value)))) {
-            errors.push("MANIFEST_REGENERATION_REQUIRED: already_read conflicts with omitted");
         }
     }
 
@@ -339,7 +323,6 @@ export function createContextManifest(input, cwd = process.cwd()) {
         ...input, ...profile, repository: "", branch: "", head: "", generated_at: undefined,
         role: input.role ?? "primary", sources: structuredClone(input.sources),
     }, {cwd: root});
-    if (manifest.version !== 2) { throw new Error("MANIFEST_REGENERATION_REQUIRED: write requires v2"); }
     const validation = validateContextManifest(manifest, root);
     if (!validation.valid) { throw new Error(validation.errors.join("; ")); }
     const errors = sourceErrors(manifest, root, true);
@@ -355,9 +338,8 @@ export function renderContextManifestSummary(manifest, verification = verifyCont
         `repository=${manifest.repository} branch=${manifest.branch} stack_profile=${manifest.stack_profile}`,
         `head=${manifest.head} overrides=${manifest.active_overrides.length} constraints=${manifest.constraints.length}`,
         `git=${git} profile=${profile} sources=${sources}`,
-        manifest.version === 1 ? "legacy reads unconfirmed; regenerate v2 before discovery"
-            : ["full", "partial", "omitted", "missing"].map(status =>
-                `${status}=${manifest.sources.filter(source => source.status === status).length}`).join(" "),
+        ["full", "partial", "omitted", "missing"].map(status =>
+            `${status}=${manifest.sources.filter(source => source.status === status).length}`).join(" "),
         "Completeness and personal reads are not verified.",
     ].join("\n") + "\n";
 }
@@ -409,24 +391,25 @@ export function verifyContextManifest(manifest, cwd = process.cwd()) {
     const validation = validateContextManifest(manifest, cwd);
     if (!validation.valid) { return validation; }
     const errors = gitErrors(manifest, cwd);
-    const checks = {git: errors.length ? "failed" : "matched", profile: "unchecked", sources: "unconfirmed"};
-    if (manifest.version === 2) {
-        try {
-            const profile = currentContextProfile(requireRepositoryRoot(cwd));
-            if (manifest.stack_profile !== profile.stack_profile
-                || manifest.active_overrides.join() !== profile.active_overrides.join()) {
-                checks.profile = "changed";
-                errors.push("profile: stack_profile or active_overrides changed");
-            } else { checks.profile = "matched"; }
-        } catch {
-            checks.profile = "unavailable";
-            errors.push("profile: configuration unavailable or invalid");
+    const checks = {git: errors.length ? "failed" : "matched"};
+    const issues = sourceErrors(manifest, cwd);
+    try {
+        const profile = currentContextProfile(requireRepositoryRoot(cwd));
+        if (manifest.documentation_sha256 && manifest.documentation_sha256 !== profile.documentation_sha256) {
+            issues.push("sources: documentation paths changed");
         }
-        const issues = sourceErrors(manifest, cwd);
-        const hasReads = manifest.sources.some(source => READ.has(source.status));
-        checks.sources = issues.length ? "failed" : hasReads ? "available" : "no-reads";
-        errors.push(...issues);
+        if (manifest.stack_profile !== profile.stack_profile
+            || manifest.active_overrides.join() !== profile.active_overrides.join()) {
+            checks.profile = "changed";
+            errors.push("profile: stack_profile or active_overrides changed");
+        } else { checks.profile = "matched"; }
+    } catch {
+        checks.profile = "unavailable";
+        errors.push("profile: configuration unavailable or invalid");
     }
+    const hasReads = manifest.sources.some(source => READ.has(source.status));
+    checks.sources = issues.length ? "failed" : hasReads ? "available" : "no-reads";
+    errors.push(...issues);
     return {valid: errors.length === 0, errors, checks};
 }
 

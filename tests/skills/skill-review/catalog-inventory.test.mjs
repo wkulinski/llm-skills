@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -78,11 +79,6 @@ const ROUTING_SOURCE = [
 const AGENTS_SOURCE = [
     "# Example rules",
     "",
-    "## Documentation map",
-    "",
-    "docs_map:",
-    "    MAIN_DOC: docs/README.md",
-    "",
     "## Start",
     "",
     "Uruchom `$alpha`, gdy potrzebny jest test.",
@@ -157,6 +153,55 @@ afterEach(() => {
 });
 
 describe("skill-review catalog collector", () => {
+    it("uses the inspected catalog even inside a different checkout", () => {
+        const parent = fixtureRoot;
+        fs.mkdirSync(path.join(parent, ".git"));
+        writeSharedSettings(parent, {documentation: {MAIN_DOC: "missing.md"}});
+        fixtureRoot = path.join(parent, "export");
+        try {
+            writeFixture(fixtureRoot);
+            writeSharedSettings(fixtureRoot, {documentation: {MAIN_DOC: "docs/README.md"}});
+            const reportDir = path.join(fixtureRoot, "reports");
+            const result = runCatalog(["--report-dir", reportDir]);
+            expect(result.status, result.stderr).toBe(0);
+            const report = readReport(reportDir);
+            expect(report.signals.some(item => item.id === "docs-map-path-missing")).toBe(false);
+            expect(report.metrics.rules.documentation).toContainEqual({
+                key: "MAIN_DOC", evidence: ".agents/config/_shared.json#documentation.MAIN_DOC",
+            });
+        } finally { fixtureRoot = parent; }
+    });
+
+    it("checks effective documentation paths and reports each source without private values", () => {
+        const reportDir = path.join(fixtureRoot, "reports");
+        const inspect = () => {
+            const result = runCatalog(["--report-dir", reportDir]);
+            expect(result.status, result.stderr).toBe(0);
+            return readReport(reportDir);
+        };
+        writeSharedSettings(fixtureRoot, {documentation: {
+            MAIN_DOC: "docs/README.md", MODULE_DOCS_GLOB: "modules/*/README.md",
+            HANDOFF_DOC: "var/missing.md", TESTS_README: "/absolute/missing.md",
+        }});
+        const local = writeSharedSettings(fixtureRoot, {documentation: {MAIN_DOC: "private-name.md"}}, true);
+        const report = inspect();
+        expect(report.signals.filter(item => item.id === "docs-map-path-missing")).toEqual([
+            expect.objectContaining({evidence: ".agents/config/_shared.local.json#documentation.MAIN_DOC"}),
+        ]);
+        expect(report.metrics.rules.documentation).toContainEqual({
+            key: "MODULE_DOCS_GLOB", evidence: ".agents/config/_shared.json#documentation.MODULE_DOCS_GLOB",
+        });
+        expect(JSON.stringify(report)).not.toContain("private-name.md");
+        expect(fs.readFileSync(path.join(reportDir, REPORT_MD), "utf8")).not.toContain("private-name.md");
+        fs.unlinkSync(local);
+        write(fixtureRoot, "AGENTS.md", "docs_map:\n    MAIN_DOC: missing.md\n");
+        const restored = inspect();
+        expect(restored.signals.some(item => item.id === "docs-map-path-missing")).toBe(false);
+        expect(restored.metrics.rules.documentation).toContainEqual({
+            key: "MAIN_DOC", evidence: ".agents/config/_shared.json#documentation.MAIN_DOC",
+        });
+    });
+
     it("detects the planned anomalies on a fixture mini-catalog and declares coverage", () => {
         const reportDir = path.join(fixtureRoot, "reports");
         const result = runCatalog(["--report-dir", reportDir]);

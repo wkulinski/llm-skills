@@ -45,7 +45,7 @@ before installing. The alphabetical skill list is at the end.
 | --- | --- | --- |
 | Run deterministic matrix QA: linters, tests and review | `$qa-run` | QA report and session ledger; `point`/`partial` runs report a limited scope, never full QA |
 | Commit changes using the repository workflow | `$git-commit` | full testing, validation and commit procedure |
-| Prepare only the commit message | `$commit-message-write` | write `COMMIT_MESSAGE_DIR/commit-message.txt` |
+| Prepare only the commit message | `$commit-message-write` | write `commit-message.txt` under `paths.commitMessageDir` |
 
 ### Documentation
 
@@ -74,7 +74,7 @@ before installing. The alphabetical skill list is at the end.
 | Analyze costs and duplicated work in OpenCode sessions | `$opencode-workflow-economics` | subagent and fallback economics report |
 | Load or refresh project context | `$context-refresh` | context manifest and repository state |
 | Hand context over to another agent | `$handoff-refresh` | state snapshot for the next session |
-| Clear the local agent cache | `$agent-cache-clear` | explicitly empty `CACHE_PATH`; durable work data is preserved |
+| Clear the local agent cache | `$agent-cache-clear` | explicitly empty `<CACHE_PATH>`; durable work data is preserved |
 
 ### Issue environments
 
@@ -102,9 +102,9 @@ Required calls, including transitive helpers:
   `$context-refresh` when context is not current.
 - **QA:** `$qa-run` → `$review-quick`.
 - **Commit:** `$git-commit` → `$qa-run` + `$commit-message-write`, plus
-  `$docs-sync` and `$skills-index-refresh` when the consumer maps their documents
-  in `docs_map` (otherwise the step is skipped and reported). `$docs-sync` can
-  also call `$skills-index-refresh`. A commit does not clear `CACHE_PATH` or
+  `$docs-sync` and `$skills-index-refresh` when the consumer configures their paths
+  in `documentation` (otherwise the step is skipped and reported). `$docs-sync` can
+  also call `$skills-index-refresh`. A commit does not clear `<CACHE_PATH>` or
   durable work data.
 - **Cache maintenance:** `$agent-cache-clear` runs only on an explicit user
   request with workflows stopped.

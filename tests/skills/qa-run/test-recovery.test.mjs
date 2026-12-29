@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ function fixture() {
     const cache = path.join(root, "var/agent/cache");
     mkdirSync(path.join(root, "bin"), {recursive: true});
     mkdirSync(cache, {recursive: true});
-    writeFileSync(path.join(root, ".env"), "CACHE_PATH=var/agent/cache\n");
+    writeSharedSettings(root, {tools: {binPath: "bin"}});
     writeFileSync(path.join(root, ".gitignore"), "var/\ntrace.jsonl\nreport.xml\nremaining.txt\nblocked\nlint-blocked\nreport-mode\n");
     writeFileSync(path.join(root, "source.php"), "initial");
     const script = `#!/usr/bin/env node

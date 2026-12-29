@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
 import {it} from "vitest";
-import {prepareJob, bindSession, responseFile} from "../../../.agents/skills/_shared/scripts/review-session-job.mjs";
+import {preparePlanReview, bindSession, responseFile} from "../../../.agents/skills/_shared/scripts/review-session-job.mjs";
 
 import {editPlan} from "../../../.agents/skills/task-plan/scripts/edit.mjs";
 import {
@@ -107,7 +107,7 @@ Run the focused integration test.
 
 function createFixture() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "review-cycle-e2e-"));
-    fs.mkdirSync(path.join(root, ".git"));
+    assert.equal(spawnSync("git", ["init", "--quiet"], {cwd: root}).status, 0);
     const identity = `test/review-cycle/${path.basename(root)}`;
     const source = normalizeUserInput({body: "review cycle fixture", identity}, {fetched_at: NOW});
     persistSource(source, {repoRoot: root});
@@ -651,7 +651,15 @@ ${payload.verdict} — WP1 has been assessed.
 `;
 }
 
-function prepareFixtureReview(fixture, request, {fallback = false, context = []} = {}) {
+function configureReview(root, fallback = false) {
+    fs.mkdirSync(path.join(root, ".agents/config"), {recursive: true});
+    fs.appendFileSync(path.join(root, ".gitignore"), "\n*.local.json\n");
+    const profile = {harness: "claude", model: "test", thinking: "high", mode: "dontAsk"};
+    fs.writeFileSync(path.join(root, ".agents/config/task-plan.local.json"),
+        JSON.stringify({review: {profiles: fallback ? [profile, profile] : [profile]}}));
+}
+
+async function prepareFixtureReview(fixture, request, {fallback = false, context = []} = {}) {
     const requestPath = path.join(fixture.root, `request-${crypto.randomUUID()}.json`);
     const requestBytes = JSON.stringify(request);
     fs.writeFileSync(requestPath, requestBytes);
@@ -659,12 +667,9 @@ function prepareFixtureReview(fixture, request, {fallback = false, context = []}
     fs.writeFileSync(task, "Review the supplied plan and its source.");
     const plan = path.join(fixture.root, fixture.planPath);
     const metadata = parsePlanDocument(fs.readFileSync(plan, "utf8")).metadata;
-    const prepared = prepareJob({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
-        task, context: [plan, requestPath, path.join(fixture.root, metadata.source_artifact), ...context]},
-    {readConfig: () => Object.fromEntries((fallback ? [1, 2] : [1]).flatMap(number => [
-        [`REVIEW_${number}_HARNESS`, "claude"], [`REVIEW_${number}_MODEL`, "test"],
-        [`REVIEW_${number}_THINKING`, "high"], [`REVIEW_${number}_MODE`, "dontAsk"],
-    ]))});
+    configureReview(fixture.root, fallback);
+    const prepared = await preparePlanReview({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
+        task, context: [plan, requestPath, path.join(fixture.root, metadata.source_artifact), ...context]});
     const jobPath = path.join(fixture.root, prepared.job_path);
     let inspect;
     return {
@@ -685,12 +690,12 @@ function prepareFixtureReview(fixture, request, {fallback = false, context = []}
     };
 }
 
-it.each(["external", "self"])("keeps rejected observations through %s fallback, recorded blocking and a new ready cycle", mode => {
+it.each(["external", "self"])("keeps rejected observations through %s fallback, recorded blocking and a new ready cycle", async mode => {
     const fixture = createFixture();
     try {
         const request = {review_scope: "full", full_review_count: 1, delta_review_count: 0,
             plan: planReference(fixture, snapshot(fixture)), previous_findings: []};
-        const review = prepareFixtureReview(fixture, request, {fallback: mode === "external"});
+        const review = await prepareFixtureReview(fixture, request, {fallback: mode === "external"});
         const coverage = PLAN_REVIEW_AREAS.map(area => ({area, subject: area, outcome: "REVIEWED",
             scenario: "Compared delivery and recovery criteria with WP1.", evidence: ["plan.md:12"]}));
         const firstPayload = {verdict: "PLAN CHANGES REQUESTED", findings: [finding({severity: "MAJOR"})], previous_resolutions: [], coverage};
@@ -748,7 +753,7 @@ it.each(["external", "self"])("keeps rejected observations through %s fallback, 
         assert.equal(delta.ok, true);
         const nextRequest = {review_scope: "delta", full_review_count: 1, delta_review_count: 1,
             previous_findings: [ownerFinding], delta_review: delta.delta_review};
-        const nextReview = prepareFixtureReview(fixture, nextRequest, {context: [lastReport, ownerRecord]});
+        const nextReview = await prepareFixtureReview(fixture, nextRequest, {context: [lastReport, ownerRecord]});
         nextReview.bind();
         const resolved = nextReview.submit({verdict: "PLAN READY", findings: [], previous_resolutions: [{id: ownerFinding.id, status: "resolved"}]});
         assert.equal(resolved.decision, "ACCEPTED");
@@ -762,7 +767,7 @@ it.each(["external", "self"])("keeps rejected observations through %s fallback, 
     } finally { cleanup(fixture); }
 });
 
-it("walks a delta response from the reviewer CLI through acceptance and ingest to recorded ready and readback", () => {
+it("walks a delta response from the reviewer CLI through acceptance and ingest to recorded ready and readback", async () => {
     const fixture = createFixture();
     try {
         recordRepairReview(fixture);
@@ -782,9 +787,9 @@ it("walks a delta response from the reviewer CLI through acceptance and ingest t
         fs.writeFileSync(requestPath, requestBytes);
         const taskPath = path.join(fixture.root, "task.md");
         fs.writeFileSync(taskPath, "Review the repaired WP1 goal and resolve F1.");
-        const prepared = prepareJob({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
-            task: taskPath, context: [path.join(fixture.root, fixture.planPath), requestPath]},
-        {readConfig: () => ({REVIEW_1_HARNESS: "claude", REVIEW_1_MODEL: "test", REVIEW_1_THINKING: "high", REVIEW_1_MODE: "dontAsk"})});
+        configureReview(fixture.root);
+        const prepared = await preparePlanReview({root: fixture.root, prefix: "REVIEW", kind: "plan-review", jobId: crypto.randomUUID(),
+            task: taskPath, context: [path.join(fixture.root, fixture.planPath), requestPath]});
         const jobPath = path.join(fixture.root, prepared.job_path);
         const job = JSON.parse(fs.readFileSync(jobPath));
         const inspect = {id: "delta-review", provider: "claude", model: "test", thinking: "high", cwd: fixture.root};
