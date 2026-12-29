@@ -1,0 +1,11 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "tools.binPath",
+            "documentation.MAIN_DOC",
+            "documentation.SKILLS_INDEX_DOC"
+        ]
+    }
+}

@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
@@ -16,12 +17,12 @@ export async function checkScoutManifest(generate) {
         const git = (...args) => execFileSync("git", args, {cwd: repoDir, encoding: "utf8"}).trim();
         git("init", "--quiet");
         git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base", "--allow-empty");
-        writeFileSync(join(repoDir, ".env"), "SKILLS_STACK_PROFILE=php-symfony-postgres\nCQRS_MONOLITH_STANDARD_OVERRIDES=1\n");
+        writeSharedSettings(repoDir, {project: {stackProfile: "php-symfony-postgres", standards: {cqrsMonolith: true}}});
         const file = await generate({fixtureRoot, outputDir, repoDir, variants: []});
         const manifest = JSON.parse(readFileSync(file, "utf8"));
         expect(manifest).toMatchObject({
             version: 2, role: "primary", head: git("rev-parse", "HEAD"), stack_profile: "php-symfony-postgres",
-            active_overrides: ["CQRS_MONOLITH_STANDARD_OVERRIDES=1"], sources: [{path: "AGENTS.md", status: "omitted"}],
+            active_overrides: ["cqrsMonolith"], sources: [{path: "AGENTS.md", status: "omitted"}],
         });
         expect(verifyContextManifest(manifest, repoDir).valid).toBe(true);
     } finally { rmSync(root, {recursive: true, force: true}); }

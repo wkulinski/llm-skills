@@ -1,4 +1,5 @@
-import { defineConfig } from "eslint/config";
+import path from "node:path";
+import { defineConfig, includeIgnoreFile } from "eslint/config";
 import eslint from "@eslint/js";
 import globals from "globals";
 import stylistic from "@stylistic/eslint-plugin";
@@ -75,12 +76,7 @@ const additionalRules = {
 };
 
 export default defineConfig([
-    {
-        ignores: [
-            "node_modules/**",
-            "var/**",
-        ],
-    },
+    includeIgnoreFile(path.join(import.meta.dirname, ".gitignore")),
     {
         ...eslint.configs.recommended,
         ...stylistic.configs.recommended,

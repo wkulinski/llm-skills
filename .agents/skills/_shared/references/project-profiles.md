@@ -19,23 +19,28 @@ STACK_PROFILE="$(resolve_stack_profile)" || exit $?
 A read-only snapshot and local workflow artifacts (cache, state, commit snapshot)
 may be created earlier; they do not permit project changes before validation.
 
-The example assumes installation in `.agents/skills`; otherwise use the actual
-`skills_root`. The function relies on the existing active-env loading in
-`ensure_repo_env_loaded`; do not parse env again in a skill. The order is
-`.env`, `.env.local` (except with `APP_ENV=test`), `.env.<APP_ENV>`,
-`.env.<APP_ENV>.local`; the default `APP_ENV` is `dev`. `.env.dist` is a
-template, not an active runtime file.
+Use the actual installation path if the catalog is external. Node.js 22+ must
+be on PATH before the shell reads JSON. The initial Node reads settings without
+`resolve_tool_cmd`. The resolver can then select a project wrapper, even for Node.
+`ensure_repo_env_loaded` still loads application variables.
 
-| Final `SKILLS_STACK_PROFILE` | Active standards |
+Read B's optional `.agents/config/_shared.json` and ignored, untracked
+`.agents/config/_shared.local.json`. Local values take precedence field by field.
+To inspect the effective values and sources privately, run
+`node <skills_root>/_shared/scripts/shared-settings.mjs` from B.
+The same JSON settings apply in every application environment.
+
+| Effective `project.stackProfile` | Active standards |
 |---|---|
-| unset, empty or `generic` | portable collaboration and quality rules; no PHP baseline |
+| omitted or `generic` | portable collaboration and quality rules |
 | `php-symfony-postgres` | `php-symfony-postgres-standards.md` is mandatory |
-| any other value | `SKILLS_STACK_PROFILE_INVALID`, exit 2; stop the procedure before any change |
+| any other value | `INVALID_STACK_PROFILE`, exit 2, stop before changes |
 
-`CQRS_MONOLITH_STANDARD_OVERRIDES` is a separate configuration axis. The value
-`1` adds `cqrs-monolith-standard-overrides.md` only in the PHP profile. In the
-`generic` profile, `1` yields `CQRS_OVERRIDE_REQUIRES_PHP_PROFILE`, exit 2 — it
-never selects PHP automatically. Any other value leaves the override inactive.
+`project.standards.cqrsMonolith` accepts a boolean and defaults to false.
+When true, read `cqrs-monolith-standard-overrides.md` in the PHP profile.
+For any effective generic profile with CQRS enabled, stop on
+`CQRS_OVERRIDE_REQUIRES_PHP_PROFILE` (exit 2). The manifest retains the v2
+label `cqrsMonolith` for the active override.
 
 Do not infer the profile from file extensions, the presence of `composer.json`,
 the workflow name or the CQRS flag alone. Record the resolved profile and override
@@ -66,14 +71,8 @@ Preflight covers only the tools needed in the current step, through the existing
 tool, and `generic` does not exclude a tool a specific task needs. QA matrix
 commands and workflow order stay with their skills.
 
-## Migrating existing consumers
+## Changing profiles
 
-The default profile is `generic`. An existing PHP consumer, **before updating
-the skills**, sets `SKILLS_STACK_PROFILE=php-symfony-postgres` in the active
-repository env (for example `.env.local` outside `APP_ENV=test`, or an active
-test env file for tests) and keeps its existing CQRS flag. After the update,
-resolve the profile in a fresh shell and refresh the context manifest.
-
-To leave the PHP rules: first disable the CQRS override, then select `generic`
-and refresh the context. `$rules-sync` does not remove local stack rules in place
-of this decision.
+Set `project.stackProfile` explicitly for PHP projects.
+To leave the PHP profile, disable CQRS before or together with the profile change.
+Refresh the context after changing either effective value.

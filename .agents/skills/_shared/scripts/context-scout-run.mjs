@@ -97,12 +97,13 @@ function resolveExisting(cwd, value, label) {
 
 function validateManifest(manifest, cwd) {
     const result = verifyContextManifest(manifest, cwd);
-    if (result.valid && manifest.version === 2) { return; }
-    const regenerate = manifest?.version === 1 || result.errors.some(message => message.includes("MANIFEST_REGENERATION_REQUIRED"));
+    if (result.valid) { return; }
+    const regenerate = result.errors.some(message => message.includes("MANIFEST_REGENERATION_REQUIRED"));
     const stale = result.checks?.git === "failed";
     const code = regenerate ? "MANIFEST_REGENERATION_REQUIRED" : stale ? "SNAPSHOT_STALE" : "MANIFEST_VERIFY_FAILED";
-    const reason = result.errors.join("; ") || "legacy reads unconfirmed";
-    throw Object.assign(new Error(`${code}: git=${result.checks?.git ?? "unchecked"}; ${reason}. Fix configuration and refresh v2 before a new run.`), {
+    const reason = result.errors.join("; ");
+    const message = regenerate ? reason : `${code}: git=${result.checks?.git ?? "unchecked"}; ${reason}. Fix configuration and run context-refresh.`;
+    throw Object.assign(new Error(message), {
         code, failure_class: stale ? FAILURE_CLASSES.SNAPSHOT_STALE : FAILURE_CLASSES.INPUT_INVALID,
         next_action: "STOP", snapshot_changed: stale,
     });

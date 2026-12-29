@@ -1,0 +1,10 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "paths.commitMessageDir",
+            "documentation.AGENT_RULES_DOC"
+        ]
+    }
+}

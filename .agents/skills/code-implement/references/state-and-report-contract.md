@@ -21,12 +21,12 @@ Mechanizmy:
 ## Definicje
 
 ### Stałe ścieżek
-- `CACHE_PATH`:
-  - wartość z aktywnych plików env repo ładowanych przez `<skills_root>/_shared/scripts/env-load.sh`,
+- `<CACHE_PATH>`:
+  - wynik `node <skills_root>/_shared/scripts/artifact-path.mjs cache-root` dla `paths.cache` projektu B,
   - domyślnie `var/agent/cache`.
 - `STATE_PATH`:
   - `var/agent/code-implement/state.md` względem repozytorium konsumenta,
-    niezależnie od `CACHE_PATH`.
+    niezależnie od `<CACHE_PATH>`.
   - to jest jedyna ścieżka stanu używana przez ten skill.
 - Plik pomocniczy zdarzeń: `var/agent/code-implement/read-events.jsonl`, w tym
   samym trwałym katalogu. Cleaner i commit nie usuwają tych danych; jawny
@@ -64,7 +64,7 @@ Zasady:
 - nie pokazuj treści `STATE_PATH` w odpowiedziach, chyba że użytkownik poprosi,
 - przy konflikcie “pamięć vs repo” zawsze wygrywa repo + aktualny diff.
 
-Uwaga: dokument handoff wskazany przez `docs_map` w `AGENTS.md` jest zarezerwowany dla `$handoff-refresh` (przekazanie kontekstu do kolejnego agenta) — nie używaj go jako stanu zadania implementacyjnego.
+Uwaga: dokument handoff wskazany przez `documentation.HANDOFF_DOC` projektu B jest zarezerwowany dla `$handoff-refresh` (przekazanie kontekstu do kolejnego agenta) — nie używaj go jako stanu zadania implementacyjnego.
 
 Czyszczenie stanu (ważne):
 - Dopóki nie ma commita i użytkownik nie zrezygnował z zadania: **nie usuwaj** pliku stanu (ma umożliwić wznowienie po przerwaniu/utracie sesji).

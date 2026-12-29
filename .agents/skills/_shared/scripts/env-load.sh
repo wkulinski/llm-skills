@@ -64,25 +64,27 @@ ensure_repo_env_loaded() {
     __repo_env_loaded_root="$repo_root"
 }
 
-# Profile activation contract: _shared/references/project-profiles.md.
-resolve_stack_profile() {
-    ensure_repo_env_loaded "${1:-}" || return $?
+# Bootstrap with the shell's Node. Project wrappers are selected only after this read.
+__shared_scripts_dir="${BASH_SOURCE[0]%/*}"
+if [[ "$__shared_scripts_dir" == "${BASH_SOURCE[0]}" ]]; then __shared_scripts_dir=.; fi
+__shared_scripts_dir="$(cd "$__shared_scripts_dir" && pwd)"
 
-    local profile="${SKILLS_STACK_PROFILE:-generic}"
-    case "$profile" in
-        generic | php-symfony-postgres) ;;
-        *)
-            printf '%s\n' 'SKILLS_STACK_PROFILE_INVALID: expected generic or php-symfony-postgres' >&2
-            return 2
-            ;;
-    esac
-
-    if [ "$profile" = "generic" ] && [ "${CQRS_MONOLITH_STANDARD_OVERRIDES:-0}" = "1" ]; then
-        printf '%s\n' 'CQRS_OVERRIDE_REQUIRES_PHP_PROFILE: select php-symfony-postgres explicitly' >&2
+require_bootstrap_node() {
+    local major
+    if ! major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" ||
+        [[ ! "$major" =~ ^[0-9]+$ ]] || (( major < 22 )); then
+        printf '%s\n' 'Node.js 22+ is required on PATH before reading tools.binPath.' >&2
         return 2
     fi
+}
 
-    printf '%s\n' "$profile"
+_read_shared_setting() {
+    require_bootstrap_node || return 2
+    node "$__shared_scripts_dir/shared-settings.mjs" "$1" "${2:-$PWD}" || return 2
+}
+
+resolve_stack_profile() {
+    _read_shared_setting project.stackProfile "${1:-$PWD}"
 }
 
 resolve_tool_cmd() {
@@ -98,14 +100,15 @@ resolve_tool_cmd() {
 
     ensure_repo_env_loaded || return $?
 
-    if [ -n "${BIN_PATH:-}" ]; then
-        prefix="${BIN_PATH%/}"
+    prefix="$(_read_shared_setting --tool-prefix)" || return 2
+    if [ -n "$prefix" ]; then
+        prefix="${prefix%/}"
         if [ -n "$prefix" ]; then
             case "$prefix" in
                 /*) candidate="${prefix}/${tool_name}" ;;
                 *) candidate="./${prefix#./}/${tool_name}" ;;
             esac
-            if [ -x "$candidate" ]; then
+            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
                 printf '%s\n' "$candidate"
                 return 0
             fi
@@ -116,7 +119,7 @@ resolve_tool_cmd() {
         [ -n "$candidate" ] || continue
         case "$candidate" in
             */* | .*)
-                if [ -x "$candidate" ]; then
+                if [ -f "$candidate" ] && [ -x "$candidate" ]; then
                     printf '%s\n' "$candidate"
                     return 0
                 fi

@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {execFileSync, spawnSync} from "node:child_process";
 import {mkdtempSync, mkdirSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
@@ -19,18 +20,16 @@ const ZERO_SHA256 = "0".repeat(64);
 const MANIFEST_TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../.agents/skills/_shared/scripts/context-manifest.mjs");
 
 const validManifest = {
-    version: 1,
+    version: 2,
+    generated_at: "2026-07-14T12:00:00.000Z",
     role: "primary",
     repository: "acme/project",
     branch: "feature/context-routing",
     head: "abc123",
     stack_profile: "generic",
-    rules: ["AGENTS.md"],
-    documentation: ["docs/README.md"],
+    sources: [],
     active_overrides: [],
     constraints: ["no secrets in manifest"],
-    already_read: ["AGENTS.md"],
-    omitted: ["docs/HANDOFF.md"],
     worktree: {
         staged_sha256: ZERO_SHA256,
         unstaged_sha256: ZERO_SHA256,
@@ -58,7 +57,7 @@ function makeGitRepo() {
 describe("context manifest", () => {
     it("validates and summarizes a compact manifest", () => {
         expect(validateContextManifest(validManifest)).toEqual({valid: true, errors: []});
-        expect(renderContextManifestSummary(validManifest)).toContain("context-manifest v1 (primary)");
+        expect(renderContextManifestSummary(validManifest)).toContain("context-manifest v2 (primary)");
     });
 
     it("rejects issue contents and invalid delegated roles", () => {
@@ -69,7 +68,7 @@ describe("context manifest", () => {
         });
 
         expect(result.valid).toBe(false);
-        expect(result.errors).toContain("role must be primary or context-refresher");
+        expect(result.errors).toContain("v2 role must be primary");
         expect(result.errors).toContain("manifest must not contain issue/comments/document contents");
     });
 
@@ -85,17 +84,17 @@ describe("context manifest", () => {
         try {
             const manifest = enrichContextManifest({...validManifest, repository: "", branch: "", head: ""}, {cwd: repo});
             expect(manifest.repository).toBe(`local/${path.basename(repo)}`);
-            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", sources: "unconfirmed"}});
+            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", profile: "matched", sources: "no-reads"}});
         } finally {
             rmSync(repo, {recursive: true, force: true});
         }
     });
 
     it("requires all collection fields to be string arrays", () => {
-        const result = validateContextManifest({...validManifest, rules: ["AGENTS.md", 42]});
+        const result = validateContextManifest({...validManifest, constraints: ["read only", 42]});
 
         expect(result.valid).toBe(false);
-        expect(result.errors).toContain("rules must be an array of strings");
+        expect(result.errors).toContain("constraints must be an array of strings");
     });
 
     it("requires a complete worktree fingerprint block", () => {
@@ -115,12 +114,12 @@ describe("context manifest", () => {
     it("rejects machine-specific paths and secret-like values", () => {
         const result = validateContextManifest({
             ...validManifest,
-            rules: ["/home/user/project/AGENTS.md"],
+            sources: [{origin: "project", kind: "rules", status: "full", path: "/home/user/project/AGENTS.md"}],
             constraints: ["GH_TOKEN=ghp_example_secret_value"],
         });
 
         expect(result.valid).toBe(false);
-        expect(result.errors).toContain("rules must contain repo-relative paths");
+        expect(result.errors).toContain("sources[0]: expected a relative file path");
         expect(result.errors).toContain("manifest appears to contain a secret");
         expect(result.errors.some((error) => error.includes("category=github-token") && error.includes("field=$.constraints[0]"))).toBe(true);
         expect(result.errors.join("\n")).not.toContain("ghp_example_secret_value");
@@ -130,8 +129,8 @@ describe("context manifest", () => {
         const result = validateContextManifest({
             ...validManifest,
             branch: "feature/task-plan-wp6-risk-review-sk-aaaaaaaaaaaaaaaaaaaa",
-            rules: ["docs/plan/task-plan-wp6.md", "docs/sk-aaaaaaaaaaaaaaaaaaaa.md"],
-            documentation: ["docs/README.md", "docs/task-plan/risk-review.md"],
+            sources: ["docs/plan/task-plan-wp6.md", "docs/sk-aaaaaaaaaaaaaaaaaaaa.md", "docs/task-plan/risk-review.md"]
+                .map(path => ({origin: "project", kind: "documentation", status: "omitted", path})),
             constraints: ["Documentation format: token: sk-<token>"],
         });
 
@@ -253,7 +252,7 @@ describe("context manifest", () => {
                 branch: "",
                 head: "",
             }, {cwd: repo});
-            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", sources: "unconfirmed"}});
+            expect(verifyContextManifest(manifest, repo)).toMatchObject({valid: true, errors: [], checks: {git: "matched", profile: "matched", sources: "no-reads"}});
 
             const metadataStale = verifyContextManifest({...manifest, branch: "other-branch", head: "0".repeat(64)}, repo);
             expect(metadataStale.valid).toBe(false);
@@ -288,7 +287,7 @@ describe("context manifest", () => {
                 encoding: "utf8",
             });
             expect(current.status).toBe(0);
-            expect(current.stdout).toContain("git=matched profile=unchecked sources=unconfirmed");
+            expect(current.stdout).toContain("git=matched profile=matched sources=no-reads");
 
             writeFileSync(path.join(repo, "untracked.txt"), "drift\n");
             const stale = spawnSync(process.execPath, [MANIFEST_TOOL, "verify", manifestPath], {
@@ -342,9 +341,31 @@ describe("manifest v2", () => {
         expect(result.errors.join()).not.toContain(secret);
     });
 
-    it("retains diagnostic v1 but rejects contradictory normalized reads", () => {
-        expect(validateContextManifest({...validManifest, role: "context-refresher"}).valid).toBe(true);
-        expect(validateContextManifest({...validManifest, omitted: ["docs/../AGENTS.md"]}).errors.join()).toContain("already_read conflicts");
+    it("rejects older manifests before Git verification and leaves the output untouched", () => {
+        const repo = makeGitRepo();
+        try {
+            const file = path.join(repo, "old.json");
+            const old = JSON.stringify({...validManifest, version: 1});
+            writeFileSync(file, old);
+            const result = verifyContextManifest(JSON.parse(old), repo);
+            expect(result.valid).toBe(false);
+            expect(result.checks).toBeUndefined();
+            for (const command of ["validate", "summary", "verify", "write"]) {
+                const args = command === "write" ? ["write", "--output", file] : [command, file];
+                const run = spawnSync(process.execPath, [MANIFEST_TOOL, ...args], {cwd: repo, input: old, encoding: "utf8"});
+                expect(run.status).toBe(1);
+                expect(run.stderr).toContain("MANIFEST_REGENERATION_REQUIRED");
+                expect(run.stdout).toBe("");
+            }
+            expect(readFileSync(file, "utf8")).toBe(old);
+        } finally { rmSync(repo, {recursive: true, force: true}); }
+    });
+
+    it("requires the current override identifier and the PHP profile", () => {
+        const php = {...validManifest, stack_profile: "php-symfony-postgres"};
+        expect(validateContextManifest({...php, active_overrides: ["cqrsMonolith"]}).valid).toBe(true);
+        expect(validateContextManifest({...validManifest, active_overrides: ["cqrsMonolith"]}).valid).toBe(false);
+        expect(validateContextManifest({...php, active_overrides: ["CQRS_MONOLITH_STANDARD_OVERRIDES=1"]}).valid).toBe(false);
     });
 
     it("does not infer completeness from an empty list or accept an unreadable Git state", () => {
@@ -357,6 +378,30 @@ describe("manifest v2", () => {
         } finally { rmSync(repo, {recursive: true, force: true}); }
     });
 
+    it("uses the external installation with B's local document override and invalidates the previous read", () => {
+        const repo = makeGitRepo();
+        try {
+            writeFileSync(path.join(repo, ".gitignore"), "*.local.json\n");
+            writeFileSync(path.join(repo, "local.md"), "# Local\n");
+            writeSharedSettings(repo, {documentation: {MAIN_DOC: "tracked.txt", MODULE_DOCS_GLOB: "docs/*/README.md"}});
+            const read = key => execFileSync(process.execPath, [path.join(path.dirname(MANIFEST_TOOL), "shared-settings.mjs"), key],
+                {cwd: path.join(repo, ".agents"), encoding: "utf8"}).trim();
+            const refresh = () => createContextManifest({constraints: [], sources: [
+                {...file, kind: "documentation", path: read("documentation.MAIN_DOC")},
+            ]}, repo);
+            const first = refresh();
+            expect(first.sources[0].path).toBe("tracked.txt");
+            const local = writeSharedSettings(repo, {documentation: {MAIN_DOC: "local.md"}}, true);
+            expect(verifyContextManifest(first, repo).checks).toEqual({git: "matched", profile: "matched", sources: "failed"});
+            expect(read("documentation.MODULE_DOCS_GLOB")).toBe("docs/*/README.md");
+            const second = refresh();
+            expect(second.sources[0].path).toBe("local.md");
+            expect(verifyContextManifest(second, repo).valid).toBe(true);
+            unlinkSync(local);
+            expect(verifyContextManifest(first, repo).valid).toBe(true);
+        } finally { rmSync(repo, {recursive: true, force: true}); }
+    });
+
     it("checks external installation and ignored project files independently of Git", () => {
         const repo = makeGitRepo();
         try {
@@ -365,8 +410,7 @@ describe("manifest v2", () => {
             for (const name of ["escape/context-manifest.mjs", "escape/absent", "escape/../tracked.txt"]) {
                 expect(validateContextManifest(v2([{...file, path: name}]), repo).valid).toBe(false);
             }
-            writeFileSync(path.join(repo, ".gitignore"), "ignored.md\n.env.local\n");
-            writeFileSync(path.join(repo, ".env"), "APP_ENV=dev\nSKILLS_STACK_PROFILE=generic\nCQRS_MONOLITH_STANDARD_OVERRIDES=0\n");
+            writeFileSync(path.join(repo, ".gitignore"), "ignored.md\n*.local.json\n");
             writeFileSync(path.join(repo, "ignored.md"), "present");
             const manifest = createContextManifest({constraints: [], sources: [
                 skills, {...file, path: "ignored.md", status: "partial"}, {...file, path: "absent", status: "missing"},
@@ -375,8 +419,15 @@ describe("manifest v2", () => {
             expect(manifest.sources[0].sha256).toMatch(/^[a-f0-9]{64}$/);
             unlinkSync(path.join(repo, "ignored.md"));
             expect(verifyContextManifest(manifest, repo).checks).toEqual({git: "matched", profile: "matched", sources: "failed"});
-            writeFileSync(path.join(repo, ".env.local"), "SKILLS_STACK_PROFILE=php-symfony-postgres\n");
+            const local = writeSharedSettings(repo, {project: {stackProfile: "php-symfony-postgres"}}, true);
             expect(verifyContextManifest(manifest, repo).checks).toEqual({git: "matched", profile: "changed", sources: "failed"});
+            const php = createContextManifest({constraints: [], sources: [skills]}, repo);
+            writeSharedSettings(repo, {project: {stackProfile: "php-symfony-postgres", standards: {cqrsMonolith: true}}}, true);
+            expect(verifyContextManifest(php, repo).checks.profile).toBe("changed");
+            expect(createContextManifest({constraints: [], sources: [skills]}, repo).active_overrides)
+                .toEqual(["cqrsMonolith"]);
+            unlinkSync(local);
+            expect(verifyContextManifest(manifest, repo).checks.profile).toBe("matched");
         } finally { rmSync(repo, {recursive: true, force: true}); }
     });
 });

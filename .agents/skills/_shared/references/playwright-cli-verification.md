@@ -216,7 +216,7 @@ Po `Access: READY`, `Access: ACTION_REQUIRED` albo `Access: VERIFY_REQUIRED` uż
 sesji aplikacji. Przygotowanie
 dostępu działa w osobnych procesach, więc sesja aplikacji ponownie rozwiązuje
 CLI przez **ten sam resolver** `env-load.sh`/`resolve_tool_cmd`. Nigdy nie
-wywołuj bezpośrednio `playwright-cli`, bo konfiguracja `BIN_PATH`-only przeszłaby
+wywołuj bezpośrednio `playwright-cli`, bo konfiguracja z pośrednikiem w `tools.binPath` przeszłaby
 preflight, a checkpoint aplikacji nie uruchomiłby się:
 
 ```bash

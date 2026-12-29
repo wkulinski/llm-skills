@@ -18,9 +18,10 @@ function tempRoot(t) {
 }
 
 function writeConfig(root, overrides = {}) {
+    mkdirSync(path.join(root, ".agents/config"), {recursive: true});
     const slackDir = path.join(root, ".slack");
     mkdirSync(slackDir, {recursive: true, mode: 0o700});
-    writeFileSync(path.join(slackDir, "config.json"), JSON.stringify({
+    writeFileSync(path.join(root, ".agents/config/slack.json"), JSON.stringify({
         team_id: identity.team_id,
         user_id: identity.user_id,
         channels: [channel],
@@ -45,10 +46,11 @@ function fixture(t, {
     fetchImpl,
 } = {}) {
     const root = tempRoot(t);
+    mkdirSync(path.join(root, ".agents/config"), {recursive: true});
     const slackDir = path.join(root, ".slack");
     if (typeof rawConfig !== "undefined") {
         mkdirSync(slackDir, {recursive: true, mode: 0o700});
-        writeFileSync(path.join(slackDir, "config.json"), JSON.stringify(rawConfig));
+        writeFileSync(path.join(root, ".agents/config/slack.json"), JSON.stringify(rawConfig));
     } else {
         writeConfig(root, config);
     }
@@ -722,7 +724,7 @@ test("find resolves a channel by displayed name without writing config", t => {
     assert.equal(result.matches[0].match, "exact");
     assert.equal(result.matches[0].private, false);
     assert.equal(f.execute(["find", "secret"]).matches[0].private, true);
-    assert.equal(readFileSync(path.join(f.root, ".slack/config.json"), "utf8"),
+    assert.equal(readFileSync(path.join(f.root, ".agents/config/slack.json"), "utf8"),
         JSON.stringify({channels: ["C0A32SNMQM7"]}));
 });
 
@@ -732,8 +734,8 @@ test("find --add writes the channel id atomically with mode 600", t => {
     const result = f.execute(["find", "git-hub", "--add"]);
     assert.equal(result.added, true);
     assert.equal(result.alias_added, false);
-    assert.equal(result.config, ".slack/config.json");
-    const configPath = path.join(f.root, ".slack/config.json");
+    assert.equal(result.config, ".agents/config/slack.json");
+    const configPath = path.join(f.root, ".agents/config/slack.json");
     assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")),
         {dm_policy: {mode: "confirm"}, channels: [gitHubChannel.id]});
     assert.equal(statSync(configPath).mode & 0o777, 0o600);
@@ -745,7 +747,7 @@ test("find --add --alias is idempotent and rejects alias collisions", t => {
     const first = f.execute(["find", "git-hub", "--add", "--alias", "github"]);
     assert.equal(first.added, true);
     assert.equal(first.alias_added, true);
-    const configPath = path.join(f.root, ".slack/config.json");
+    const configPath = path.join(f.root, ".agents/config/slack.json");
     assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")),
         {channels: [gitHubChannel.id], aliases: {github: gitHubChannel.id}});
     const second = f.execute(["find", "git-hub", "--add", "--alias", "github"]);
@@ -757,7 +759,7 @@ test("find --add --alias is idempotent and rejects alias collisions", t => {
     channelInfo: channelInfoFor(gitHubChannel)});
     assert.throws(() => collision.execute(["find", "git-hub", "--add", "--alias", "github"]),
         /Alias już wskazuje inny kanał/);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(collision.root, ".slack/config.json"), "utf8")),
+    assert.deepEqual(JSON.parse(readFileSync(path.join(collision.root, ".agents/config/slack.json"), "utf8")),
         {channels: ["C0A32SNMQM7"], aliases: {github: "C0A32SNMQM7"}});
 });
 
@@ -765,14 +767,14 @@ test("find --add refuses ambiguous and archived channels without writing", t => 
     const duplicate = {...gitHubChannel, id: "C00000003"};
     const ambiguous = fixture(t, {rawConfig: {}, channels: [gitHubChannel, duplicate]});
     assert.throws(() => ambiguous.execute(["find", "git-hub", "--add"]), /Niejednoznaczne/);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(ambiguous.root, ".slack/config.json"), "utf8")), {});
+    assert.deepEqual(JSON.parse(readFileSync(path.join(ambiguous.root, ".agents/config/slack.json"), "utf8")), {});
 
     const archived = fixture(t, {rawConfig: {}, channels: [archivedChannel]});
     const listed = archived.execute(["find", "old-room", "--include-archived"]);
     assert.equal(listed.matches[0].archived, true);
     assert.throws(() => archived.execute(["find", "old-room", "--add", "--include-archived"]),
         /archiwalny/);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(archived.root, ".slack/config.json"), "utf8")), {});
+    assert.deepEqual(JSON.parse(readFileSync(path.join(archived.root, ".agents/config/slack.json"), "utf8")), {});
 });
 
 test("find paginates channels and validates add-only flags", t => {
@@ -799,7 +801,7 @@ test("find --remove removes the channel and its aliases idempotently", t => {
     const result = f.execute(["find", "git-hub", "--remove"]);
     assert.equal(result.removed, true);
     assert.deepEqual(result.removed_aliases, ["github"]);
-    const configPath = path.join(f.root, ".slack/config.json");
+    const configPath = path.join(f.root, ".agents/config/slack.json");
     assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")),
         {team_id: identity.team_id, user_id: identity.user_id,
             workspace_url: "https://example.slack.com",
@@ -817,7 +819,7 @@ test("find --remove refuses ambiguity and can remove archived configured channel
     const ambiguous = fixture(t, {rawConfig: {channels: [gitHubChannel.id]},
         channels: [gitHubChannel, duplicate]});
     assert.throws(() => ambiguous.execute(["find", "git-hub", "--remove"]), /Niejednoznaczne/);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(ambiguous.root, ".slack/config.json"), "utf8")),
+    assert.deepEqual(JSON.parse(readFileSync(path.join(ambiguous.root, ".agents/config/slack.json"), "utf8")),
         {channels: [gitHubChannel.id]});
 
     const archived = fixture(t, {rawConfig: {channels: [archivedChannel.id]},
@@ -838,6 +840,71 @@ test("find --remove accepts the channel id as the lookup key", t => {
     const f = fixture(t, {rawConfig: {channels: [gitHubChannel.id]}, channels: [gitHubChannel]});
     const result = f.execute(["find", gitHubChannel.id, "--remove"]);
     assert.equal(result.removed, true);
-    assert.deepEqual(JSON.parse(readFileSync(path.join(f.root, ".slack/config.json"), "utf8")),
+    assert.deepEqual(JSON.parse(readFileSync(path.join(f.root, ".agents/config/slack.json"), "utf8")),
         {channels: []});
+});
+
+test("a local-only nested project never borrows its parent's credentials or settings", t => {
+    const f = fixture(t);
+    const cwd = path.join(f.root, "nested");
+    mkdirSync(path.join(cwd, ".agents/config"), {recursive: true});
+    const local = path.join(cwd, ".agents/config/slack.local.json");
+    writeFileSync(local, JSON.stringify({team_id: identity.team_id, channels: ["CNESTED"]}));
+    assert.throws(() => f.execute(["status"], {cwd}));
+    assert.equal(f.calls.length, 0);
+    mkdirSync(path.join(cwd, ".slack"));
+    const filename = path.join(cwd, ".slack/user-token");
+    writeFileSync(filename, token, {mode: 0o600});
+    assert.equal(statSync(filename).mode & 0o777, 0o600);
+    assert.deepEqual(f.execute(["status"], {cwd}).channels, ["CNESTED"]);
+    assert.throws(() => f.execute(["info", "general"], {cwd}));
+    assert.deepEqual(f.execute(["status"], {cwd, env: {...f.env, SLACK_PROJECT_ROOT: f.root}}).channels, [channel]);
+    writeFileSync(local, '{"team_id":"TOTHER"}');
+    assert.throws(() => f.execute(["status"], {cwd}), /workspace/);
+    writeFileSync(local, "{");
+    assert.throws(() => f.execute(["status"], {cwd}), /INVALID_JSON/);
+});
+
+test("split channels and aliases change only the private layer and survive reload", t => {
+    for (const localChannels of [true, false]) {
+        const channels = [gitHubChannel.id, channel];
+        const aliases = {old: gitHubChannel.id};
+        const f = fixture(t, {rawConfig: {team_id: identity.team_id, ...(localChannels ? {aliases} : {channels})},
+            channels: [gitHubChannel], channelInfo: channelInfoFor(gitHubChannel)});
+        const team = path.join(f.root, ".agents/config/slack.json");
+        const original = readFileSync(team);
+        const relative = ".agents/config/slack.local.json";
+        const local = path.join(f.root, relative);
+        const initial = {user_id: identity.user_id, ...(localChannels ? {channels} : {aliases})};
+        writeFileSync(local, JSON.stringify(initial));
+        const add = ["find", "git-hub", "--add", "--alias", "github"];
+        assert.equal(f.execute(add).config, relative);
+        assert.deepEqual(f.execute(["status"]).aliases, {...aliases, github: gitHubChannel.id});
+        assert.deepEqual(JSON.parse(readFileSync(local)), {...initial, aliases: {...aliases, github: gitHubChannel.id}});
+        const before = statSync(local).ino;
+        assert.equal(f.execute(add).alias_added, false);
+        assert.equal(statSync(local).ino, before);
+        const remove = ["find", "git-hub", "--remove"];
+        assert.equal(f.execute(remove).config, relative);
+        assert.deepEqual(f.execute(["status"]).aliases, {});
+        assert.deepEqual(JSON.parse(readFileSync(local)), {user_id: identity.user_id, channels: [channel], aliases: {}});
+        writeFileSync(local, JSON.stringify(initial));
+        f.execute(remove);
+        assert.deepEqual(f.execute(["status"]).aliases, {});
+        assert.deepEqual(JSON.parse(readFileSync(local)).aliases, {});
+        writeFileSync(local, JSON.stringify({...initial, aliases: {github: channel}}));
+        const conflict = readFileSync(local);
+        assert.throws(() => f.execute(add), /Alias/);
+        assert.deepEqual(readFileSync(local), conflict);
+        assert.deepEqual(readFileSync(team), original);
+    }
+});
+
+test("find refuses to overwrite a configuration changed during lookup", t => {
+    const f = fixture(t, {rawConfig: {}, channels: [gitHubChannel], channelInfo() {
+        writeFileSync(path.join(f.root, ".agents/config/slack.json"), '{"channels":["COTHER"]}');
+        return gitHubChannel;
+    }});
+    assert.throws(() => f.execute(["find", "git-hub", "--add"]), /zmieniła się/);
+    assert.deepEqual(f.execute(["status"]).channels, ["COTHER"]);
 });

@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {expect, it} from "vitest";
 import fs from "node:fs";
 import {readLearningLock} from "../../../.agents/skills/gh-review-learn/scripts/learning-store.mjs";
@@ -23,7 +24,8 @@ it("runs public CLIs through 20/20/5 batches, cache loss, partial delivery and t
         git(["add", "."]); git(["commit", "-m", "base"]); const base = git(["rev-parse", "HEAD"]);
         fs.writeFileSync(path.join(root, "code.mjs"), "fixed\n"); git(["add", "."]); git(["commit", "-m", "merged"]); const head = git(["rev-parse", "HEAD"]);
         fs.mkdirSync(path.join(root, "fake-bin"));
-        fs.writeFileSync(path.join(root, ".env.local"), `BIN_PATH=./fake-bin\nexport REVIEW_SERVER_FILE='${server}'\n`);
+        writeSharedSettings(root, {tools: {binPath: "./fake-bin"}});
+        fs.writeFileSync(path.join(root, ".env.local"), `export REVIEW_SERVER_FILE='${server}'\n`);
         const gh = path.join(root, "fake-bin/gh");
         fs.writeFileSync(gh, `#!/usr/bin/env node
 const fs=require('node:fs');

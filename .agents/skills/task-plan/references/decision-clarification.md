@@ -2,7 +2,7 @@
 
 ## Granice rozwiązania i pytania źródła
 
-Przed wyborem rozwiązania przejdź od `docs_map` w `AGENTS.md` konsumenta przez
+Przed wyborem rozwiązania przejdź od pól `documentation` z obu warstw JSON konsumenta przez
 indeks i opis modułu do powiązanych decyzji. Porównaj je z kodem właściciela
 i użyciem kontraktu. Sprawdź, co odrzucono, ograniczono lub nakazano. Sam brak
 wspólnego typu w kodzie nie dowodzi zakazu. Przy każdym istotnym ograniczeniu
@@ -79,7 +79,7 @@ cykl życia, relację między obiektami albo granicę odpowiedzialności, lub gd
 Zmiana pisowni komunikatu albo nazwy prywatnej metody, która nie dotyka znaczenia
 domenowego, nie uruchamia kontroli.
 
-1. Przez dokumentację wskazaną w `docs_map` projektu znajdź odpowiedni słownik,
+1. Przez dokumentację wskazaną w `documentation` projektu znajdź odpowiedni słownik,
    decyzję lub opis modułu. Czytaj punktowo istniejące definicje i reprezentatywny
    kod właściciela zachowania; nie twórz inwentarza wszystkich pojęć projektu.
 2. Nazwij konkretną różnicę znaczeń albo brakującą granicę. Oddziel dowód
@@ -129,9 +129,9 @@ Słownik definiuje pojęcie i odróżnia je od mylących nazw; szczegóły imple
 i uzasadnienia techniczne pozostają poza nim.
 
 Najpierw wykorzystaj istniejące dokumenty i konwencje znalezione przez
-`docs_map` projektu. Jeśli odpowiedniego dokumentu brakuje, zaplanuj jego
+`documentation` projektu. Jeśli odpowiedniego dokumentu brakuje, zaplanuj jego
 utworzenie w miejscu zgodnym z konwencjami; brak pliku nie blokuje planowania
-i nie wymaga nowego klucza `docs_map`. Jeżeli wybór miejsca sam istotnie zmienia
+i nie wymaga nowego klucza `documentation`. Jeżeli wybór miejsca sam istotnie zmienia
 zakres lub odpowiedzialność, rozstrzygnij go zwykłym pytaniem blokującym.
 
 Task-plan zapisuje potrzebną pracę dokumentacyjną w odpowiednim WP według

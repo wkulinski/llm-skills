@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -95,7 +96,7 @@ process.stdout.write("BACKEND_HELP\\n");
         }
     });
 
-    it("uses the consumer Git root and env to move only the consumer file", () => {
+    it("uses the consumer Git root and settings to move only the consumer file", () => {
         const tempRoot = mkdtempSync(path.join(os.tmpdir(), "phpactor consumer-"));
         const installationScript = readFileSync(SCRIPT, "utf8");
         try {
@@ -105,7 +106,7 @@ process.stdout.write("BACKEND_HELP\\n");
             const cwd = path.join(tempRoot, "workspace");
             const marker = path.join(tempRoot, "backend.json");
             for (const directory of [binDir, sourceDir, cwd]) { mkdirSync(directory); }
-            writeFileSync(path.join(tempRoot, ".env"), "BIN_PATH=tools\n");
+            writeSharedSettings(tempRoot, {tools: {binPath: "tools"}});
             writeFileSync(path.join(sourceDir, "Old.php"), "<?php class Original {}\n");
             writeExecutable(path.join(binDir, "phpactor"), `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -138,7 +139,7 @@ console.log(JSON.stringify({moved: true, path: path.resolve(args[2])}));
             ]);
             expect(existsSync(path.join(sourceDir, "Old.php"))).toBe(false);
             expect(readFileSync(path.join(sourceDir, "New.php"), "utf8")).toBe("<?php class Original {}\n");
-            expect(existsSync(path.join(tempRoot, ".agents"))).toBe(false);
+            expect(existsSync(path.join(tempRoot, ".agents/skills"))).toBe(false);
             expect(readFileSync(SCRIPT, "utf8")).toBe(installationScript);
         } finally {
             rmSync(tempRoot, {force: true, recursive: true});
@@ -157,7 +158,7 @@ function consumer(backend, directory = "tools") {
     initializeRepository(root);
     const bin = path.join(root, directory);
     mkdirSync(bin);
-    writeFileSync(path.join(root, ".env"), `BIN_PATH=${directory}\n`);
+    writeSharedSettings(root, {tools: {binPath: directory}});
     writeExecutable(path.join(bin, "phpactor"), backend);
     return root;
 }

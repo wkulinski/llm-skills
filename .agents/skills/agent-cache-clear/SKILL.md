@@ -1,9 +1,9 @@
 ---
 name: agent-cache-clear
 description: >-
-  Czyści cache agenta w `CACHE_PATH` (domyślnie `var/agent/cache`, podkatalogi
-  per skill). Użyj wyłącznie na wyraźne życzenie użytkownika przy zatrzymanych
-  workflow; nie usuwa trwałych danych pracy.
+  Czyści pamięć podręczną skilli (domyślnie `var/agent/cache`) i zachowuje
+  trwałe dane pracy. Użyj wyłącznie na wyraźne życzenie użytkownika po
+  zatrzymaniu aktywnych procedur.
 shared_files:
   - _shared/references/runtime-core.md
   - _shared/references/skill-routing-policy.md
@@ -12,6 +12,10 @@ shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/repo-root.mjs
@@ -25,11 +29,11 @@ shared_files:
   i odczyt na żądanie).
 
 ## Cel
-Wyczyścić pliki tymczasowe agenta z `CACHE_PATH` (domyślnie `var/agent/cache/`;
+Wyczyścić pliki tymczasowe agenta z `<CACHE_PATH>` (domyślnie `var/agent/cache/`;
 w tym podkatalogi per skill) wyłącznie na jawne polecenie użytkownika.
 
 ## Zasady
-- Kasujemy wyłącznie zawartość katalogu wskazanego przez `CACHE_PATH` (domyślnie `var/agent/cache/`).
+- Kasujemy wyłącznie zawartość katalogu wskazanego przez `<CACHE_PATH>` (domyślnie `var/agent/cache/`).
 - Nie uruchamiaj, jeśli potrzebujesz zachować stan do debugowania.
 - Wszystkie workflow zapisujące do cache muszą być zatrzymane. Commit ani
   ukończenie WP nie uruchamiają pełnego czyszczenia.
@@ -53,4 +57,4 @@ w tym podkatalogi per skill) wyłącznie na jawne polecenie użytkownika.
 - Uwagi: opcjonalnie.
 
 ## Efekt
-Katalog cache (`CACHE_PATH`, domyślnie `var/agent/cache/`) jest pusty i gotowy na nowe pliki tymczasowe.
+Katalog cache (`<CACHE_PATH>`, domyślnie `var/agent/cache/`) jest pusty i gotowy na nowe pliki tymczasowe.

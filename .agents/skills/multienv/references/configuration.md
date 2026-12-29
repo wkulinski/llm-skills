@@ -1,7 +1,11 @@
 # Konfiguracja multienv w projekcie
 
-CLI ładuje `.agents/config/multienv.json` z checkoutu zarządzającego. `--config`
-rozwiązuje ścieżkę od checkoutu wywołującego. Wszystkie deklarowane ścieżki są
+CLI czyta z kopii zarządzającej `.agents/config/multienv.json` i
+`.agents/config/multienv.local.json`. Lokalnie można podać całość lub wybrane
+pola, np. `{"git":{"baseRef":"origin/release"}}`. Pozostałe pola sekcji są
+dziedziczone. Listy i mapy definicji, np. `ports.bindings`, wymieniaj w całości.
+Plik lokalny musi być ignorowany i nieśledzony przez Git. Jawny `--config`
+zastępuje obie warstwy jednym plikiem względem katalogu wywołania. Wszystkie deklarowane ścieżki są
 względne wobec projektu, bez segmentów `..`. Poszczególne rodzaje konfiguracji
 poniżej określają, którego checkoutu dotyczą.
 
@@ -568,7 +572,7 @@ węzła pozwala uruchomić usługę z pustym kluczem. Cel proxy określają
 Pola `features.cmm`, `features.serena` i `features.phpactor` włączają
 prywatny stan narzędzi pod `var/agent` danego worktree. Silnik rozwiązuje
 `codebase-memory-mcp`, `serena` i `phpactor` w checkoucie zarządzającym przez
-`resolve_tool_cmd` (ustawienie `BIN_PATH` lub `PATH`). Przygotowanie
+`resolve_tool_cmd` (ustawienie `tools.binPath` lub `PATH`). Przygotowanie
 worktree kolejkuje CMM przez CLI skilla. Gdy ścieżka worktree jest za długa
 dla gniazda CMM, silnik używa krótszego katalogu procesu z trybem `0700` pod
 `/tmp`. Dane indeksu pozostają w worktree, a `destroy` usuwa katalog procesu
@@ -722,7 +726,8 @@ Silnik dołącza te profile do profili stosu przy kontroli i wykonaniu polecenia
 Moduł `multienv/scripts/project-runtime.mjs` eksportuje
 `capabilities = {composeBase: 1, projectRuntime: 1}`. Adapter sprawdza obie
 wersje przed użyciem. Przekazuje katalog główny worktree jako `callerRoot`.
-Silnik odnajduje checkout zarządzający przez Git. Domyślnie czyta jego manifest.
+Silnik odnajduje checkout zarządzający przez Git. Domyślnie czyta jego manifest
+z opcjonalnym `multienv.local.json`, tak jak CLI.
 Jeżeli launcher przygotowuje deklarację dla worktree, przekaż ten sam tekst JSON
 jako `configJson` i nazwę launchera jako `launcherName`. Obowiązują te same
 reguły walidacji i zaufania do modułu co w CLI. Błąd deklaracji nie powoduje

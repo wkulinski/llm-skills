@@ -13,6 +13,10 @@ shared_files:
   - _shared/references/skill-structure-contract.md
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/issue-branch.mjs
   - _shared/scripts/slugify-title.mjs
   - _shared/scripts/is-main-module.mjs

@@ -57,6 +57,10 @@ shared_files:
   - _shared/scripts/multienv/phpactor-cli.mjs
   - _shared/scripts/multienv/teardown-runtime.mjs
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/scripts/task-plan/document.mjs
   - _shared/scripts/artifact-path.mjs
   - _shared/scripts/file-process.mjs
@@ -67,7 +71,11 @@ shared_files:
 # $multienv
 
 Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
-`.agents/config/multienv.json` w checkoucie zarządzającym. Format `version: 2`
+`./.agents/config/multienv.json` i opcjonalnego, ignorowanego i nieśledzonego
+`./.agents/config/multienv.local.json` w kopii zarządzającej. Sam kompletny plik
+lokalny wystarcza. Jawny `--config` wybiera jeden plik względem katalogu
+wywołania. Rejestr, identyfikator instalacji i blokady pozostają w kopii
+zarządzającej. Format `version: 2`
 obsługuje zarówno worktree bez stosu, jak i aktywne stosy DEV i TEST.
 Silnik nadal obsługuje konfiguracje `version: 1`. Silnik wykonuje Docker i Compose;
 polecenia projektu wykonuje z konfiguracji. Wymaga Linuksa, Node.js, Gita,

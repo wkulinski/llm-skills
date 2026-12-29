@@ -13,6 +13,7 @@ import {
     getRepoRoot,
     run,
 } from "../change-detection/working-tree.mjs";
+import {hashJson} from "../shared/hashing.mjs";
 import {DEFAULT_CONFIG_REL_PATH, ensureConfig, loadConfig} from "../config/loader.mjs";
 import {collectConfigNotices} from "../config/notices.mjs";
 import {normalizeCommands, validateDryRunConfig} from "../config/normalizer.mjs";
@@ -118,6 +119,7 @@ export class RunMatrixApp {
 
         const outcome = {
             postRunState: collectWorkingTreeStateOrExit(repoRoot),
+            matrixChanged: !matrixStillCurrent(repoRoot, cli.configPath, config),
             selection: runResult.selection,
             status: runResult.failure ? "FAIL" : "PASS",
             ...(cli.scope === "full" ? {
@@ -151,7 +153,7 @@ export class RunMatrixApp {
         });
 
         if (!nextSession.lastRun.evidenceCurrent) {
-            console.error("WARN: working tree changed during QA; this result does not verify the current version.");
+            console.error("WARN: working tree changed during QA or the effective matrix changed; this result does not verify the current version.");
         }
 
         if (runResult.failure) {
@@ -413,7 +415,7 @@ function printDryRun(config, {files, json}) {
     }
 
     if (json) {
-        console.log(JSON.stringify({valid: true, executed: 0, commandCount, sections}));
+        console.log(JSON.stringify({valid: true, executed: 0, matrixHash: hashJson(config.raw), commandCount, sections}));
         return;
     }
     console.log(`Matrix valid. Selected ${commandCount} command(s). QA not executed.`);
@@ -425,14 +427,24 @@ function printDryRun(config, {files, json}) {
     }
 }
 
-function loadConfigOrExit(repoRoot, configPath, {readOnly = false} = {}) {
-    const configAbsPath = resolveConfigPath(repoRoot, configPath);
+function matrixStillCurrent(repoRoot, configPath, config) {
     try {
-        const wasCreated = !readOnly && ensureConfig(configAbsPath, repoRoot);
+        const file = resolveConfigPath(repoRoot, configPath ?? DEFAULT_CONFIG_REL_PATH);
+        return hashJson(loadConfig(file, repoRoot, configPath !== void 0).raw) === hashJson(config.raw);
+    } catch {
+        // Keep run artifacts even if a command removed or invalidated the matrix.
+        return false;
+    }
+}
+
+function loadConfigOrExit(repoRoot, configPath, {readOnly = false} = {}) {
+    const configAbsPath = resolveConfigPath(repoRoot, configPath ?? DEFAULT_CONFIG_REL_PATH);
+    try {
+        const wasCreated = !readOnly && ensureConfig(configAbsPath, repoRoot, configPath !== void 0);
         if (wasCreated) {
             console.log(`INFO: Config file not found. Copied default config template to: ${configAbsPath}`);
         }
-        const config = loadConfig(configAbsPath);
+        const config = loadConfig(configAbsPath, repoRoot, configPath !== void 0);
         if (readOnly) {
             validateDryRunConfig(config);
         }
@@ -480,7 +492,7 @@ export function enforceSessionLifecycle(cli, session, sessionAbsPath) {
 function parseArgs(argv) {
     const args = [...argv];
     const result = {
-        configPath: DEFAULT_CONFIG_REL_PATH,
+        configPath: void 0,
         dryRun: argv.includes("--dry-run"),
         files: [],
         json: false,
@@ -634,7 +646,7 @@ Options:
   --delta-from-snapshot <path>   Run only sections affected by changes since snapshot.
   --no-cache                     Ignore configured cache and execute commands normally.
   --scope <scope>                Execution scope: full (default) | point | partial.
-  --selection <path>             Selection JSON under CACHE_PATH; required for point/partial.
+  --selection <path>             Selection JSON under <CACHE_PATH> for point/partial runs.
   --help, -h                     Show this help.
 
 Deterministic QA runner for $qa-run:
@@ -648,7 +660,7 @@ Deterministic QA runner for $qa-run:
 - point/partial scopes run only the selected matrix commands and targeted tests,
   without cache or session updates; they never count as a full QA gate.
 
-Default config path: ${DEFAULT_CONFIG_REL_PATH}`);
+Default config path: ${DEFAULT_CONFIG_REL_PATH} with optional qa-run.matrix.local.json`);
 }
 
 function enforceRerunReasonConsistency(cli) {

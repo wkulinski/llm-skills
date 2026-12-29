@@ -1,0 +1,26 @@
+{
+    "version": 1,
+    "ownConfig": "required",
+    "validator": "scripts/lib/config.mjs",
+    "files": [
+        {
+            "name": "opencode-workflow-economics.json",
+            "template": "templates/opencode-workflow-economics.dist.json",
+            "operations": {
+                "report": "optional"
+            }
+        },
+        {
+            "name": "opencode-workflow-economics.pricing.json",
+            "template": "templates/opencode-workflow-economics.pricing.dist.json",
+            "operations": {
+                "estimate": "required"
+            }
+        }
+    ],
+    "shared": {
+        "report": [
+            "paths.cache"
+        ]
+    }
+}

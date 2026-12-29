@@ -12,15 +12,20 @@ reference delivery, plus OpenCode with a usable model account. The project does
 not need to be a PHP application: this example uses the generic core.
 
 1. Follow [installation](INSTALLATION.md) steps 1–2 to deliver the starter files.
-2. In the consumer, merge the [minimal AGENTS/docs_map block](CONFIGURATION.md#ownership-and-skill-paths).
+2. In the consumer, merge the [AGENTS startup instructions](CONFIGURATION.md#ownership-and-skill-paths).
    Run the startup command in that block from the consumer root and confirm
    that you can read the entire file before starting a session.
-   The example points `MAIN_DOC` to the consumer's root `README.md`; create a
-   short project description there if needed. Add `var/agent/` to the
+   Merge `{"documentation":{"MAIN_DOC":"README.md"}}` into `.agents/config/_shared.json`.
+   Confirm that `README.md` describes your project. This is the only path needed for the first refresh.
+   To switch documents locally, set `{"documentation":{"MAIN_DOC":"docs/local-start.md"}}`
+   in the [ignored, untracked local file](CONFIGURATION.md#protect-private-settings)
+   `.agents/config/_shared.local.json` and make sure that document exists.
+   Add `var/agent/` to the
    consumer's `.gitignore` so cache and durable work state stay local.
    Keep canonical working plans local while allowing optional read-only publications:
 
    ```gitignore
+   /.agents/config/*.local.json
    /var/agent/
    /docs/drafts/
    /docs/plans/*
@@ -47,11 +52,12 @@ ensure_repo_env_loaded
 resolve_stack_profile
 NODE_CMD="$(resolve_tool_cmd node node)"
 "$NODE_CMD" --version
+"$NODE_CMD" .agents/skills/_shared/scripts/shared-settings.mjs documentation.MAIN_DOC
 ```
 
-Expected result: `generic`, then a Node version such as `v22.x.x`. If the result
-is `php-symfony-postgres`, check the project's active env. Existing PHP consumers
-follow [the migration steps](../.agents/skills/_shared/references/project-profiles.md#migrating-existing-consumers).
+Expected result: `generic`, a Node version such as `v22.x.x`, then the selected document path. If the result
+is `php-symfony-postgres`, check the project's [shared settings](CONFIGURATION.md#stack-profile-and-tool-entrypoints). Existing PHP consumers
+follow [the migration steps](CONFIGURATION-MIGRATION.md#shared-runtime-settings).
 
 ## Invoke the first skill
 
@@ -70,8 +76,8 @@ See [context-refresh](../.agents/skills/context-refresh/SKILL.md) for the select
 Expected outcome for a complete refresh:
 
 - a short context summary;
-- the `docs_map` keys and documents used, including your `MAIN_DOC`;
-- a change inventory and a validated and verified v2 context manifest under `CACHE_PATH`
+- the effective `documentation` fields and documents used, including your `MAIN_DOC`;
+- a change inventory and a validated and verified v2 context manifest under [`<CACHE_PATH>`](CONFIGURATION.md#cache-and-durable-state)
   (default `var/agent/cache/`); use the returned paths;
 - a list of missing files or tools, if any.
 

@@ -36,6 +36,10 @@ shared_files:
     - _shared/scripts/read-purpose.mjs
     - _shared/scripts/secret-detector.mjs
     - _shared/scripts/env-load.sh
+    - _shared/consumer.json
+    - _shared/templates/_shared.dist.json
+    - _shared/scripts/shared-settings.mjs
+    - _shared/scripts/consumer-config.mjs
     - _shared/scripts/playwright-access-prepare.sh
     - _shared/scripts/playwright-preflight.sh
     - _shared/scripts/playwright-auth-bootstrap.sh
@@ -248,7 +252,7 @@ Dziennika odczytów; etykieta jest telemetrią, nie dowodem aktualności treści
 ### 0) Inicjalizacja stanu zadania (obowiązkowo)
 Stan i zdarzenia są trwałe: `./var/agent/code-implement/state.md` oraz
 `./var/agent/code-implement/read-events.jsonl` względem repozytorium konsumenta,
-niezależnie od `CACHE_PATH`. Skrypty stanu wyznaczają korzeń jako najbliższy
+niezależnie od `<CACHE_PATH>`. Skrypty stanu wyznaczają korzeń jako najbliższy
 katalog nadrzędny z `.git`, więc działają także z podkatalogu. Nie usuwa ich
 commit ani pełny cleaner cache.
 
@@ -294,7 +298,7 @@ Opcjonalnie (zalecane): do stworzenia szablonu użyj
    kontrolera bezpośrednim wywołaniem scouta.
 4. Ustal obszar zmian:
    - znajdź docelowe moduły/pliki (np. przez `rg` po symbolach),
-   - doczytaj README dokumentacji dla dotkniętych modułów (zgodnie z `docs_map` z `AGENTS.md`),
+   - doczytaj README dokumentacji dla dotkniętych modułów (według `documentation.MODULE_DOCS_GLOB` z obu warstw JSON projektu B),
    - przed zmianą kontraktu (publicznego wyniku, sygnatury, komunikatu, konfiguracji DI) rozpoznaj jego rzeczywistych konsumentów; to odczyt, nie runda QA (`<skills_root>/_shared/references/runtime-collaboration-guidelines.md` §5.1).
    - rozstrzygnij profil według `<skills_root>/_shared/references/project-profiles.md` i doczytaj wyłącznie aktywowane standardy przed decyzjami implementacyjnymi; błąd konfiguracji zatrzymuje pracę przed zmianami.
 5. Zrób preflight entrypointów narzędzi:

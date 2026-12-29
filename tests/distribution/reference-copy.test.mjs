@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {execFileSync} from "node:child_process";
+import {execFileSync, spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {copy, inventory, main, verify} from "../../distribution/reference-copy.mjs";
 import {checkDocumentationLinks} from "../helpers/documentation-links.mjs";
@@ -36,6 +36,7 @@ const syntheticSource = (content = "first\n") => {
         version: 1, id: "fixture-v1", trees: [".agents/skills/example"], files: [], consumerOwned: [],
     }));
     write(root, ".agents/skills/example/SKILL.md", "---\nname: example\ndescription: fixture\n---\n# Example\n");
+    write(root, ".agents/skills/example/consumer.json", JSON.stringify({version: 1, ownConfig: "none"}));
     write(root, ".agents/skills/example/data.txt", content);
     return root;
 };
@@ -76,6 +77,74 @@ describe("Linux/OpenCode reference delivery", () => {
                 expect(paths.has(path.posix.normalize(path.posix.join(path.posix.dirname(entry.path), match[2]))), `${entry.path}: ${match[2]}`).toBe(true);
             }
         }
+    });
+
+    it("refreshes a minimal consumer with the delivered tools and keeps commit settings independent", () => {
+        const root = consumer();
+        const scripts = ".agents/skills/_shared/scripts/";
+        write(root, ".gitignore", ".agents/config/*.local.json\nvar/\n");
+        write(root, "README.md", "# Consumer\n");
+        write(root, ".agents/config/_shared.json", JSON.stringify({documentation: {MAIN_DOC: "README.md"}}));
+        const git = (...args) => execFileSync("git", ["-C", root, ...args]);
+        git("add", "README.md");
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", "initial");
+        const delivery = copy(ROOT, root, {apply: true});
+        expect(delivery.files.map(item => item.path)).not.toContain(".agents/config/_shared.json");
+        const cli = (script, args, input) => execFileSync(process.execPath, [scripts + script, ...args],
+            {cwd: root, encoding: "utf8", input}).trim();
+        const get = key => cli("shared-settings.mjs", [key]);
+        const missing = key => spawnSync(process.execPath, [scripts + "shared-settings.mjs", key], {cwd: root, encoding: "utf8"});
+        const mainDoc = get("documentation.MAIN_DOC");
+        expect(read(root, mainDoc)).toBe("# Consumer\n");
+        expect(missing("paths.commitMessageDir")).toMatchObject({status: 1, stderr: expect.stringContaining("MISSING_FIELD")});
+        const cache = cli("artifact-path.mjs", ["cache-root"]);
+        fs.mkdirSync(cache, {recursive: true});
+        const manifest = path.join(cache, "context.json");
+        cli("context-manifest.mjs", ["write", "--output", manifest], JSON.stringify({
+            version: 2, role: "primary", constraints: [], sources: [
+                {origin: "project", path: "AGENTS.md", kind: "rules", status: "full"},
+                {origin: "project", path: mainDoc, kind: "documentation", status: "full"},
+            ],
+        }));
+        cli("context-manifest.mjs", ["validate", manifest]);
+        expect(cli("context-manifest.mjs", ["verify", manifest])).toContain("sources=available");
+        const destination = path.join(root, "private messages");
+        write(root, ".agents/config/_shared.local.json", JSON.stringify({paths: {commitMessageDir: destination}}));
+        expect(get("paths.commitMessageDir")).toBe(destination);
+        expect(get("documentation.MAIN_DOC")).toBe(mainDoc);
+        write(root, "AGENTS.md", "docs_map:\n    MAIN_DOC: README.md\n");
+        fs.unlinkSync(path.join(root, ".agents/config/_shared.json"));
+        expect(missing("documentation.MAIN_DOC")).toMatchObject({status: 1, stdout: ""});
+    });
+
+    it("preserves both layers when a selective owner is added, updated and retired", () => {
+        const base = syntheticSource(), next = syntheticSource(), target = consumer();
+        const manifest = "distribution/linux-opencode/manifest.json";
+        const selection = JSON.parse(read(next, manifest));
+        const owner = ".agents/skills/qa-run";
+        selection.trees.push(owner);
+        fs.cpSync(path.join(ROOT, owner), path.join(next, owner), {recursive: true});
+        const list = read(next, owner + "/SKILL.md").split("---")[1];
+        for (const [, file] of list.matchAll(/^ +- (_shared\/\S+)$/gm)) {
+            const name = ".agents/skills/" + file;
+            selection.files.push({source: name, target: name});
+            write(next, name, read(ROOT, name));
+        }
+        write(next, manifest, JSON.stringify(selection));
+        const team = ".agents/config/qa-run.matrix.json", local = ".agents/config/qa-run.matrix.local.json";
+        write(target, ".gitignore", ".agents/config/*.local.json\n");
+        write(target, team, '{"sectionOrder":[]}');
+        write(target, local, '{"sections":{}}');
+        const before = [read(target, team), read(target, local)];
+        copy(next, target, {apply: true});
+        write(next, owner + "/templates/qa-run.matrix.dist.json", "{}");
+        copy(next, target, {apply: true});
+        expect(verify(next, target).status).toBe("PASS");
+        execFileSync(process.execPath, [owner + "/scripts/run-matrix.mjs", "--dry-run"], {cwd: target});
+        copy(base, target, {apply: true});
+        expect(fs.existsSync(path.join(target, owner, "consumer.json"))).toBe(false);
+        expect([read(target, team), read(target, local)]).toEqual(before);
     });
 
     it("updates and rolls back only receipt-owned files; preserves unrelated consumer files", () => {
@@ -233,7 +302,9 @@ describe("Linux/OpenCode reference delivery", () => {
         const source = syntheticSource();
         const target = consumer();
         const cli = (...args) => JSON.parse(execFileSync(process.execPath, [path.join(ROOT, "distribution/reference-copy.mjs"), ...args], {encoding: "utf8"}));
-        expect(cli("list", source)).toHaveLength(2);
+        expect(cli("list", source).map(entry => entry.path)).toEqual([
+            ".agents/skills/example/SKILL.md", ".agents/skills/example/consumer.json", ".agents/skills/example/data.txt",
+        ]);
         expect(cli("copy", source, target).applied).toBe(false);
         expect(cli("copy", source, target, "--apply").applied).toBe(true);
         expect(cli("verify", source, target).status).toBe("PASS");

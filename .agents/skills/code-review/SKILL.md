@@ -28,6 +28,10 @@ shared_files:
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/references/cqrs-monolith-standard-overrides.md
   - _shared/references/repository-context.md
   - _shared/references/playwright-cli-verification.md
@@ -186,7 +190,7 @@ For a `code` target, decide whether to load `<skill_dir>/references/active-plan.
   automatic lookup does not exclude a supplied plan;
 - otherwise, unless the caller's constraints forbid it, check whether
   `./var/agent/plan-execute/last-plan.txt` exists in the consumer repository,
-  independently of `CACHE_PATH`.
+  independently of `<CACHE_PATH>`.
   This is the only automatic plan lookup: do not search every plan in the
   repository. When the pointer exists, load the reference;
 - when no plan was supplied and the pointer is missing or lookup is forbidden,

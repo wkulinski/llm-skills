@@ -2,6 +2,7 @@
 
 // Execute one prepared attempt. Review policy and report validation stay in
 // review-session-job/review-cycle; this module only owns the child process.
+import {harnessInvocation} from "./review-harness.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,44 +12,14 @@ import {execFileSync} from "./file-process.mjs";
 import {bindSession, recordFailure, recordInterruption, responseFile} from "./review-session-job.mjs";
 import {isMainModule} from "./is-main-module.mjs";
 
+export {harnessInvocation};
+
 const ENV_LOADER = fileURLToPath(new URL("./env-load.sh", import.meta.url));
-// The project env only resolves the executable (BIN_PATH). It is sourced in this
+// The resolver reads tools.binPath from project JSON. Application env stays in this
 // throwaway shell and never reaches the reviewer, which runs with the
 // coordinator's own environment.
 const RESOLVE_SCRIPT = 'source "$1" >/dev/null || exit 127; resolve_tool_cmd "$2"';
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
-const MODES = {
-    codex: {"read-only": "read-only", "auto-review": "workspace-write", "full-access": "danger-full-access"},
-    claude: new Set(["auto", "acceptEdits", "bypassPermissions", "dontAsk", "plan"]),
-};
-
-export function harnessInvocation(profile, {cwd, outputFile, prompt}) {
-    const {provider, model, thinking, mode} = profile;
-    if (![provider, model, thinking, mode].every(value => typeof value === "string" && value.length > 0)) {
-        throw new Error("HARNESS, MODEL, THINKING and MODE are required.");
-    }
-    if (provider === "codex") {
-        const sandbox = Object.hasOwn(MODES.codex, mode) ? MODES.codex[mode] : null;
-        if (!sandbox) { throw new Error("Unsupported Codex MODE; use read-only, auto-review or full-access."); }
-        return {args: ["exec", "--model", model, "-c", `model_reasoning_effort=${JSON.stringify(thinking)}`,
-            "-c", 'approval_policy="never"', "--sandbox", sandbox, "--cd", cwd,
-            "--output-last-message", outputFile, "-"], input: prompt};
-    }
-    if (provider === "claude") {
-        if (!MODES.claude.has(mode)) { throw new Error("Unsupported Claude permission MODE."); }
-        return {args: ["--print", "--output-format", "json", "--model", model, "--effort", thinking,
-            "--permission-mode", mode], input: prompt};
-    }
-    if (provider === "opencode") {
-        // OpenCode calls its selected agent a mode; permission policy remains
-        // the consumer's configuration, just as for Paseo's build/plan modes.
-        if (!["build", "plan"].includes(mode)) { throw new Error("Unsupported OpenCode MODE; use build or plan."); }
-        return {args: ["run", "--format", "json", "--model", model, "--variant", thinking,
-            "--agent", mode, "--dir", cwd, "--", prompt], input: ""};
-    }
-    throw new Error("Unsupported HARNESS; use claude, codex or opencode.");
-}
-
 export function finalMessage(provider, stdout, outputFile) {
     if (provider === "codex") { return fs.readFileSync(outputFile, "utf8"); }
     if (provider === "claude") {
@@ -125,7 +96,17 @@ function execute({job, attempt, tool, invocation, stdoutFile, stderrFile, record
         const stop = () => { if (child.pid) { stopped = killGroup(child.pid); } };
         const onSignal = () => { interrupted = true; stop(); };
         for (const signal of SIGNALS) { process.once(signal, onSignal); }
-        const timer = setTimeout(() => { timedOut = true; stop(); }, job.timeout_seconds * 1000);
+        // Node clamps oversized delays to 1 ms. Schedule long limits in chunks.
+        let timer;
+        const schedule = remaining => {
+            const delay = Math.min(remaining, 2 ** 31 - 1);
+            timer = setTimeout(() => {
+                if (remaining > delay) { schedule(remaining - delay); return; }
+                timedOut = true;
+                stop();
+            }, delay);
+        };
+        schedule(job.timeout_seconds * 1000);
         let finished = false;
         const finish = async result => {
             if (finished) { return; }

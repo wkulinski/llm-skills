@@ -10,7 +10,7 @@ Usage: playwright-auth-bootstrap.sh [--refresh] [--url <protected-url>]
 
 Bootstraps the shared Playwright authentication storage state for local
 application verification. Resolves playwright-cli and node through
-_shared/scripts/env-load.sh (resolve_tool_cmd; BIN_PATH first, then PATH),
+_shared/scripts/env-load.sh (resolve_tool_cmd; tools.binPath first, then PATH),
 copies an existing state privately for agent inspection, and delegates to
 playwright-auth-bootstrap.mjs. Credential values are passed in the process
 environment only; they never appear in argv, stdout, or stderr. A successful
@@ -78,6 +78,11 @@ if [[ -n "$url_override" ]]; then export PLAYWRIGHT_GUI_BASE_URL="$url_override"
 # Playwright debug output bypasses the core logger and can echo credentials;
 # the bootstrap never needs it.
 unset DEBUG PWDEBUG
+
+if ! require_bootstrap_node; then
+    printf 'Authentication: FAIL\nReason: node-missing\n'
+    exit "$EXIT_PRECONDITION"
+fi
 
 if ! cli_cmd="$(resolve_tool_cmd playwright-cli playwright-cli)"; then
     printf 'Authentication: FAIL\n'

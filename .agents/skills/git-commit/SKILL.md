@@ -14,6 +14,10 @@ shared_files:
   - _shared/references/php-symfony-postgres-standards.md
   - _shared/references/project-profiles.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
   - _shared/references/cqrs-monolith-standard-overrides.md
   - _shared/scripts/is-main-module.mjs
   - _shared/scripts/artifact-path.mjs
@@ -38,9 +42,13 @@ shared_files:
 ## Cel
 Celem jest przeprowadzenie kompletnej procedury QA, przygotowania commit message i commita zgodnie z lokalnymi zasadami. Chodzi o to, by commit był spójny z dokumentacją, procedurami i stanem repozytorium.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+W B pobierz `paths.commitMessageDir` przez `<skills_root>/_shared/scripts/shared-settings.mjs`.
+Ścieżkę względną rozwiąż od katalogu głównego B, absolutną zachowaj.
+Nazwy dokumentów oznaczają osobne pola `documentation.<KLUCZ>`.
+
 - Wymagane:
-  - `COMMIT_MESSAGE_DIR`: katalog z plikiem `commit-message.txt`.
+  - `paths.commitMessageDir`: katalog z plikiem `commit-message.txt`.
 - Opcjonalne:
   - `HANDOFF_DOC`: plik handoffu (lokalny, niecommitowany).
   - `MODULE_INDEX_DOC` i `MODULE_DOCS_GLOB`: włączają krok `$docs-sync`.
@@ -81,7 +89,7 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
    - `<skills_root>/_shared/references/project-profiles.md`: rozstrzygnij profil i wczytaj wyłącznie aktywowane standardy; po błędzie konfiguracji przerwij przed poprawkami, QA i commitem.
    oraz:
    - sprawdź `git status -sb`
-   - odczytaj `docs_map` i klucz `COMMIT_MESSAGE_DIR`; jeśli mapy lub klucza brakuje — przerwij i dopytaj użytkownika
+   - pobierz `paths.commitMessageDir`. Jeśli brakuje wartości w obu plikach, wstrzymaj przygotowanie commita i zapytaj o katalog.
    - odczytaj `HANDOFF_DOC`, jeśli klucz jest zdefiniowany
 4. Autonomiczne poprawki przygotowawcze (pre-QA) — dozwolone, ale w ograniczonym zakresie celu:
    - Cel: wykonać minimalne, sensowne poprawki, które są konieczne lub bardzo prawdopodobne do przejścia QA/lintów i utrzymania spójności kodu, bez wprowadzania nowej funkcjonalności.
@@ -96,8 +104,8 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
      aktualny wynik zakończonej procedury.
    - Zasada: nie uruchamiaj „na boku” pojedynczych lintów/testów poza `$qa-run` tylko po to, aby „coś się uruchomiło”.
    - Jeśli `$qa-run` zdecyduje, że nie ma relewantnych zmian (wszystkie kategorie pominięte), to jest poprawny wynik — przejdź dalej w procedurze.
-6. Jeśli `docs_map` definiuje `MODULE_INDEX_DOC` i `MODULE_DOCS_GLOB`, wykonaj skill `$docs-sync`. W przeciwnym razie pomiń ten krok bez pytania i odnotuj pominięcie w podsumowaniu.
-7. Jeśli `docs_map` definiuje `SKILLS_INDEX_DOC`, wykonaj skill `$skills-index-refresh`. W przeciwnym razie pomiń ten krok bez pytania i odnotuj pominięcie w podsumowaniu.
+6. Jeśli `documentation` zawiera `MODULE_INDEX_DOC` i `MODULE_DOCS_GLOB`, wykonaj skill `$docs-sync`. W przeciwnym razie pomiń ten krok bez pytania i odnotuj pominięcie w podsumowaniu.
+7. Jeśli `documentation` zawiera `SKILLS_INDEX_DOC`, wykonaj skill `$skills-index-refresh`. W przeciwnym razie pomiń ten krok bez pytania i odnotuj pominięcie w podsumowaniu.
    - Zmiany ograniczone do dokumentacji oraz indeksu skilli, powstałe w krokach 6-7, nie uruchamiają ponownie `$qa-run`; przejdź z nimi bezpośrednio do kroku akceptacji delty.
    - Nie interpretuj każdej zmiany po QA jako automatycznego powodu do kolejnego przebiegu. Powrót do kroku 3 i ponowne QA jest dozwolone tylko wtedy, gdy kroki 6-7 ujawniły konieczność zmiany kodu, konfiguracji lub toolingu poza dokumentacją albo inna procedura wymaga tego jawnie.
    - Jeśli taki wyjątkowy powrót jest konieczny po zakończonym `PASS`, rozpocznij nową sesję `$qa-run`; nie uruchamiaj ponownie `initial` w zakończonej sesji.
@@ -138,7 +146,7 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
      - Zmiany wybranej publikacji obejmuje ta sama akceptacja delty i zwykły staging.
        Przy commicie selektywnym pokaż dokładną listę z wybraną publikacją albo
        jawnie pozostaw ją poza zaakceptowanym zakresem; nie poszerzaj go automatycznie.
-9. Wykonaj skill `$commit-message-write` i odczytaj plik `<COMMIT_MESSAGE_DIR>/commit-message.txt` (gdzie `COMMIT_MESSAGE_DIR` pochodzi z `docs_map`).
+9. Wykonaj skill `$commit-message-write` i odczytaj plik `<paths.commitMessageDir>/commit-message.txt`.
     - Jeśli plik nie istnieje, nie jest czytelny albo jest pusty: przerwij i wróć do kroku 9.
 10. W domyślnym zakresie uruchom `git add .` (wszystkie pliki widoczne dla Git, w tym nowe/nieśledzone oraz zmiany z fixerów). Przy commicie selektywnym stage’uj wyłącznie listę zaakceptowaną w kroku 8.
 11. Sprawdź staging (`git diff --cached --name-only`).
@@ -146,7 +154,7 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
     - W domyślnym zakresie nie usuwaj ze stagingu zwykłych plików projektu tylko dlatego, że wyglądają na lokalne lub niezwiązane z bieżącym zadaniem.
     - Jeśli sanity-check wykryje twardo blokowaną ścieżkę, wstrzymaj procedurę i poproś użytkownika o decyzję; nie usuwaj jej ze stagingu automatycznie.
     - Przy commicie selektywnym porównaj staged paths z listą zaakceptowaną w kroku 8. Przy różnicy wstrzymaj procedurę i poproś o ponowną akceptację zakresu.
-12. Wykonaj `git commit -F <COMMIT_MESSAGE_DIR>/commit-message.txt`.
+12. Wykonaj `git commit -F "<paths.commitMessageDir>/commit-message.txt"`.
     - Treść commita ma pochodzić 1:1 z pliku wygenerowanego przez `$commit-message-write` (krok 9), bez dopisywania lub przepisywania przez `$git-commit`.
     - Jeśli odczyt pliku się nie powiedzie: przerwij i wróć do kroku 9.
 13. Potwierdź czystość `git status`, sprawdź poprawność commit message/body.
@@ -167,8 +175,8 @@ Każdy następny commit wymaga ponownego spełnienia kryteriów aktywacji z sekc
 
 ## Format odpowiedzi
 - Wynik: czy procedura zakończona, czy wstrzymana.
-- Użyte klucze dokumentacji:
-  - `COMMIT_MESSAGE_DIR=<resolved-path>`
+- Użyte ustawienia:
+  - `paths.commitMessageDir=<resolved-path>`
   - `HANDOFF_DOC=<resolved-path>` (jeśli klucz był zdefiniowany)
 - Uwagi: jeśli wstrzymana, podaj powód i krok powrotu.
 
@@ -205,7 +213,7 @@ Pytanie: Akceptujesz te zmiany? Jeśli tak, kontynuuję kolejne kroki. Jeśli ni
 ## Przykłady wyjścia
 - ```text
   Wynik: Procedura zakończona.
-  Uwagi: commit utworzony z `<COMMIT_MESSAGE_DIR>/commit-message.txt`, `git status` czysty.
+  Uwagi: commit utworzony z `<paths.commitMessageDir>/commit-message.txt`, `git status` czysty.
   ```
 - ```text
   Wynik: Procedura wstrzymana.
@@ -217,8 +225,8 @@ Pytanie: Akceptujesz te zmiany? Jeśli tak, kontynuuję kolejne kroki. Jeśli ni
   ```
 
 ## Efekt
-Commit został utworzony poprawnie z `<COMMIT_MESSAGE_DIR>/commit-message.txt`, a repo jest w czystym stanie.
+Commit został utworzony poprawnie z `<paths.commitMessageDir>/commit-message.txt`, a repo jest w czystym stanie.
 
 ## Przypadki brzegowe
 - Brak intencji wykonania commita po stronie użytkownika.
-- Brak mapy `docs_map` w `AGENTS.md` lub brak klucza `COMMIT_MESSAGE_DIR` — przerwij i dopytaj użytkownika.
+- Brak klucza `paths.commitMessageDir` — przerwij i dopytaj użytkownika.

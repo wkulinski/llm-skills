@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {execFileSync, spawnSync} from "node:child_process";
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -47,6 +48,7 @@ describe("Phpactor command preparation", () => {
         const cwd = path.join(root, "src");
         mkdirSync(cwd);
         mkdirSync(path.join(root, "vendor/composer"), {recursive: true});
+        writeSharedSettings(root, {tools: {binPath: root}});
         const command = path.join(root, "phpactor");
         writeFileSync(command, `#!/usr/bin/env node
 const root = process.cwd();

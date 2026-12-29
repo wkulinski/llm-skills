@@ -146,7 +146,7 @@ Stosuj [zasady kontynuacji z rdzenia](./runtime-core.md#kontynuacja-po-niepełny
 ## 4. Wykonanie techniczne
 - Przed implementacją sprawdź wersje bibliotek i kontekst środowiska.
 - Korzystaj z lokalnych entrypointów narzędzi projektu ustalonych wyłącznie przez `.agents/skills/_shared/scripts/env-load.sh` (`resolve_tool_cmd`).
-- `resolve_tool_cmd` jest jedynym źródłem prawdy dla ścieżek narzędzi; nie wyprowadzaj ich ręcznie z `BIN_PATH` (env ładowany automatycznie).
+- `resolve_tool_cmd` jest jedynym źródłem prawdy dla ścieżek narzędzi; nie wyprowadzaj ich ręcznie z `tools.binPath` (env ładowany automatycznie).
 - Unikaj lokalnych supresji lintów/testów jako sposobu „naprawy” problemu jakości.
 
 ## 5. QA Command Policy (single source of truth)
@@ -164,13 +164,13 @@ Stosuj [zasady kontynuacji z rdzenia](./runtime-core.md#kontynuacja-po-niepełny
 - Zmiana środowiska wykonania nie zmienia zakresu QA, komend macierzy, resolvera
   narzędzi, sesji, artefaktów ani reguł ponawiania. Ta sama zasada obowiązuje
   niezależnie od występowania konkretnego błędu sandboxa.
-- Źródłem prawdy dla komend QA jest wyłącznie repozytorium: `.agents/config/qa-run.matrix.json`.
+- Komendy QA określa macierz `.agents/config/qa-run.matrix.json` po uwzględnieniu opcjonalnego `.agents/config/qa-run.matrix.local.json`.
 - Decyzję o końcowym checku punktowym wyznaczaj deterministycznie przez `.agents/skills/_shared/scripts/targeted-check-decision.mjs`. Helper zwraca wyłącznie `RUN_TARGETED_TEST`, `RUN_MATRIX_CHECK`, `REVIEW_ONLY` albo `ENV_BLOCKER`.
 - Agent nie uruchamia komend QA „z sufitu” (np. bezpośrednio `stylelint`, `eslint`, `phpstan`, `codecept`), jeśli nie występują one 1:1 w macierzy QA, z jednym kontrolowanym wyjątkiem `RUN_TARGETED_TEST`.
 - `RUN_TARGETED_TEST` pozwala uruchomić test wskazany przez kryterium akceptacji albo konkretny feedback użytkownika, jeżeli zakres obejmuje dokładnie jeden plik testowy lub 1–3 wskazane metody. Wykonaj go przez `$qa-run` w zakresie `point` z runnerem `targetedTests` z macierzy; runner rozwiązuje entrypoint przez `resolve_tool_cmd`. Brak takiego runnera jest `verification_gap` z zaleceniem konfiguracji, nie zgodą na ręczną komendę ani pełne QA.
 - Wyjątek `RUN_TARGETED_TEST` dotyczy testów, nie lintów. Nie pozwala uruchamiać całego suite ani pełnego QA.
 - Dopuszczalny jest ad-hoc quick-check, ale tylko:
-  - komendami obecnymi 1:1 w `.agents/config/qa-run.matrix.json`,
+  - komendami obecnymi 1:1 w wynikowej macierzy,
   - dla sekcji odpowiadającej rzeczywiście wykrytym zmianom (`*_CHANGED`),
   - jako lekki zakres (1-2 komendy), bez rozszerzania na pełny zestaw.
 - Ad-hoc quick-check nie może być pełnym test suite ani pełną macierzą QA „dla pewności”; taki zakres wymaga `$qa-run`, `$git-commit` albo wyraźnego polecenia użytkownika.

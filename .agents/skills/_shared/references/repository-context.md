@@ -18,9 +18,9 @@ agent/session ID: report corrections must resume that same context.
 The installation A supplies instructions and helpers. Consumer B is selected
 before initialization. Run helpers with B as cwd. Prepare all new prompt,
 handoff and criteria files and the context manifest under B's repository-local
-CACHE_PATH resolved by `artifact-path.mjs cache-root`. The controller checks
+`<CACHE_PATH>` resolved by `artifact-path.mjs cache-root`. The controller checks
 input hashes and repository/branch/HEAD/worktree fingerprints before delegation
-and validation. Use a fresh v2 manifest for discovery when only v1 is available.
+and validation. Discovery requires a verified v2 manifest.
 At prepare, claim and every settle the controller also verifies the active
 profile, overrides and read sources. A change or configuration failure stops
 the run. Correct the configuration and refresh before a new attempt. Preserve

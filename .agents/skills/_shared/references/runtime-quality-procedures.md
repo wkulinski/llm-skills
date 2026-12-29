@@ -10,8 +10,9 @@ Jeśli krok odwołuje się do skilla (`$...`), to skill jest źródłem prawdy d
 1. Stosuj `./runtime-core.md`. Samo rozpoczęcie komunikacji i odpowiedź
    niewymagająca wiedzy o repozytorium nie wywołują odświeżenia.
 2. Przy pracy z projektem przed zależną decyzją przeczytaj `AGENTS.md`
-   konsumenta B, lokalne reguły startowe i wskazane dokumenty zasad i procedur
-   (w tym skonfigurowane `AGENT_RULES_DOC` i `QUALITY_PROCEDURES_DOC`).
+   konsumenta B i lokalne reguły startowe. Według `./skill-structure-contract.md`
+   pobierz osobno `documentation.AGENT_RULES_DOC` i `documentation.QUALITY_PROCEDURES_DOC`
+   przez `../scripts/shared-settings.mjs` w B. Przeczytaj skonfigurowane dokumenty.
    Obowiązki z osobnych plików stosuj od razu, także przy ponownym użyciu
    kontekstu. Brak wymaganego klucza blokuje korzystający z niego skill.
 3. Przed wyborem procedury zastosuj `./skill-routing-policy.md`. Agent główny
@@ -23,8 +24,7 @@ Jeśli krok odwołuje się do skilla (`$...`), to skill jest źródłem prawdy d
    punktowo. Przed ponownym użyciem sprawdź manifest przez
    `<skills_root>/_shared/scripts/context-manifest.mjs verify <manifest>`
    w B, aktualność konfiguracji i dostępność wymaganych treści w swojej sesji.
-   Wersja 1 pozwala tylko sprawdzić Git. Przed nowym rozpoznaniem odtwórz
-   wersję 2. Samodzielnie sprawdź obowiązkowe instrukcje, także przy cudzym
+   Używaj wyłącznie manifestu w wersji 2. Samodzielnie sprawdź obowiązkowe instrukcje, także przy cudzym
    wpisie `full`. Przy zmianie instalacji lub wątpliwości pobierz aktualny tekst.
 5. Przy większym rozpoznaniu stosuj kryteria z `./repository-context.md`.
    Delegowane role działają według swoich poleceń i nie odświeżają kontekstu.
@@ -40,9 +40,9 @@ Jeśli krok odwołuje się do skilla (`$...`), to skill jest źródłem prawdy d
    przez `./project-profiles.md`. Błąd konfiguracji zatrzymuje procedurę.
 3. Zweryfikuj entrypointy narzędzi projektu **wyłącznie** przez helper `.agents/skills/_shared/scripts/env-load.sh`:
    - wyznacz przez `resolve_tool_cmd` wyłącznie narzędzia potrzebne w wykonywanym kroku; nie wymagaj zestawu narzędzi PHP z samego wyboru workflow lub profilu,
-   - nie wyprowadzaj ścieżek ręcznie z `BIN_PATH` i nie stosuj dodatkowych heurystyk,
+   - nie wyprowadzaj ścieżek ręcznie z `tools.binPath` i nie stosuj dodatkowych heurystyk,
    - `resolve_tool_cmd` ładuje aktywne pliki env repo automatycznie.
-   - wyjątek: `$qa-run` w trybie macierzy JSON uruchamia komendy 1:1 z `.agents/config/qa-run.matrix.json` (bez discovery entrypointów).
+   - wyjątek: `$qa-run` w trybie macierzy JSON uruchamia komendy 1:1 z macierzy `.agents/config/qa-run.matrix.json` po uwzględnieniu opcjonalnego `.agents/config/qa-run.matrix.local.json` (bez discovery entrypointów).
    - punktowe testy i komendy diagnostyczne uruchamiaj wyłącznie przez kanoniczny entrypoint repozytorium; nie składaj równoległych komend, które tworzą inne środowisko niż kanoniczne, w tym inną tożsamość projektu Compose.
 
 ## 2. Po utworzeniu nowego pliku

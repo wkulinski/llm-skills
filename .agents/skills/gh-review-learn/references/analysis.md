@@ -97,7 +97,7 @@ Sprawdź ich źródła przed połączeniem; nie łącz uwag tylko po słowach lu
 Jeśli potrzebny materiał z innych przebiegów jest niedostępny, nazwij zakres,
 którego synteza nie obejmuje. Zachowaj referencje wszystkich połączonych uwag.
 
-Odczytaj `docs_map`, instrukcje ogólne i właściwe dokumenty modułów w B. Dla
+Odczytaj potrzebne pola `documentation` z uwzględnieniem lokalnych nadpisań, instrukcje ogólne i właściwe dokumenty modułów w B. Dla
 istniejącej zasady sprawdź osobno jej treść i ścieżkę dotarcia: czy określa
 warunek, granicę odpowiedzialności, wymagany dowód oraz istotne wyjątki i czy
 prowadzą do niej instrukcje wejściowe używane przy tym rodzaju zadania.

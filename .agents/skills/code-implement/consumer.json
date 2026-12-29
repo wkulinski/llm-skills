@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "paths.cache",
+            "tools.binPath",
+            "project.stackProfile",
+            "project.standards.cqrsMonolith",
+            "documentation.MODULE_DOCS_GLOB"
+        ]
+    },
+    "dependencies": {
+        "required": [
+            "review-quick",
+            "qa-run"
+        ]
+    }
+}

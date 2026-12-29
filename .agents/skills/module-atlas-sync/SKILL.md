@@ -12,6 +12,12 @@ shared_files:
   - _shared/references/runtime-collaboration-guidelines.md
   - _shared/references/symbolic-navigation-and-editing-policy.md
   - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
 ---
 
 # $module-atlas-sync
@@ -27,7 +33,10 @@ był krótki, dokładny i łatwy do skanowania. Głównym wynikiem pracy skilla 
 zawsze zaktualizowany atlas modułów. Atlas jest warstwą orientacyjną, a nie
 zamiennikiem pełnej dokumentacji modułów.
 
-## Wymagane klucze dokumentacji (docs_map)
+## Wymagane ustawienia ścieżek
+Ścieżki dokumentów pobieraj osobno w B poleceniem
+`node <skills_root>/_shared/scripts/shared-settings.mjs documentation.<KLUCZ>`.
+
 - Wymagane:
   - `MAIN_DOC`: główny dokument projektu.
   - `MODULE_INDEX_DOC`: plik atlasu modułów do aktualizacji.
@@ -40,9 +49,9 @@ zamiennikiem pełnej dokumentacji modułów.
 - Gdy atlas modułów wymaga sprawdzenia spójności względem `MAIN_DOC` i dokumentacji modułów.
 
 ## Przepływ
-1. Otwórz `AGENTS.md` i odczytaj `docs_map`.
+1. Odczytaj zasady z `./AGENTS.md` projektu B.
 2. Odczytaj `MAIN_DOC`, `MODULE_INDEX_DOC` i `MODULE_DOCS_GLOB`.
-3. Jeśli mapy lub któregoś z wymaganych kluczy brakuje, zatrzymaj się i dopytaj użytkownika.
+3. Jeśli któregoś z wymaganych kluczy brakuje, zatrzymaj się i dopytaj użytkownika.
 4. Przeczytaj `MAIN_DOC` i `MODULE_INDEX_DOC`.
 5. Dla każdego dotkniętego modułu przeczytaj tylko odpowiedni README znaleziony przez `MODULE_DOCS_GLOB`.
 6. Jeśli `MODULE_INDEX_DOC` nie istnieje, utwórz go razem z brakującymi katalogami nadrzędnymi.

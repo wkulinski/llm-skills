@@ -1,38 +1,10 @@
 import {lstatSync} from "node:fs";
 import {isAbsolute, relative, resolve, sep} from "node:path";
-import {tmpdir} from "node:os";
-import {spawnSync} from "./file-process.mjs";
-import {fileURLToPath} from "node:url";
+import {resolveSharedSettings} from "./shared-settings.mjs";
 import {isMainModule} from "./is-main-module.mjs";
 import {resolveRepositoryRoot} from "./repo-root.mjs";
 
 export {resolveRepositoryRoot};
-
-const ENV_LOADER = fileURLToPath(new URL("./env-load.sh", import.meta.url));
-const projectCachePaths = new Map();
-// Paths are positional arguments, never interpolated into shell source. Only
-// the child loads project env; neither cwd nor env of the caller is mutated.
-// Project env files are sourced as by other env-load.sh callers, without
-// errexit/nounset, so an unrelated undefined reference does not block the cache.
-const CACHE_PATH_SCRIPT = `set +eu
-source "$1" >/dev/null || exit 1
-ensure_repo_env_loaded "$2" >/dev/null || true
-printf '%s' "\${CACHE_PATH:-var/agent/cache}"
-`;
-const MAX_DIAGNOSTIC_LENGTH = 200;
-
-function cacheResolverError(detail) {
-    const error = new Error(`Cannot resolve project CACHE_PATH through env-load.sh (${detail})`);
-    error.code = "INVALID_CACHE_PATH";
-    return error;
-}
-
-function resolverDiagnostic(result) {
-    if (result.error) { return result.error.code ?? result.error.message; }
-    const lastLine = (result.stderr ?? "").trim().split(/\r?\n/).at(-1)?.trim() ?? "";
-    const detail = result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
-    return lastLine === "" ? detail : `${detail}: ${lastLine.slice(0, MAX_DIAGNOSTIC_LENGTH)}`;
-}
 
 const persistentDirectories = {
     "task-plan": "var/agent/task-plan",
@@ -71,27 +43,6 @@ function assertDirectoryAncestors(directory, repositoryRoot) {
     }
 }
 
-function configuredCachePath(repositoryRoot) {
-    if (!projectCachePaths.has(repositoryRoot)) {
-        const env = {...process.env};
-        delete env.CACHE_PATH;
-        let result;
-        try {
-            result = spawnSync("bash", ["--noprofile", "--norc", "-c", CACHE_PATH_SCRIPT,
-                "artifact-cache-root", ENV_LOADER, repositoryRoot], {
-                cwd: repositoryRoot, env, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL",
-            });
-        } catch (error) {
-            throw cacheResolverError(`capture dir in ${tmpdir()}: ${error.code ?? error.message}`);
-        }
-        if (result.error || result.status !== 0) {
-            throw cacheResolverError(resolverDiagnostic(result));
-        }
-        projectCachePaths.set(repositoryRoot, result.stdout || "var/agent/cache");
-    }
-    return projectCachePaths.get(repositoryRoot);
-}
-
 // Build the path for an explicitly selected checkout, including a partially removed worktree.
 export function persistentAgentDirectory(name, repositoryRoot) {
     if (!Object.hasOwn(persistentDirectories, name)) {
@@ -103,16 +54,16 @@ export function persistentAgentDirectory(name, repositoryRoot) {
 // Validate the entire layout before either deletion or a durable write.
 export function assertStorageLayout({cwd = process.cwd(), cachePath} = {}) {
     const repositoryRoot = resolveRepositoryRoot(cwd);
-    const cacheRoot = resolve(repositoryRoot, cachePath ?? configuredCachePath(repositoryRoot));
+    const cacheRoot = resolve(repositoryRoot, cachePath ?? resolveSharedSettings(repositoryRoot).values["paths.cache"]);
     const persistentRoots = Object.fromEntries(Object.keys(persistentDirectories)
         .map(name => [name, persistentAgentDirectory(name, repositoryRoot)]));
     const plansRoot = resolve(repositoryRoot, "docs/plans");
     if (cacheRoot === repositoryRoot || !contains(repositoryRoot, cacheRoot)) {
-        throw storageError("CACHE_PATH must be strictly inside the consumer repository");
+        throw storageError("paths.cache must be strictly inside the consumer repository");
     }
     for (const protectedRoot of [...Object.values(persistentRoots), plansRoot]) {
         if (contains(cacheRoot, protectedRoot) || contains(protectedRoot, cacheRoot)) {
-            throw storageError(`CACHE_PATH overlaps protected storage: ${protectedRoot}`);
+            throw storageError(`paths.cache overlaps protected storage: ${protectedRoot}`);
         }
     }
     for (const directory of [cacheRoot, ...Object.values(persistentRoots), plansRoot]) {
@@ -163,7 +114,7 @@ export function resolveArtifactCacheRoot(cwd = process.cwd()) {
     try {
         return assertStorageLayout({cwd}).cacheRoot;
     } catch (error) {
-        error.code = "INVALID_CACHE_PATH";
+        error.code = "INVALID_CACHE_DIRECTORY";
         throw error;
     }
 }
@@ -184,7 +135,7 @@ export function assertArtifactPath(filePath, label, cwd = process.cwd()) {
         return candidate === "" || (!candidate.startsWith("..") && !isAbsolute(candidate));
     });
     if (!allowed) {
-        const error = new Error(`${label} must be under repository-local CACHE_PATH`);
+        const error = new Error(`${label} must be inside the project cache directory`);
         error.code = "INVALID_ARTIFACT_PATH";
         throw error;
     }
@@ -194,14 +145,14 @@ export function assertArtifactPath(filePath, label, cwd = process.cwd()) {
 if (isMainModule(import.meta.url)) {
     try {
         if (process.argv[2] === "--help" || process.argv[2] === "-h") {
-            process.stdout.write("Usage: artifact-path.mjs cache-root\nResolve repository-local cache from the consumer project's active env files.\n");
+            process.stdout.write("Usage: artifact-path.mjs cache-root\nResolve repository-local cache from consumer _shared.json and _shared.local.json.\n");
         } else if (process.argv.length === 3 && process.argv[2] === "cache-root") {
             process.stdout.write(`${resolveArtifactCacheRoot()}\n`);
         } else {
             throw new Error("Usage: artifact-path.mjs cache-root");
         }
     } catch (error) {
-        process.stderr.write(`${error.code ?? "INVALID_CACHE_PATH"}: ${error.message}\n`);
+        process.stderr.write(`${error.code ?? "INVALID_CACHE_DIRECTORY"}: ${error.message}\n`);
         process.exitCode = 1;
     }
 }

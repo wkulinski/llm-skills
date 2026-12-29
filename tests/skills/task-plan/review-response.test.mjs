@@ -233,7 +233,7 @@ describe("reviewer response construction and preflight", () => {
         fs.writeFileSync(path.join(root, "task.md"), "Review this plan.");
         const prepared = prepareJob({root, prefix: "RESPONSE", kind: "plan-review", jobId: CONTEXT.jobId,
             task: path.join(root, "task.md"), context: [path.join(root, "plan.md"), path.join(root, "request.json")]},
-        {readConfig: () => ({RESPONSE_1_HARNESS: "claude", RESPONSE_1_MODEL: "test-model", RESPONSE_1_THINKING: "high", RESPONSE_1_MODE: "auto"})});
+        {profiles: [{harness: "claude", model: "test-model", thinking: "high", mode: "auto"}]});
         const jobPath = path.join(root, prepared.job_path);
         const job = JSON.parse(fs.readFileSync(jobPath));
         const inspect = {Id: "session", Provider: "claude", Model: "test-model", Thinking: "high", Cwd: root};

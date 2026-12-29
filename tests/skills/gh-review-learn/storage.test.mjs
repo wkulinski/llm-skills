@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {afterEach, describe, expect, it} from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -44,7 +45,7 @@ describe("plain JSON learning history", () => {
     it("rejects overlapping cache before migration, durable writes or cache deletion", async () => {
         const {root, lock, target} = fixture();
         fs.writeFileSync(target, JSON.stringify(lock));
-        fs.writeFileSync(path.join(root, ".env.local"), "CACHE_PATH=review-learning\n");
+        writeSharedSettings(root, {paths: {cache: "review-learning"}});
         const before = fs.readFileSync(target);
         await expect(compactLock({cwd: root})).rejects.toThrow(/overlaps/);
         expect(fs.existsSync(path.join(root, "review-learning"))).toBe(false);

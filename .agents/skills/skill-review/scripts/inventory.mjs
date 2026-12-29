@@ -5,6 +5,7 @@ import {existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSyn
 import path from "node:path";
 
 import {isMainModule} from "../../_shared/scripts/is-main-module.mjs";
+import {documentationKeys, readSharedSettingsAtRoot} from "../../_shared/scripts/shared-settings.mjs";
 
 const INVENTORY_VERSION = 1;
 const USAGE_TRIGGER = "Użyj, gdy";
@@ -41,7 +42,6 @@ const STALE_CLAIM_PATTERNS = [
     {id: "no-commit-history", pattern: /no commit history/i},
     {id: "unconditional-start", pattern: /zawsze uruchom|bezwarunkowo|always run/i},
 ];
-const GENERATED_DOCS_MAP_KEYS = new Set(["HANDOFF_DOC", "COMMIT_MESSAGE_DIR", "CACHE_PATH"]);
 const TOKENS_PER_CHAR = 4;
 
 function sha256(value) {
@@ -1008,29 +1008,6 @@ function collectModelNameSignals({artifacts}) {
     return signals;
 }
 
-function parseDocsMapBlocks(lines) {
-    const blocks = [];
-    for (let index = 0; index < lines.length; index += 1) {
-        if (!/^\s*docs_map:\s*$/.test(lines[index])) {
-            continue;
-        }
-        const entries = [];
-        for (let next = index + 1; next < lines.length; next += 1) {
-            const line = lines[next];
-            const entry = /^\s+([A-Za-z0-9_]+):\s*(\S+)\s*$/.exec(line);
-            if (entry !== null) {
-                entries.push({key: entry[1], value: stripQuotes(entry[2]), line: next + 1});
-                continue;
-            }
-            if (line.trim() === "" || /^\S/.test(line)) {
-                break;
-            }
-        }
-        blocks.push({line: index + 1, entries});
-    }
-    return blocks;
-}
-
 function collectHeadings(lines) {
     const headings = [];
     for (let index = 0; index < lines.length; index += 1) {
@@ -1080,24 +1057,30 @@ function collectRulesSignals({file, lines, offset = 0}) {
     return signals;
 }
 
-function collectDocsMapPathSignals({root, file, blocks}) {
-    const signals = [];
-    for (const block of blocks) {
-        for (const entry of block.entries) {
-            if (GENERATED_DOCS_MAP_KEYS.has(entry.key) || entry.value.includes("*") || path.isAbsolute(entry.value)) {
-                continue;
-            }
-            if (!existsSync(path.resolve(root, entry.value))) {
-                signals.push({
-                    id: "docs-map-path-missing",
-                    severity: "info",
-                    detail: `Ścieżka ${entry.key}=${entry.value} z docs_map nie istnieje.`,
-                    evidence: `${file}:${entry.line}`,
-                });
-            }
+function collectDocsMapPathSignals({root, signals, inputs}) {
+    const {values, sources} = readSharedSettingsAtRoot(root, documentationKeys);
+    const documentation = [];
+    for (const absolutePath of new Set(Object.values(sources))) {
+        recordInput(inputs, {root, absolutePath, source: readFileSync(absolutePath, "utf8")});
+    }
+    for (const [field, value] of Object.entries(values)) {
+        const key = field.slice("documentation.".length);
+        const file = toPosix(path.relative(root, sources[field]));
+        const evidence = `${file}#${field}`;
+        documentation.push({key, evidence});
+        if (key === "HANDOFF_DOC" || value.includes("*") || path.isAbsolute(value)) {
+            continue;
+        }
+        if (!existsSync(path.resolve(root, value))) {
+            signals.push({
+                id: "docs-map-path-missing",
+                severity: "info",
+                detail: `Brak dokumentu wskazanego przez ${field}.`,
+                evidence,
+            });
         }
     }
-    return signals;
+    return documentation;
 }
 
 function collectDuplicateHeadingSignals({file, headings}) {
@@ -1378,7 +1361,6 @@ function buildCatalogRules({root, inputs, signals}) {
         const source = readFileSync(absolutePath, "utf8");
         recordInput(inputs, {root, absolutePath, source});
         const lines = splitLines(source);
-        const docsMapBlocks = parseDocsMapBlocks(lines);
         const headings = collectHeadings(lines);
         const fileEntry = {
             file: label,
@@ -1387,8 +1369,6 @@ function buildCatalogRules({root, inputs, signals}) {
             lines: lines.length,
             bytes: Buffer.byteLength(source, "utf8"),
             language: isPolishText(source) ? "pl" : "other",
-            docs_map_blocks: docsMapBlocks.length,
-            docs_map: docsMapBlocks,
             headings,
         };
         if (label === "README.md") {
@@ -1406,21 +1386,13 @@ function buildCatalogRules({root, inputs, signals}) {
         } else {
             signals.push(...collectRulesSignals({file: label, lines}));
             signals.push(...collectDuplicateHeadingSignals({file: label, headings}));
-            signals.push(...collectDocsMapPathSignals({root, file: label, blocks: docsMapBlocks}));
-            if (docsMapBlocks.length > 1) {
-                signals.push({
-                    id: "duplicate-docs-map",
-                    severity: "major",
-                    detail: `Blok docs_map występuje ${docsMapBlocks.length} razy; kanoniczny blok jest tylko jeden.`,
-                    evidence: `${label}:${docsMapBlocks[1].line}`,
-                });
-            }
             textArtifacts.push({file: label, lines});
             duplicateArtifacts.push({file: label, lines});
         }
         rulesFiles.push(fileEntry);
     }
-    return {rulesFiles, textArtifacts, duplicateArtifacts};
+    const documentation = collectDocsMapPathSignals({root, signals, inputs});
+    return {rulesFiles, documentation, textArtifacts, duplicateArtifacts};
 }
 
 function collectIndexSignals({index, skillDirs}) {
@@ -1746,7 +1718,7 @@ function buildCatalogReport({root, runMode, previousPath = null, reviewPath = nu
             },
             index,
             routing_policy: routing,
-            rules: {files: rulesFiles},
+            rules: {files: rulesFiles, documentation: rules.documentation},
             shared_files_graph: {
                 files: sharedFiles,
                 unreferenced_by_shared_files: sharedFiles.filter((file) => !referencedBy.has(file)),

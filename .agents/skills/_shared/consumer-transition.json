@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "mappings": {
+        "env:SKILLS_STACK_PROFILE": {"file": "_shared.json", "operation": "runtime", "key": "project.stackProfile"},
+        "env:CQRS_MONOLITH_STANDARD_OVERRIDES": {"file": "_shared.json", "operation": "runtime", "key": "project.standards.cqrsMonolith"},
+        "env:BIN_PATH": {"file": "_shared.json", "operation": "runtime", "key": "tools.binPath"},
+        "env:CACHE_PATH": {"file": "_shared.json", "operation": "runtime", "key": "paths.cache"},
+        "docs:MAIN_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.MAIN_DOC"},
+        "docs:AGENT_RULES_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.AGENT_RULES_DOC"},
+        "docs:MODULE_INDEX_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.MODULE_INDEX_DOC"},
+        "docs:MODULE_DOCS_GLOB": {"file": "_shared.json", "operation": "runtime", "key": "documentation.MODULE_DOCS_GLOB"},
+        "docs:SKILLS_INDEX_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.SKILLS_INDEX_DOC"},
+        "docs:HANDOFF_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.HANDOFF_DOC"},
+        "docs:TESTS_README": {"file": "_shared.json", "operation": "runtime", "key": "documentation.TESTS_README"},
+        "docs:QUALITY_PROCEDURES_DOC": {"file": "_shared.json", "operation": "runtime", "key": "documentation.QUALITY_PROCEDURES_DOC"},
+        "docs:COMMIT_MESSAGE_DIR": {"file": "_shared.json", "operation": "runtime", "key": "paths.commitMessageDir"}
+    }
+}

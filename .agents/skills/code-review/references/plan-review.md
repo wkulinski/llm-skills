@@ -75,7 +75,7 @@ or dependencies, public behavior, or acceptance criteria. For each such claim:
   and the conclusion, or the exact missing evidence and its consequence.
 
 Check boundary choices even when they appear only in WP scope or acceptance
-criteria. Independently follow the consumer's `docs_map` through the module
+criteria. Independently follow the consumer's effective `documentation` fields in shared JSON settings (local overrides per field) through the module
 index and overview to relevant decisions, including those the author omitted.
 Compare the proposed design with the owner code and current consumers. If the
 boundary is unclear, sources disagree or an operation was removed or narrowed,

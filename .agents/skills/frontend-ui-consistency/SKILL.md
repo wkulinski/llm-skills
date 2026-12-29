@@ -15,6 +15,13 @@ shared_files:
   - _shared/references/playwright-cli-verification.md
   - _shared/references/symfony-ux-twig-components.md
   - _shared/references/symfony-ux-live-components.md
+  - _shared/scripts/env-load.sh
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/is-main-module.mjs
+  - _shared/scripts/repo-root.mjs
   - _shared/scripts/playwright-preflight.sh
   - _shared/scripts/playwright-access-prepare.sh
   - _shared/scripts/playwright-auth-bootstrap.sh
@@ -104,7 +111,7 @@ raportuje `browser-unavailable` (brak automatycznego fallbacku logowania).
 
 Zarówno `infrastructure preflight`, jak i `application checkpoint` rozwiązują CLI
 przez ten sam `resolve_tool_cmd` (`env-load.sh`) w osobnych procesach; bezpośrednie
-`playwright-cli` jest niedozwolone, bo konfiguracja `BIN_PATH`-only działa tylko
+`playwright-cli` jest niedozwolone, bo konfiguracja z pośrednikiem w `tools.binPath` działa tylko
 przez resolved command. `infrastructure preflight` ma własną unikalną sesję i
 helper sam ją zamyka. `application checkpoint` zawsze używa **separate unique session**,
 której nie dzieli z preflightem ani innym procesem. Własną sesję aplikacji otwórz najpierw

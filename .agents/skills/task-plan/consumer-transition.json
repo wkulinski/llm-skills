@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "mappings": {
+        "env:PLAN_REVIEW_1_HARNESS": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_1_MODEL": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_1_THINKING": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_1_MODE": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_2_HARNESS": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_2_MODEL": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_2_THINKING": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_2_MODE": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_3_HARNESS": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_3_MODEL": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_3_THINKING": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_3_MODE": {"file": "task-plan.json", "operation": "review", "key": "review.profiles"},
+        "env:PLAN_REVIEW_TIMEOUT_SECONDS": {"file": "task-plan.json", "operation": "review", "key": "review.timeoutSeconds"}
+    }
+}

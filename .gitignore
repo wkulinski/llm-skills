@@ -17,6 +17,7 @@ yarn-error.log
 docs/HANDOFF.md
 default-reviewers.txt
 .agents/project_path.txt
+.agents/config/*.local.json
 
 /docs/drafts/
 /docs/migrations/

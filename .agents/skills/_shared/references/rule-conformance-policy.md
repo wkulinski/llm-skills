@@ -25,7 +25,7 @@ warstwa, moduł, typ pliku, przepływ albo warunek aktywacji.
 
 ## 3. Aktywne źródła i pierwszeństwo
 Aktywne źródła ustalasz z: instrukcji repozytorium i wskazanych przez nie
-dokumentów zasad (np. `docs_map.AGENT_RULES_DOC`), referencji wspólnych,
+dokumentów zasad (np. `documentation.AGENT_RULES_DOC`), referencji wspólnych,
 instrukcji path-specific oraz profili warunkowych.
 - Dokumentacja modułów i kontrakty (np. `MODULE_DOCS_GLOB`) nie są źródłem reguł.
   Są źródłem oczekiwanego zachowania i miejscem uzasadnienia wyjątku

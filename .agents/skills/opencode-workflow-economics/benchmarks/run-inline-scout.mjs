@@ -21,7 +21,7 @@ export async function prepareInlineManifest(options) {
             throw new Error("Benchmark manifest changed between arms");
         }
         const result = verifyContextManifest(template, options.repoDir);
-        if (!result.valid || template.version !== 2) {
+        if (!result.valid) {
             throw new Error(`Expected verified v2 benchmark manifest: ${result.errors.join("; ")}`);
         }
         return {manifest: template, manifestPath: input};

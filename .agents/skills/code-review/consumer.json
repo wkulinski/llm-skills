@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "paths.cache",
+            "tools.binPath",
+            "project.stackProfile",
+            "project.standards.cqrsMonolith"
+        ]
+    }
+}

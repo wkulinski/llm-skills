@@ -1,3 +1,4 @@
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import {existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -100,12 +101,13 @@ describe("agent-cache-clear", () => {
     it("rejects invalid layouts for durable writes too", () => {
         const cwd = mkdtempSync(path.join(os.tmpdir(), "durable-layout-"));
         try {
-            writeFileSync(path.join(cwd, ".env"), "CACHE_PATH=var/agent\n");
+            writeSharedSettings(cwd, {paths: {cache: "var/agent"}});
+            expect(() => runAgentCacheClear({cwd})).toThrow(/overlaps/);
             expect(() => resolvePersistentAgentRoot("task-plan", cwd)).toThrow(/overlaps/);
-            expect(readdirSync(cwd)).toEqual([".env"]);
+            expect(readdirSync(cwd)).toEqual([".agents"]);
             const safeRoot = path.join(cwd, "safe-project");
             mkdirSync(path.join(safeRoot, "var/agent"), {recursive: true});
-            writeFileSync(path.join(safeRoot, ".env"), "CACHE_PATH=cache\n");
+            writeSharedSettings(safeRoot, {paths: {cache: "cache"}});
             mkdirSync(path.join(safeRoot, "target"));
             symlinkSync(path.join(safeRoot, "target"), path.join(safeRoot, "var/agent/task-plan"));
             expect(() => resolvePersistentAgentRoot("task-plan", safeRoot)).toThrow(/symlinks/);
@@ -119,7 +121,16 @@ describe("agent-cache-clear", () => {
     it("clears the cache configured by the consumer project without an explicit argument", () => {
         const cwd = mkdtempSync(path.join(os.tmpdir(), "project-clear-"));
         try {
-            writeFileSync(path.join(cwd, ".env"), "CACHE_PATH=project-cache\n");
+            writeSharedSettings(cwd, {paths: {cache: "project-cache"}});
+            for (const owner of ["task-plan", "plan-execute", "code-implement"]) {
+                const state = path.join(cwd, "var/agent", owner);
+                mkdirSync(state, {recursive: true});
+                writeFileSync(path.join(state, "keep"), owner);
+                writeSharedSettings(cwd, {paths: {cache: state}}, true);
+                expect(() => runAgentCacheClear({cwd})).toThrow(/overlaps/);
+                expect(readFileSync(path.join(state, "keep"), "utf8")).toBe(owner);
+            }
+            rmSync(path.join(cwd, ".agents/config/_shared.local.json"));
             mkdirSync(path.join(cwd, "project-cache"));
             writeFileSync(path.join(cwd, "project-cache/disposable"), "remove");
             expect(runAgentCacheClear({cwd}).stdout).toContain("project-cache (cleared)");

@@ -1,7 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { record } from "./util.mjs";
-
-export const REMOVED_CONFIG_FIELDS = Object.freeze(["shell_rules", "diagnostics", "reporting"]);
+import {flatten} from "../../../_shared/scripts/consumer-config.mjs";
 
 export const DEFAULT_CONFIG = {
     version: 1,
@@ -90,140 +88,68 @@ export const DEFAULT_CONFIG = {
         },
     },
 };
-export function findRemovedConfigFields(input) {
-    const source = record(input);
-    return REMOVED_CONFIG_FIELDS.filter((field) => Object.hasOwn(source, field));
-}
 
-function mergeConfig(input) {
-    const source = record(input);
-    const opencode = record(source.opencode);
-    const collection = record(source.collection);
-    const privacy = record(source.privacy);
-    const mappings = record(source.tool_mappings);
-    const shellRules = DEFAULT_CONFIG.shell_rules;
-    const families = Array.isArray(source.hybrid_families) ? source.hybrid_families : [];
-    const reporting = {};
-    const brief = record(reporting.brief);
-    const diagnostics = {};
-    const fingerprints = record(diagnostics.fingerprints);
-    const patterns = record(diagnostics.patterns);
-    const delegationOverlap = record(diagnostics.delegation_overlap);
-    const toolMappings = { ...DEFAULT_CONFIG.tool_mappings };
-    for (const [key, value] of Object.entries(mappings)) {
-        if (["search", "read", "write", "shell", "delegation", "skill", "web", "version_control", "other"].includes(String(value))) {
-            toolMappings[key] = value;
+const toolCategories = ["search", "read", "write", "shell", "delegation", "skill", "web", "version_control", "other"];
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const nonempty = value => typeof value === "string" && value.trim() !== "";
+const strings = value => Array.isArray(value) && value.every(item => typeof item === "string");
+
+export function settings(file) {
+    if (file.endsWith(".pricing.json")) {
+        return {fields: {
+            version: {required: true, accept: value => value === 1},
+            currency: {required: true, accept: nonempty},
+            metadata: {accept: object},
+            models: {required: true, accept(models) {
+                validatePricing({version: 1, currency: "USD", models}, file);
+                return true;
+            }},
+        }};
+    }
+    const fields = {
+        version: {accept: value => value === 1},
+        reportsPath: {accept: nonempty, argument: true, omitEmptyLegacy: true, separateLegacySource: true},
+        tool_mappings: {accept: value => object(value) && Object.values(value).every(item => toolCategories.includes(item))},
+        hybrid_families: {accept: value => Array.isArray(value) && value.every(item => object(item)
+            && typeof item.name === "string" && (item.primary_agents === undefined || strings(item.primary_agents))
+            && (item.fallback_agents === undefined || strings(item.fallback_agents)))},
+    };
+    for (const section of ["privacy", "opencode", "collection"]) {
+        for (const [name, defaultValue] of Object.entries(DEFAULT_CONFIG[section])) {
+            fields[`${section}.${name}`] = {accept(value) {
+                if (name === "content_mode") { return ["metadata", "compact", "full"].includes(value); }
+                if (typeof defaultValue === "boolean") { return typeof value === "boolean"; }
+                if (typeof defaultValue === "string") { return typeof value === "string"; }
+                return Number.isSafeInteger(value) && value >= (name === "request_retry_count" ? 0 : 1);
+            }};
         }
     }
-    return {
-        version: 1,
-        opencode: {
-            base_url: typeof opencode.base_url === "string" ? opencode.base_url : DEFAULT_CONFIG.opencode.base_url,
-            directory: typeof opencode.directory === "string" ? opencode.directory : DEFAULT_CONFIG.opencode.directory,
-            request_timeout_ms: positiveInt(opencode.request_timeout_ms, DEFAULT_CONFIG.opencode.request_timeout_ms),
-            startup_timeout_ms: positiveInt(opencode.startup_timeout_ms, DEFAULT_CONFIG.opencode.startup_timeout_ms),
-            readiness_probe_timeout_ms: positiveInt(opencode.readiness_probe_timeout_ms, DEFAULT_CONFIG.opencode.readiness_probe_timeout_ms),
-            request_retry_count: nonNegativeInt(opencode.request_retry_count, DEFAULT_CONFIG.opencode.request_retry_count),
-            request_retry_delay_ms: positiveInt(opencode.request_retry_delay_ms, DEFAULT_CONFIG.opencode.request_retry_delay_ms),
-        },
-        collection: {
-            content_mode: ["metadata", "compact", "full"].includes(String(collection.content_mode))
-                ? collection.content_mode
-                : DEFAULT_CONFIG.collection.content_mode,
-            compact_text_chars: positiveInt(collection.compact_text_chars, DEFAULT_CONFIG.collection.compact_text_chars),
-            full_text_chars: positiveInt(collection.full_text_chars, DEFAULT_CONFIG.collection.full_text_chars),
-            max_sessions: positiveInt(collection.max_sessions, DEFAULT_CONFIG.collection.max_sessions),
-            concurrency: positiveInt(collection.concurrency, DEFAULT_CONFIG.collection.concurrency),
-        },
-        privacy: {
-            include_user_text: booleanValue(privacy.include_user_text, DEFAULT_CONFIG.privacy.include_user_text),
-            include_assistant_final_text: booleanValue(privacy.include_assistant_final_text, DEFAULT_CONFIG.privacy.include_assistant_final_text),
-            include_task_prompt: booleanValue(privacy.include_task_prompt, DEFAULT_CONFIG.privacy.include_task_prompt),
-            include_paths: booleanValue(privacy.include_paths, DEFAULT_CONFIG.privacy.include_paths),
-            include_search_queries: booleanValue(privacy.include_search_queries, DEFAULT_CONFIG.privacy.include_search_queries),
-            include_titles: booleanValue(privacy.include_titles, DEFAULT_CONFIG.privacy.include_titles),
-        },
-        reporting: {
-            brief: {
-                max_bytes: positiveInt(brief.max_bytes, DEFAULT_CONFIG.reporting.brief.max_bytes),
-                max_patterns: positiveInt(brief.max_patterns, DEFAULT_CONFIG.reporting.brief.max_patterns),
-                max_overlap_diagnostics: positiveInt(brief.max_overlap_diagnostics, DEFAULT_CONFIG.reporting.brief.max_overlap_diagnostics),
-                max_subagents: positiveInt(brief.max_subagents, DEFAULT_CONFIG.reporting.brief.max_subagents),
-                max_warnings: positiveInt(brief.max_warnings, DEFAULT_CONFIG.reporting.brief.max_warnings),
-                max_examples_per_pattern: positiveInt(brief.max_examples_per_pattern, DEFAULT_CONFIG.reporting.brief.max_examples_per_pattern),
-                hints_per_example: Math.min(positiveInt(brief.hints_per_example, DEFAULT_CONFIG.reporting.brief.hints_per_example), 2),
-            },
-        },
-        tool_mappings: toolMappings,
-        shell_rules: shellRules.flatMap((item) => {
-            const entry = record(item);
-            return typeof entry.category === "string" && typeof entry.pattern === "string"
-                ? [{ category: entry.category, pattern: entry.pattern }]
-                : [];
-        }),
-        hybrid_families: families.flatMap((item) => {
-            const entry = record(item);
-            if (typeof entry.name !== "string")
-            { return []; }
-            return [{
-                name: entry.name,
-                primary_agents: stringArray(entry.primary_agents),
-                fallback_agents: stringArray(entry.fallback_agents),
-            }];
-        }),
-        diagnostics: {
-            fingerprints: {
-                step_count_maxima: positiveIntArray(fingerprints.step_count_maxima, DEFAULT_CONFIG.diagnostics.fingerprints.step_count_maxima),
-                tool_call_count_maxima: positiveIntArray(fingerprints.tool_call_count_maxima, DEFAULT_CONFIG.diagnostics.fingerprints.tool_call_count_maxima),
-                output_byte_maxima: positiveIntArray(fingerprints.output_byte_maxima, DEFAULT_CONFIG.diagnostics.fingerprints.output_byte_maxima),
-                include_neighbor_activities: booleanValue(fingerprints.include_neighbor_activities, DEFAULT_CONFIG.diagnostics.fingerprints.include_neighbor_activities),
-            },
-            patterns: {
-                min_occurrences: positiveInt(patterns.min_occurrences, DEFAULT_CONFIG.diagnostics.patterns.min_occurrences),
-                max_examples: positiveInt(patterns.max_examples, DEFAULT_CONFIG.diagnostics.patterns.max_examples),
-                max_groups: positiveInt(patterns.max_groups, DEFAULT_CONFIG.diagnostics.patterns.max_groups),
-            },
-            delegation_overlap: {
-                max_parent_steps: positiveInt(delegationOverlap.max_parent_steps, DEFAULT_CONFIG.diagnostics.delegation_overlap.max_parent_steps),
-                max_parent_spans: positiveInt(delegationOverlap.max_parent_spans, DEFAULT_CONFIG.diagnostics.delegation_overlap.max_parent_spans),
-                max_elapsed_ms: positiveInt(delegationOverlap.max_elapsed_ms, DEFAULT_CONFIG.diagnostics.delegation_overlap.max_elapsed_ms),
-                structural_jaccard_threshold: boundedNumber(delegationOverlap.structural_jaccard_threshold, DEFAULT_CONFIG.diagnostics.delegation_overlap.structural_jaccard_threshold),
-                structural_sequence_threshold: boundedNumber(delegationOverlap.structural_sequence_threshold, DEFAULT_CONFIG.diagnostics.delegation_overlap.structural_sequence_threshold),
-            },
-        },
-    };
+    return {fields};
 }
-function stringArray(value) {
-    return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+
+// Only public settings may override defaults. Internal report data belongs to each run.
+export function runtimeConfig(input, file = "opencode-workflow-economics.json") {
+    flatten(input, settings("opencode-workflow-economics.json").fields, file);
+    const config = structuredClone(DEFAULT_CONFIG);
+    for (const section of ["opencode", "collection", "privacy", "tool_mappings"]) {
+        config[section] = {...config[section], ...input[section]};
+    }
+    config.hybrid_families = (input.hybrid_families ?? []).map(family => ({
+        name: family.name,
+        primary_agents: [...(family.primary_agents ?? [])],
+        fallback_agents: [...(family.fallback_agents ?? [])],
+    }));
+    return config;
 }
-function positiveIntArray(value, fallback) {
-    if (!Array.isArray(value))
-    { return [...fallback]; }
-    const result = [...new Set(value.filter((item) => typeof item === "number" && Number.isSafeInteger(item) && item > 0))].sort((a, b) => a - b);
-    return result.length > 0 ? result : [...fallback];
-}
-function boundedNumber(value, fallback) {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
-}
-function positiveInt(value, fallback) {
-    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
-}
-function nonNegativeInt(value, fallback) {
-    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
-}
-function booleanValue(value, fallback) {
-    return typeof value === "boolean" ? value : fallback;
-}
-export async function loadConfig(path, {onWarning} = {}) {
+
+export async function loadConfig(path) {
     try {
         const parsed = JSON.parse(await readFile(path, "utf8"));
-        const removedFields = findRemovedConfigFields(parsed);
-        if (removedFields.length > 0) { onWarning?.(`Ignored removed internal fields: ${removedFields.join(", ")}. Runtime defaults are used.`); }
-        return mergeConfig(parsed);
+        return runtimeConfig(parsed, path);
     }
     catch (error) {
         if (error.code === "ENOENT")
-        { return DEFAULT_CONFIG; }
+        { return structuredClone(DEFAULT_CONFIG); }
         throw error;
     }
 }

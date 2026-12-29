@@ -35,7 +35,7 @@ checklisty pojedynczych targetów: każdy obszar raportu oceniaj właściwą sek
    checklista nie rozstrzygają przypadku, zgłoś `standard-gap` w formacie z
    `standard-gap.md`; nie rozstrzygaj luki samodzielnie i nie zmieniaj standardu.
 5. **Read-only.** Audyt nie edytuje repozytorium; raport i sekcja `review` żyją
-   wyłącznie w `CACHE_PATH`. Poprawki wymagają decyzji użytkownika i planu.
+   wyłącznie w `<CACHE_PATH>`. Poprawki wymagają decyzji użytkownika i planu.
 
 ## Obszary raportu
 
@@ -44,7 +44,7 @@ checklisty pojedynczych targetów: każdy obszar raportu oceniaj właściwą sek
 | `metrics.skills` | kompletność indeksu, triggery opisów, budżet opisów (metryka bez progu), duplikaty bloków, deklaracje `shared_files` |
 | `metrics.shared_files_graph` | brakujące i między-skillowe deklaracje; plik współdzielony bez odwołania; zależności `.mjs` bez deklaracji (`metrics.mjs_dependencies`) |
 | `metrics.agents` + `metrics.agent_config` | plik bez wpisu w `opencode.jsonc`, wpis bez pliku (osierocony klucz), brak delegującego skilla, frontmatter bez `model`/`variant`/`thinking` |
-| `metrics.rules` | duplikaty bloków i nagłówków, spójność `docs_map` ze ścieżkami, reguły runtime poza `.agents/skills/**`, nieaktualne lub bezwarunkowe zdania |
+| `metrics.rules` | duplikaty bloków i nagłówków, źródło każdego pola `documentation` w badanym projekcie po lokalnych nadpisaniach (bez wartości prywatnych), sygnał `docs-map-path-missing` dla brakujących ścieżek względnych z pominięciem `HANDOFF_DOC`, wzorców z gwiazdką i ścieżek absolutnych, reguły runtime poza `.agents/skills/**`, nieaktualne lub bezwarunkowe zdania |
 | `metrics.index` + `metrics.routing_policy` | triangulacja: polityka routingu ↔ opisy/triggery ↔ `docs/SKILLS.md` ↔ katalog na dysku |
 | `metrics.language` | języki artefaktów; opis agenta jest metryką monitorowaną bez twardego progu |
 | `metrics.model_names` | nazwy modeli w tekście normatywnym; odróżnij przypięcie od przykładu porównania i oceń intencję na podstawie kontekstu |

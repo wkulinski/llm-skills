@@ -36,8 +36,8 @@ Commands:
   dependency-invalidate <step>
 
 The caller defaults to the nearest Git root. The managing checkout is inferred
-from Git's common directory and supplies .agents/config/multienv.json by default.
-Relative --config paths are resolved from the caller. --help works outside Git.
+from Git's common directory and reads .agents/config/multienv.json and optional multienv.local.json.
+Explicit --config replaces both files and is relative to the calling directory. --help works outside Git.
 `;
 
 const COMMANDS = {
@@ -153,13 +153,13 @@ export async function main(args = process.argv.slice(2)) {
         if (options.managementRoot && realpathSync(path.resolve(options.managementRoot)) !== managementRoot) {
             throw new Error("Caller worktree does not belong to the supplied managing checkout.");
         }
-        const configFile = options.config ? path.resolve(callerRoot, options.config) : path.join(managementRoot, ".agents/config/multienv.json");
+        const configFile = options.config ? path.resolve(options.config) : undefined;
         if (command === "init-config") {
-            output(initConfiguration(configFile, new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
+            output(initConfiguration(configFile ?? path.join(managementRoot, ".agents/config/multienv.json"), new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
         const configuration = await loadCliConfiguration(configFile, managementRoot, options.launcherName);
-        const engine = createEngine(configuration, {managementRoot, callerRoot, configFile});
+        const engine = createEngine(configuration, {managementRoot, callerRoot, configFile: configFile ?? null});
         installSignalHandlers();
         if (command === "compose") {
             const {env, ci, ...selection} = flags;

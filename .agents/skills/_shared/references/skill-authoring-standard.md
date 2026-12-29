@@ -137,31 +137,32 @@ referencji.
 
 ### 10. Kontrakt konfiguracji konsumenta
 
-Wymiar dotyczy skilli, które wymagają w projekcie konsumenta pliku
-konfiguracyjnego, oraz dostarczanych z nimi szablonów, przykładów i instrukcji
-migracji. Ocenia kontrakt widziany przez autora konfiguracji; poprawność kodu
-walidatora i silnika pozostaje w `$code-review`.
+W nowym formacie każdy skill dostarcza obok `SKILL.md` deklarację `consumer.json`. Poniższy przykład opisuje skill bez własnego pliku. Operacja `run` potrzebuje wspólnego klucza `paths.cache`, a skill wymaga instalacji `context-refresh`.
 
-- Minimalny manifest działa: dokumentacja pokazuje najmniejszą poprawną
-  konfigurację podstawowego użycia, a polecenie inicjalizacji albo szablon
-  tworzy właśnie ją.
-- Pole wymagane ma konsumenta w działaniu skilla. Pole potrzebne wyłącznie
-  kontroli konfiguracji jest opcjonalne. Pole bez efektu schemat odrzuca albo
-  dokumentacja nazywa jego zakres, np. „tylko DEV” lub „pole przestarzałe”.
-- Wartości domyślne mają jedno źródło. Dokumentacja je nazywa, a szablony,
-  przykłady i instrukcje migracji ich nie powtarzają. Pole równe domyślnemu
-  zostaje tylko z podanym powodem, np. zgodnością z istniejącymi zasobami.
-- Ten sam blok powtórzony w kilku wpisach albo wartość wyprowadzalna z innego
-  pola to koszt utrzymania w rozumieniu wymiaru 8. Kontrakt daje sposób jej
-  uniknięcia albo raport zgłasza ją jako dług.
-- Ograniczenia obiecane w dokumentacji schematu, np. zakresy wartości, wymagane
-  polecenia i zależności między polami, egzekwuje walidator albo kontrola
-  konfiguracji. Brak egzekwowania ocenia się według wymiaru 6.
-- Instrukcja migracji projektu konsumenta podaje sprawdzalny punkt odniesienia:
-  commit albo polecenie odtwarzające stan wyjściowy. Jej konfiguracja
-  przechodzi walidator bieżącej wersji skilla, a wskazane pliki, usługi i
-  gałęzie istnieją w repozytorium docelowym albo instrukcja każe je utworzyć.
-  Zalecane obejście jest wykonalne w modelu działania silnika.
+```json
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {"run": ["paths.cache"]},
+    "dependencies": {"required": ["context-refresh"]}
+}
+```
+
+- Pominięte wymagania wspólne i zależności są puste. Dla zależności warunkowej podaj np. `"conditional": {"run": ["qa-run"]}` w `dependencies`. Wskaż walidator właściciela, który oceni warunek dla tej operacji.
+- Własne pliki opisz w `files`. Użyj nazwy `<skill-name>.json` lub `<skill-name>.<domain>.json`, szablonu `templates/<skill-name>.dist.json` i opcjonalnego schematu `schemas/<skill-name>.schema.json`. Zachowaj domenę w nazwach zasobów. Nazwa pliku lokalnego wynika z nazwy projektowej.
+- Podaj walidator i wymagania według operacji. Ustaw `ownConfig` na `required`, gdy choć jedna operacja wymaga pliku, albo `optional`, gdy wszystkie użycia są opcjonalne.
+- Przy wspólnych ustawieniach dołącz przez `shared_files` deklarację `_shared/consumer.json`, jej zasoby, moduł odczytu i ich zależności. Wspólny właściciel określa wartości domyślne i walidację dla obu warstw.
+
+Zobacz [przykład autora](../../../../docs/DEVELOPMENT.md#declaring-consumer-requirements) i [uzasadnienie podziału odpowiedzialności](../../../../docs/decisions/skill-configuration.md).
+
+Dalsze kryteria dotyczą skilli, które wymagają w projekcie konsumenta pliku konfiguracyjnego, oraz dostarczanych z nimi szablonów, przykładów i instrukcji migracji. Oceniają kontrakt widziany przez autora konfiguracji. Poprawność kodu walidatora i silnika pozostaje w `$code-review`.
+
+- Minimalny manifest działa: dokumentacja pokazuje najmniejszą poprawną konfigurację podstawowego użycia, a polecenie inicjalizacji albo szablon tworzy właśnie ją.
+- Pole wymagane ma konsumenta w działaniu skilla. Pole potrzebne wyłącznie kontroli konfiguracji jest opcjonalne. Pole bez efektu schemat odrzuca albo dokumentacja nazywa jego zakres, np. „tylko DEV” lub „pole przestarzałe”.
+- Wartości domyślne mają jedno źródło. Dokumentacja je nazywa, a szablony, przykłady i instrukcje migracji ich nie powtarzają. Pole równe domyślnemu zostaje tylko z podanym powodem, np. zgodnością z istniejącymi zasobami.
+- Ten sam blok powtórzony w kilku wpisach albo wartość wyprowadzalna z innego pola to koszt utrzymania w rozumieniu wymiaru 8. Kontrakt daje sposób jej uniknięcia albo raport zgłasza ją jako dług.
+- Ograniczenia obiecane w dokumentacji schematu, np. zakresy wartości, wymagane polecenia i zależności między polami, egzekwuje walidator albo kontrola konfiguracji. Brak egzekwowania ocenia się według wymiaru 6.
+- Instrukcja migracji projektu konsumenta podaje sprawdzalny punkt odniesienia: commit albo polecenie odtwarzające stan wyjściowy. Jej konfiguracja przechodzi walidator bieżącej wersji skilla, a wskazane pliki, usługi i gałęzie istnieją w repozytorium docelowym albo instrukcja każe je utworzyć. Zalecane obejście jest wykonalne w modelu działania silnika.
 
 ## Agent instructions (`.opencode/agents/*.md`)
 
@@ -188,8 +189,8 @@ dokumentacja domenowa (np. `docs/**`) pozostaje w `$docs-sync`.
 
 - Aktualność: dokument nie zawiera zdań nieprawdziwych dla bieżącego stanu repo
   ani historii, która przestała obowiązywać.
-- Brak duplikatów: kluczowe bloki (np. mapa dokumentacji) występują raz.
-- Spójność z `docs_map`: odwołania i ścieżki odpowiadają zadeklarowanej mapie.
+- Brak duplikatów: kluczowe bloki instrukcji występują raz.
+- Sprawdź odwołania względem pól `documentation` po lokalnych nadpisaniach.
 - Przenośność: reguły runtime konsumentów żyją w `.agents/skills/**`, a
   `AGENTS.md` trzyma wyłącznie wskazania lokalne dla danego repo.
 - Jasność entrypointu: procedura startu, warunkowy refresh kontekstu i rola

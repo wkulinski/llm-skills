@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "tools.binPath",
+            "project.stackProfile",
+            "project.standards.cqrsMonolith",
+            "documentation.AGENT_RULES_DOC",
+            "documentation.MAIN_DOC",
+            "documentation.MODULE_DOCS_GLOB",
+            "documentation.QUALITY_PROCEDURES_DOC",
+            "documentation.SKILLS_INDEX_DOC"
+        ]
+    }
+}

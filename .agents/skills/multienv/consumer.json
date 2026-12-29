@@ -1,0 +1,21 @@
+{
+    "version": 1,
+    "ownConfig": "required",
+    "validator": "scripts/settings.mjs",
+    "files": [
+        {
+            "name": "multienv.json",
+            "template": "templates/multienv.dist.json",
+            "operations": {
+                "run": "required",
+                "init": "optional"
+            }
+        }
+    ],
+    "shared": {
+        "run": [
+            "paths.cache",
+            "tools.binPath"
+        ]
+    }
+}

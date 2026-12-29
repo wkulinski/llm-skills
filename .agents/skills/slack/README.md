@@ -21,7 +21,7 @@ dodania uprawnienia `files:write` oraz nowej komendy uploadu.
 - Node.js 22+.
 - Oficjalny program `slack` w `PATH` lub `~/.local/bin/slack`.
 - Token użytkownika `xoxp-` w `<consumer>/.slack/user-token` z prawami `600`.
-- `<consumer>/.slack/config.json` — może być pustym obiektem `{}`.
+- `<consumer>/.agents/config/slack.json` lub `slack.local.json` w tym samym katalogu. Wystarczy `{}`.
 - Dostęp Slack CLI do wybranego workspace'u i konta.
 
 Po każdej zmianie uprawnień aplikacji trzeba ponownie zainstalować aplikację
@@ -123,7 +123,7 @@ node <skill_dir>/scripts/slack.mjs find "git-hub" --remove
 ```
 
 `--add` wymaga jednego dokładnego dopasowania, odrzuca kanały archiwalne i
-dopisuje ID do `channels` w `.slack/config.json`. `--alias` dodatkowo tworzy
+dopisuje ID do `channels` w [wybranym pliku konfiguracji](references/configuration.md). `--alias` dodatkowo tworzy
 alias. `--remove` usuwa ID z `channels` oraz aliasy wskazujące na ten kanał;
 jest idempotentne. Zapis jest atomowy, zachowuje pozostałe pola i ustawia prawa
 `600`. `find` nie dołącza do kanału i nie tworzy kanałów. Nie potrzebuje nowych

@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "ownConfig": "none",
+    "shared": {
+        "run": [
+            "tools.binPath",
+            "documentation.MAIN_DOC",
+            "documentation.MODULE_DOCS_GLOB",
+            "documentation.MODULE_INDEX_DOC"
+        ]
+    }
+}

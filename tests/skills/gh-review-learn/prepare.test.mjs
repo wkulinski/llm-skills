@@ -1,4 +1,5 @@
 import {afterEach, describe, expect, it} from "vitest";
+import {writeSharedSettings} from "../../helpers/shared-settings.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,7 +20,8 @@ function fixture() {
     git(["init", "-b", "main"]); git(["config", "user.email", "test@example.test"]); git(["config", "user.name", "Test"]);
     git(["remote", "add", "origin", "git@github.com:example/project.git"]);
     fs.writeFileSync(path.join(root, "code.mjs"), "before\n");
-    fs.writeFileSync(path.join(root, "AGENTS.md"), "docs_map:\n  MAIN_DOC: README.md\n");
+    fs.writeFileSync(path.join(root, "AGENTS.md"), "Read project settings.\n");
+    writeSharedSettings(root, {documentation: {MAIN_DOC: "README.md"}});
     fs.writeFileSync(path.join(root, "README.md"), "Rules\n");
     fs.writeFileSync(path.join(root, ".gitignore"), "var/\n.env.local\n");
     git(["add", "."]); git(["commit", "-m", "base"]); const base = git(["rev-parse", "HEAD"]);

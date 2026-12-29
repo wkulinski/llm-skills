@@ -10,6 +10,12 @@ shared_files:
   - gh-issues-triage/references/classification.md
   - gh-issues-triage/references/packages.md
   - gh-issues-triage/references/refresh.md
+  - _shared/consumer.json
+  - _shared/templates/_shared.dist.json
+  - _shared/scripts/shared-settings.mjs
+  - _shared/scripts/consumer-config.mjs
+  - _shared/scripts/repo-root.mjs
+  - _shared/scripts/is-main-module.mjs
 ---
 
 # $gh-issues-triage
