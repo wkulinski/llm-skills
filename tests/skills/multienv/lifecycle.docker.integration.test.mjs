@@ -296,6 +296,30 @@ export async function start({compose}) { await compose(["up", "-d", "--wait"]); 
         await f.ok("destroy", "7");
     });
 
+    slowDockerTest("runs DEV and TEST from both configuration layers of a selected checkout", async () => {
+        const f = await fixture();
+        const adapter = path.join(f.root, "adapter-checkout"), local = ".agents/config/multienv.local.json";
+        write(path.join(f.root, ".git/info/exclude"), "/adapter-checkout/\n.agents/config/*.local.json\n");
+        await f.git("worktree", "add", "-q", "--detach", adapter);
+        const {base} = f.config.ports;
+        write(path.join(adapter, configFile), {...f.config, ports: {...f.config.ports, base: base + 100}});
+        write(path.join(adapter, local), {ports: {base}});
+        // Any fallback to the manager's private layer must fail.
+        write(path.join(f.root, local), "{broken");
+        write(path.join(f.state, "installation-id"), f.installationId);
+        const run = (...args) => f.ok("--adapter-root", adapter, ...args);
+        await run("up", "7");
+        await run("test-start", "7");
+        expect(await run("test-readiness", "7")).toBe("ready");
+        for (const kind of ["dev", "test"]) { expect(query(f, 7, kind)).not.toBe(""); }
+        const published = ownedResources(f, "container", 7).flatMap(id => Object.values(inspect("container", id).HostConfig.PortBindings ?? {}))
+            .flat().map(binding => Number(binding.HostPort));
+        expect(published).toContain(base + 14);
+        expect(published.every(port => port >= base && port < base + 100)).toBe(true);
+        await run("destroy", "7", "--force");
+        expect(ownedResources(f, "container", 7)).toEqual([]);
+    });
+
     slowDockerTest("validates checkout-relative Compose and runs two isolated issues through the installed CLI", {timeout: 480_000}, async () => {
         const f = await fixture({cliOverlay: true});
         const expected = {status: "ok", stacks: ["dev local", "dev ci", "test local", "test ci"]};

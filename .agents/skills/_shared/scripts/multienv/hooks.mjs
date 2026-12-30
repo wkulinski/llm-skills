@@ -7,7 +7,7 @@ export async function loadProjectHooks(managementRoot, module) {
     const filename = realpathSync(path.join(root, module));
     const relative = path.relative(root, filename);
     if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        throw new Error("Project hooks module must resolve inside the managing checkout.");
+        throw new Error("Project hooks module must resolve inside the managing checkout or the selected adapter checkout.");
     }
     return import(pathToFileURL(filename).href);
 }
@@ -17,7 +17,7 @@ export function createHooks(configuration) {
     const modules = new Map();
     async function load(managementRoot) {
         if (!configuration.hooks?.module) { return null; }
-        const root = realpathSync(managementRoot);
+        const root = configuration.adapterRoot ?? realpathSync(managementRoot);
         if (!modules.has(root)) {
             modules.set(root, (async () => {
                 const exports = await loadProjectHooks(root, configuration.hooks.module);

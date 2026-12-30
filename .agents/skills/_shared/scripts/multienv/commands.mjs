@@ -109,7 +109,7 @@ export function createCommands(dependencies, configuration) {
                     : null,
                 contract: runtime => ({mode: command.mode, action, service: command.service, args, hook: command.hook, env: commandEnvironment,
                     hookSource: configuration.hooks?.module && (command.hook || command.evidence.qualificationHook || command.evidence.readinessHook)
-                        ? readFileSync(path.join(managementRoot, configuration.hooks.module), "utf8") : null,
+                        ? readFileSync(path.join(configuration.adapterRoot ?? managementRoot, configuration.hooks.module), "utf8") : null,
                     runtime, ...(command.mode === "service" ? {} : {environment: Object.fromEntries(
                         Object.entries({...process.env, ...context.environment})
                             .filter(([name]) => command.evidence.environmentPrefixes.some(prefix => name.startsWith(prefix)))

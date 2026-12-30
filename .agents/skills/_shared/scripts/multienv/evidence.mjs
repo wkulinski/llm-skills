@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from "node:async_hooks";
 import {createHash, randomUUID} from "node:crypto";
 import {closeSync, openSync, chmodSync, constants, copyFileSync, createReadStream, createWriteStream,
     lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync} from "node:fs";
@@ -6,6 +7,7 @@ import path from "node:path";
 import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import * as zlib from "node:zlib";
+import {installationFile} from "./installation.mjs";
 import {phase} from "./progress.mjs";
 import {assertLocksHeld, assertNotAborted, taskLockLifelines, trackChild} from "./signals.mjs";
 import {composerReady, dependencyWriterProtocol, installerInputs, qualifyInstaller} from "./installers.mjs";
@@ -14,7 +16,14 @@ const VERSION = 5;
 const ARTIFACT_VERSION = 3;
 const METADATA = "var/agent/dependency-evidence";
 const OWNERSHIP = "var/agent/dependency-ownership";
-const WRITER = new URL("../../../multienv/assets/dependency-writer.sh", import.meta.url);
+const writer = new AsyncLocalStorage();
+export function readWriter() {
+    const source = readFileSync(installationFile("multienv/assets/dependency-writer.sh"), "utf8");
+    if (!source.trim()) { throw new Error("Empty Multienv dependency-writer.sh"); }
+    return source;
+}
+export const withDependencyWriter = action => writer.run(readWriter(), action);
+const checkedWriter = () => writer.getStore() ?? readWriter();
 const missing = error => ["ENOENT", "ENOTDIR"].includes(error.code);
 const hash = value => createHash("sha256").update(value).digest("hex");
 const digest = value => hash(JSON.stringify(value));
@@ -326,7 +335,7 @@ export function createEvidence(dependencies, configuration) {
 
     function manualWriter(root, directory, {stage, noWait, program}) {
         const lock = name => ["flock", ...(noWait ? ["-n"] : []), path.posix.join(directory, METADATA, name + ".lock")];
-        const prefix = [...lock("dependencies"), ...lock("assets"), "sh", "-c", readFileSync(WRITER, "utf8"), "sh", directory, stage, "invalidate"];
+        const prefix = [...lock("dependencies"), ...lock("assets"), "sh", "-c", checkedWriter(), "sh", directory, stage, "invalidate"];
         // From here on a lost response must never make the old result reusable.
         const names = invalidate(root, stage);
         return [...prefix, names.join(" "), ...program];
@@ -451,6 +460,7 @@ export function createEvidence(dependencies, configuration) {
 
     async function execute(command, context, invocation, shared) {
         const {id: stage, evidence: declaration} = command;
+        const source = command.mode === "service" ? checkedWriter() : null;
         const root = context.worktree;
         const directory = prepareMetadata(root);
         const assetsLock = path.join(directory, "assets.lock");
@@ -501,7 +511,7 @@ export function createEvidence(dependencies, configuration) {
             const current = () => token === generation(directory, stage) && inputDigest(root, declaration, contract) === before;
             const writer = permitsEvidence && runtime?.image ? [
                 "flock", path.posix.join(runtime.workingDirectory, METADATA, "assets.lock"), "sh", "-c",
-                readFileSync(WRITER, "utf8"), "sh", runtime.workingDirectory, stage, token,
+                source, "sh", runtime.workingDirectory, stage, token,
             ] : null;
             if (!before) {
                 if (shared) { shared.valid = false; }

@@ -1,3 +1,4 @@
+import {withDependencyWriter} from "./evidence.mjs";
 import {realpathSync} from "node:fs";
 import * as exec from "./exec.mjs";
 import * as lock from "./lock.mjs";
@@ -91,7 +92,13 @@ export function createEngine(configuration, {managementRoot, callerRoot, configF
                 templateList: dependencies.templates.readTemplates, templateGc: dependencies.templates.gc};
             const createsState = !readOnly.includes(command) && !(command === "testStart" && args[1]?.onDemand);
             const operationPaths = createsState ? dependencies.git.managementPaths(callerRoot) : paths;
-            return (templateActions[command] ?? lifecycle[command])(operationPaths, ...args);
+            const invoke = () => (templateActions[command] ?? lifecycle[command])(operationPaths, ...args);
+            const compose = command === "compose" && !args[2]?.dryRun;
+            const activation = ["up", "testStart", "resetDb", "templateBuild", "templateBuildForIssue", "edgeControl"].includes(command)
+                || compose && args[0] === "test";
+            const needsWriter = compose && args[2]?.dependencyWrite ||
+                activation && configuration.commands.some(step => step.mode === "service" && step.evidence);
+            return needsWriter ? withDependencyWriter(invoke) : invoke();
         },
     });
 }

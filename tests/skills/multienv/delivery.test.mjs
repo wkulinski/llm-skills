@@ -366,3 +366,88 @@ describe("selective multienv delivery", {timeout: 30_000}, () => {
         }
     });
 });
+
+it.each(["multienv/engine.mjs", "consumer-config.mjs", "shared-settings.mjs"])("loads the public entry lazily and checks %s before linking", {timeout: 30_000}, module => {
+    const installed = installMultienv(temp), root = repository();
+    const scripts = path.join(installed, SKILL, "scripts");
+    const shared = path.join(installed, ".agents/skills/_shared/scripts");
+    const marker = path.join(root, "executed");
+    const original = path.join(shared, module);
+    const outside = path.join(temp(), "engine.mjs");
+    fs.writeFileSync(outside, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, "yes"); export function createEngine() {}`);
+    fs.rmSync(original);
+    fs.symlinkSync(outside, original);
+    const program = `import {adapterVersion, ready} from "${pathToFileURL(path.join(scripts, "adapter.mjs"))}";
+        console.log(adapterVersion);`;
+    const run = args => spawnSync(process.execPath, args, {cwd: root, encoding: "utf8"});
+    const loaded = run(["--input-type=module", "-e", program]);
+    expect(loaded.stdout).toBe("1\n");
+    expect(loaded.status).toBe(0);
+    for (const args of [["--input-type=module", "-e", program + "await ready()"],
+        [path.join(scripts, "cli.mjs"), "index-build", "7"], [path.join(scripts, "phpactor.mjs"), "/usr/bin/true"]]) {
+        const denied = run(args);
+        expect(denied.status).not.toBe(0);
+        expect(denied.stderr).toContain("inside the Multienv installation");
+        expect(fs.existsSync(marker)).toBe(false);
+    }
+});
+
+it("checks the environment loader when a tool needs it", {timeout: 30_000}, () => {
+    const installed = installMultienv(temp), root = repository();
+    const loader = path.join(installed, ".agents/skills/_shared/scripts/env-load.sh");
+    const outside = path.join(temp(), "env-load.sh"), marker = path.join(root, "executed");
+    write(root, ".phpactor.json", "{}");
+    // A project INI directory makes the wrapper resolve PHP through the loader.
+    fs.mkdirSync(path.join(root, ".serena/php-conf.d"), {recursive: true});
+    const {PHP_INI_SCAN_DIR: _, ...env} = process.env;
+    fs.writeFileSync(outside, `touch ${JSON.stringify(marker)}; resolve_tool_cmd() { echo true; }`);
+    const phpactor = () => spawnSync(process.execPath, [path.join(installed, SKILL, "scripts/phpactor.mjs"), "/usr/bin/true"], {cwd: root, env, encoding: "utf8"});
+    fs.rmSync(loader);
+    expect(cli(installed, root, ["--help"]).status).toBe(0);
+    fs.symlinkSync(outside, loader);
+    expect(cli(installed, root, ["--help"]).status).toBe(0);
+    const denied = phpactor();
+    expect(denied.status).not.toBe(0);
+    expect(denied.stderr).toContain("inside the Multienv installation: _shared/scripts/env-load.sh");
+    expect(fs.existsSync(marker)).toBe(false);
+});
+
+it("runs the guard through a linked skills directory", {timeout: 30_000}, () => {
+    const installed = installMultienv(temp), root = repository();
+    const linked = path.join(temp(), "skills");
+    fs.symlinkSync(path.join(installed, ".agents/skills"), linked);
+    const guard = spawnSync(process.execPath, [path.join(linked, "multienv/scripts/cli.mjs"), "guard-runtime", "dev", "--config", "missing.json"],
+        {cwd: root, encoding: "utf8"});
+    expect(guard.status).toBe(2);
+    expect(guard.stderr).toContain("missing.json");
+});
+
+it("names the adapter checkout that has no declaration", {timeout: 30_000}, () => {
+    const installed = installMultienv(temp), root = repository();
+    const missingAdapter = cli(installed, root, ["guard-runtime", "dev", "--adapter-root", root]);
+    expect(missingAdapter.status).toBe(2);
+    expect(missingAdapter.stderr).toContain("selected adapter checkout");
+});
+
+it("lets a project hook load the adapter while the CLI is starting", {timeout: 30_000}, () => {
+    const installed = installMultienv(temp), root = repository();
+    write(root, ".agents/config/multienv.json", JSON.stringify({version: 2, namespace: "sample", git: {baseRef: "origin/main"}, hooks: {module: "hooks.mjs"}}));
+    write(root, "hooks.mjs", `import {ready} from ${JSON.stringify(pathToFileURL(path.join(installed, SKILL, "scripts/adapter.mjs")).href)};
+export const {installers} = await ready();`);
+    const result = cli(installed, root, ["guard-runtime", "dev"]);
+    expect(result.status, result.stderr).toBe(0);
+});
+
+it("admits a selective installation without documentation and ignores program arguments after --", {timeout: 30_000}, async () => {
+    const installed = installMultienv(temp), root = repository();
+    fs.rmSync(path.join(installed, ".agents/skills/_shared/references/runtime-core.md"));
+    const {ready} = await import(pathToFileURL(path.join(installed, SKILL, "scripts/adapter.mjs")));
+    const api = await ready({dependencyWrite: true});
+    expect(api.withProjectRuntime).toBeTypeOf("function");
+    expect(api.installers.yarnInputs).toBeTypeOf("function");
+    const prepared = [];
+    const result = await api.runCli(["--caller-root", root, "compose", "--env", "dev", "--dry-run", "--", "ps", "--adapter-root", "compose"],
+        {prepare: selection => prepared.push(selection)});
+    expect(result).toBe(1);
+    expect(prepared).toMatchObject([{preview: true, tools: [], callerRoot: root}]);
+});

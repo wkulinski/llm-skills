@@ -1,5 +1,5 @@
 import path from "node:path";
-import {realpathSync} from "node:fs";
+import {lstatSync, realpathSync} from "node:fs";
 import {resolveRepositoryRoot} from "../repo-root.mjs";
 import {createEngine} from "./engine.mjs";
 import {loadProjectConfiguration, initConfiguration} from "./config.mjs";
@@ -7,7 +7,7 @@ import {managingCheckout} from "./git.mjs";
 import {abortExitCode, installSignalHandlers, isAborted} from "./signals.mjs";
 
 const HELP = `Usage:
-  multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json>] [--launcher-name <name>] <command>
+  multienv [--management-root <main-checkout>] [--caller-root <worktree>] [--config <file.json> | --adapter-root <checkout>] [--launcher-name <name>] <command>
 
 Commands:
   init-config [--config <file.json>] [--namespace <name>]
@@ -37,7 +37,8 @@ Commands:
 
 The caller defaults to the nearest Git root. The managing checkout is inferred
 from Git's common directory and reads .agents/config/multienv.json and optional multienv.local.json.
-Explicit --config replaces both files and is relative to the calling directory. --help works outside Git.
+Explicit --config replaces both files. --adapter-root reads both files from the selected checkout.
+Relative paths in either option use the calling directory. --help works outside Git.
 `;
 
 const COMMANDS = {
@@ -65,7 +66,7 @@ const COMMANDS = {
 };
 const FLAGS = {"--no-wait": "noWait", "--dry-run": "dryRun", "--ci": "ci", "--move-changes": "moveChanges", "--force": "force", "--if-needed": "ifNeeded",
     "--on-demand": "onDemand", "--resume-pending-test": "resumePendingTest", "--incomplete": "incomplete", "--with-plan": "withPlan", "--apply": "apply"};
-const VALUES = {"--dependency-write": "dependencyWrite", "--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
+const VALUES = {"--dependency-write": "dependencyWrite", "--env": "env", "--variant": "variant", "--env-file": "envFile", "--config": "config", "--adapter-root": "adapterRoot", "--management-root": "managementRoot", "--caller-root": "callerRoot", "--branch": "branch", "--namespace": "namespace", "--launcher-name": "launcherName"};
 const TEMPLATE_METHODS = {build: "templateBuildForIssue", ls: "templateList", gc: "templateGc"};
 
 function parseIssue(value) {
@@ -131,34 +132,76 @@ function parse(args) {
 
 const output = (value, indentation = 2) => process.stdout.write(`${JSON.stringify(value, null, indentation)}\n`);
 
-async function loadCliConfiguration(file, managementRoot, launcherName) {
+async function loadCliConfiguration(file, managementRoot, launcherName, adapterRoot) {
     // The CLI reserves stdout for its result, including when a project module logs during loading.
     const writeStdout = process.stdout.write;
     process.stdout.write = process.stderr.write.bind(process.stderr);
     try {
-        return await loadProjectConfiguration(file, {managementRoot, launcherName});
+        return await loadProjectConfiguration(file, {managementRoot, launcherName, adapterRoot});
     } finally {
         process.stdout.write = writeStdout;
     }
 }
 
-export async function main(args = process.argv.slice(2)) {
+export function requirements({command, rest = [], flags = {}}) {
+    const compose = command === "compose", preview = Boolean(flags.dryRun);
+    const tool = command === "agent-tool" && rest[0];
+    const template = command === "template" && rest[0] === "build" || ["up", "test-start", "reset-db"].includes(command);
+    const cmm = tool === "cmm" || ["prepare", "up", "test-start", "index-build", "destroy", "gc", "edge"].includes(command)
+        || compose && !preview;
+    const tools = command === "check-config" ? ["codebase-memory-mcp", "serena"]
+        : tool === "serena" ? ["serena"] : cmm ? ["codebase-memory-mcp"] : [];
+    return {compose, preview, template, tools, useCaller: compose || Boolean(tool)};
+}
+
+function resolveCheckouts(options) {
+    const callerRoot = realpathSync(resolveRepositoryRoot(options.callerRoot ?? process.cwd()));
+    const managementRoot = managingCheckout(callerRoot);
+    if (options.managementRoot && realpathSync(path.resolve(options.managementRoot)) !== managementRoot) {
+        throw new Error("Caller worktree does not belong to the supplied managing checkout.");
+    }
+    return {callerRoot, managementRoot};
+}
+
+// Explicit paths use the invocation directory. The launcher's default uses the caller checkout.
+function selectSource({options, command, project, callerRoot, useCaller}) {
+    if (options.adapterRoot && (options.config || command === "init-config")) {
+        throw new Error("--adapter-root cannot be combined with --config or init-config.");
+    }
+    if (project.adapterRoot && command === "init-config" && !options.config) {
+        throw new Error("Project initialization requires an explicit --config target.");
+    }
+    if (options.config) { return {configFile: path.resolve(options.config)}; }
+    if (options.adapterRoot) { return {adapterRoot: path.resolve(options.adapterRoot)}; }
+    if (!project.adapterRoot) { return {}; }
+    return {adapterRoot: useCaller ? callerRoot : path.resolve(callerRoot, project.adapterRoot)};
+}
+
+// Activation from two checkouts can otherwise change ports or other private settings without notice.
+function warnAboutUnusedLayer(managementRoot, adapterRoot) {
+    const layer = root => path.join(root, ".agents/config/multienv.local.json");
+    const present = root => lstatSync(layer(root), {throwIfNoEntry: false});
+    if (adapterRoot && present(managementRoot) && !present(adapterRoot)) {
+        process.stderr.write(`Warning: ${layer(managementRoot)} is not used. The selected checkout ${adapterRoot} has no multienv.local.json.\n`);
+    }
+}
+
+export async function main(args = process.argv.slice(2), project = {}) {
     if (!args.length || args[0] === "--help" || args[0] === "-h") { process.stdout.write(HELP); return 0; }
     let failureCode = 1;
     try {
         const {options, flags, command, rest, issue, toolArgs, method} = parse(args);
         if (command === "guard-runtime") { failureCode = 2; }
-        const callerRoot = realpathSync(resolveRepositoryRoot(options.callerRoot ?? process.cwd()));
-        const managementRoot = managingCheckout(callerRoot);
-        if (options.managementRoot && realpathSync(path.resolve(options.managementRoot)) !== managementRoot) {
-            throw new Error("Caller worktree does not belong to the supplied managing checkout.");
-        }
-        const configFile = options.config ? path.resolve(options.config) : undefined;
+        const {callerRoot, managementRoot} = resolveCheckouts(options);
+        const needs = requirements({command, rest, flags});
+        const {adapterRoot, configFile} = selectSource({options, command, project, callerRoot, useCaller: needs.useCaller});
+        await project.prepare?.({...needs, callerRoot, managementRoot, adapterRoot});
         if (command === "init-config") {
             output(initConfiguration(configFile ?? path.join(managementRoot, ".agents/config/multienv.json"), new URL("../../../multienv/templates/multienv.dist.json", import.meta.url), flags));
             return 0;
         }
-        const configuration = await loadCliConfiguration(configFile, managementRoot, options.launcherName);
+        const configuration = await loadCliConfiguration(configFile, managementRoot, options.launcherName ?? project.launcherName, adapterRoot);
+        warnAboutUnusedLayer(managementRoot, adapterRoot);
         const engine = createEngine(configuration, {managementRoot, callerRoot, configFile: configFile ?? null});
         installSignalHandlers();
         if (command === "compose") {
@@ -200,6 +243,10 @@ export async function main(args = process.argv.slice(2)) {
         output(value);
         return 0;
     } catch (error) {
+        if (error.code === "MULTIENV_ADAPTER_MISSING") {
+            process.stderr.write("Missing .agents/config/multienv.json or multienv.local.json in the selected adapter checkout.\n");
+            return failureCode;
+        }
         const separator = args.indexOf("--");
         if ((separator < 0 ? args : args.slice(0, separator)).includes("--dry-run")) {
             process.stderr.write("Cannot preview Compose command. Check the selection and arguments.\n");

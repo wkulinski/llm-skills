@@ -1,3 +1,4 @@
+import {execFileSync} from "node:child_process";
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {createHash} from "node:crypto";
@@ -5,7 +6,7 @@ import * as zlib from "node:zlib";
 import path from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {describe, expect, it} from "vitest";
-import {command, evidence, projectRuntime} from "../../fixtures/multienv/project-runtime.mjs";
+import {command, evidence, git, projectRuntime, repository} from "../../fixtures/multienv/project-runtime.mjs";
 import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 import {createEvidence} from "../../../.agents/skills/_shared/scripts/multienv/evidence.mjs";
 import {yarnInputs} from "../../../.agents/skills/multienv/scripts/installers.mjs";
@@ -456,4 +457,37 @@ describe("installer evidence through normal DEV activation", {timeout: 45_000}, 
         expect(f.state.runs.map(run => run.output)).toEqual(["output", "built", "output", "built"]);
         expect(["deps", "build"].every((id, i) => before[i] !== JSON.parse(read(root, `${metadata}/${id}.json`)).generation)).toBe(true);
     });
+});
+
+it("fingerprints the selected hook across fresh processes", () => {
+    const root = repository(), adapter = path.join(root, "adapter");
+    git(root, "worktree", "add", "--detach", "-q", adapter);
+    const input = JSON.parse(readFileSync(new URL("../../fixtures/multienv/config.json", import.meta.url)));
+    input.hooks = {module: "hook.mjs"};
+    input.commands = [command("build", "devDependencies", ["touch", "ready"], {
+        evidence: {...evidence(["ready"]), readinessHook: "valid"},
+    })];
+    write(adapter, ".agents/config/multienv.json", JSON.stringify(input));
+    const module = "export function valid() { return true; }";
+    write(root, "hook.mjs", "throw Error('wrong hook')");
+    write(adapter, "hook.mjs", module);
+    const directory = new URL("../../../.agents/skills/_shared/scripts/multienv/", import.meta.url).href;
+    const run = () => {
+        execFileSync(process.execPath, ["--input-type=module", "-e", `
+            import {loadProjectConfiguration} from "${directory}config.mjs";
+            import {createEngine} from "${directory}engine.mjs";
+            const managementRoot = process.cwd();
+            const config = await loadProjectConfiguration(undefined, {managementRoot, adapterRoot: "adapter"});
+            const {paths, modules} = createEngine(config, {managementRoot, callerRoot: managementRoot});
+            await modules.commands.run("devDependencies", {paths, worktree: managementRoot, kind: "dev"});
+        `], {cwd: root});
+        return JSON.parse(read(root, metadata + "/build.json"));
+    };
+    const first = run();
+    write(root, "hook.mjs", module);
+    expect(run()).toEqual(first);
+    write(adapter, "hook.mjs", module + "\n");
+    const changed = run();
+    expect(changed.inputs).not.toBe(first.inputs);
+    expect(changed.generation).not.toBe(first.generation);
 });

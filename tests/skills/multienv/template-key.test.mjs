@@ -6,7 +6,7 @@ import {expect, it} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
 import {dockerProcess} from "../../fixtures/multienv/docker.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
-import {normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
+import {loadProjectConfiguration, normalizeConfiguration} from "../../../.agents/skills/_shared/scripts/multienv/config.mjs";
 
 it("keys the selected database image, migration trees and ordered seed paths from the commit", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "multienv-template-key-"));
@@ -99,7 +99,7 @@ it("uses one v2 migration directory declaration and ordered common seeds for his
     } finally { rmSync(root, {recursive: true, force: true}); }
 });
 
-it("shares exact adapter bytes across checkouts but excludes different and historical seeds from reuse", () => {
+it("shares exact adapter bytes across checkouts but excludes different and historical seeds from reuse", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "multienv-adapter-"));
     const root = path.join(directory, "first"), other = path.join(directory, "second");
     const git = (...args) => execFileSync("git", args, {cwd: directory, stdio: "pipe"});
@@ -127,6 +127,22 @@ it("shares exact adapter bytes across checkouts but excludes different and histo
         const read = kind => templates.templateIdentity(root, "HEAD", kind);
         const a = read("dev"), test = read("test");
         expect(modules(other, "another.yaml").templates.templateIdentity(other, "HEAD", "dev")).toEqual(a);
+        const adapter = path.join(root, "adapter");
+        git("-C", root, "worktree", "add", "--detach", "-q", adapter);
+        mkdirSync(path.join(adapter, ".agents/config"), {recursive: true});
+        delete declaration.hooks;
+        for (const kind of ["test", "dev"]) {
+            declaration.templates.kinds[kind].seedComposeFile = {source: "adapter", path: kind + ".yaml"};
+        }
+        writeFileSync(path.join(adapter, ".agents/config/multienv.json"), JSON.stringify(declaration));
+        writeFileSync(path.join(adapter, "test.yaml"), yaml);
+        const selected = await loadProjectConfiguration(void 0, {managementRoot: root, adapterRoot: adapter});
+        const engine = createEngine(selected, {managementRoot: root, callerRoot: root});
+        const key = kind => engine.modules.templates.templateIdentity(root, "HEAD", kind);
+        expect(key("test")).toEqual(test);
+        expect(() => key("dev")).toThrow(/adapter seed/);
+        writeFileSync(path.join(adapter, "test.yaml"), yaml + "# selected");
+        expect(key("test").key).not.toBe(test.key);
         const legacy = modules(root).templates.templateIdentity(root, "HEAD", "dev");
         writeFileSync(path.join(root, "dev.yaml"), "services: {}\r\n");
         const b = read("dev");

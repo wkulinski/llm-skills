@@ -1,6 +1,6 @@
 # Konfiguracja multienv w projekcie
 
-CLI czyta z kopii zarządzającej `.agents/config/multienv.json` i
+Domyślnie CLI czyta z kopii zarządzającej `.agents/config/multienv.json` i
 `.agents/config/multienv.local.json`. Lokalnie można podać całość lub wybrane
 pola, np. `{"git":{"baseRef":"origin/release"}}`. Pozostałe pola sekcji są
 dziedziczone. Listy i mapy definicji, np. `ports.bindings`, wymieniaj w całości.
@@ -8,6 +8,67 @@ Plik lokalny musi być ignorowany i nieśledzony przez Git. Jawny `--config`
 zastępuje obie warstwy jednym plikiem względem katalogu wywołania. Wszystkie deklarowane ścieżki są
 względne wobec projektu, bez segmentów `..`. Poszczególne rodzaje konfiguracji
 poniżej określają, którego checkoutu dotyczą.
+
+Opcja `--adapter-root /repo/.worktree/i7` czyta obie warstwy z tego checkoutu.
+Plik lokalny zarządcy nie jest wtedy używany. Prywatne ustawienia potrzebne
+w worktree zapisz w jego własnym `multienv.local.json`. CLI ostrzega na stderr,
+gdy taki plik ma tylko zarządca, bo aktywacja z worktree może wtedy np. zmienić
+porty działającego środowiska. Ścieżkę względną opcji liczymy od katalogu
+wywołania, tak jak `--config`. W API `withProjectRuntime` odpowiada jej
+`adapterRoot`, liczony od checkoutu wywołującego. Katalog musi być głównym
+checkoutem albo korzeniem zarejestrowanego worktree wewnątrz niego. Moduł projektu, jego odcisk i pliki
+zasiewania ze źródłem `adapter` korzystają z tego katalogu. Rejestr i historia
+pozostają u zarządcy. Brak obu warstw lub błąd deklaracji zatrzymuje operację.
+Wybierz jedno źródło. Jawne `--config` lub `configJson` pozostawia podstawę
+ścieżek modułu i zasiewania w checkoucie zarządzającym.
+
+`init-config` tworzy nowy plik przed odczytem konfiguracji. Bez wskazania celu
+samodzielne CLI używa katalogu zarządcy. Opcja `--config` wskazuje cel,
+a `--namespace` ustala przestrzeń nazw. Istniejący plik pozostaje bez zmian.
+`init-config` odrzuca `--adapter-root`, także przy jawnym celu.
+
+## Wejście adaptera
+
+Konsument wybiera fizyczny katalog instalacji i przed importem potwierdza,
+że `multienv/scripts/adapter.mjs` jest w nim zwykłym plikiem bez dowiązań.
+Import korzysta tylko z modułów wbudowanych Node.js. Wymagaj
+`adapterVersion === 1` oraz funkcji `ready`. Po wywołaniu `await ready()`
+sprawdź używane funkcje wyniku. Nie próbuj starszego wejścia po odmowie.
+
+```js
+const {runCli} = await adapter.ready();
+process.exitCode = await runCli(process.argv.slice(2), {
+    launcherName: "bin/env",
+    adapterRoot: projectRoot,
+    prepare: prepareProject,
+});
+```
+
+Parser wywołuje opcjonalne `prepare` po ustaleniu katalogów i przed odczytem
+deklaracji. Przekazuje `callerRoot`, `managementRoot`, `adapterRoot`, `useCaller`,
+`compose`, `preview`, `template` i `tools`. Compose i polecenia narzędzi
+domyślnie wybierają checkout wywołujący. Jawny wybór ma pierwszeństwo.
+Launcher podający domyślny adapter wymaga celu `--config` dla `init-config`.
+
+Pola wynikają z samego polecenia, przed odczytem konfiguracji:
+
+- `template` ma wartość `true` dla `template build`, `up`, `test-start`
+  i `reset-db`. Nie obejmuje `compose --env test`, które może uruchomić TEST
+  i zbudować szablon. Launcher przygotowuje wtedy dane szablonu na podstawie
+  `compose` i `preview`.
+- `tools` wymienia programy `codebase-memory-mcp` i `serena`, których polecenie
+  może użyć, także gdy projekt nie włącza tych integracji. Nie zawiera
+  Phpactora, choć `check-config` i `agent-tool phpactor` go uruchamiają.
+
+Biblioteka sprawdza położenie swoich zależności przed załadowaniem,
+również przy indeksowaniu i uruchamianiu Phpactora. Konsument przed
+bezpośrednim wykonaniem sprawdza ścieżki zwrócone jako `envLoader` i
+`phpactor`. Funkcje kwalifikacji są dostępne w `installers`. Przed budową,
+zatrzymaniem obserwatora lub innym skutkiem poprzedzającym zapis użyj
+`await ready({dependencyWrite: true})`. Silnik czyta ponownie zwykły,
+niepusty skrypt we własnej instalacji przed operacją i przekazuje sprawdzoną
+treść do zapisu. Nadal obowiązują kontrole stosu, generacji i montowań.
+Kontrola nie pobiera plików i nie wymaga dokumentacji.
 
 ## Minimalny manifest
 
@@ -30,7 +91,8 @@ node "$SKILLS_ROOT/multienv/scripts/cli.mjs" check-config
 ```
 
 `init-config` zachowuje istniejący plik. `check-config` waliduje JSON, importuje
-zaufany moduł `hooks.module` z checkoutu zarządzającego i sprawdza eksporty
+zaufany moduł `hooks.module` z wybranego adaptera, domyślnie z checkoutu
+zarządzającego, i sprawdza eksporty
 wskazane przez kroki oraz ich dowody. Import wykonuje kod na najwyższym
 poziomie modułu. Operacje projektu umieść w ciałach eksportowanych funkcji.
 Następnie CLI sprawdza narzędzia aktywnych funkcji i sesję GitHub. Przy DEV,
@@ -114,7 +176,7 @@ usług Compose dla `templateSeed`. Wybór jest osobny dla DEV i TEST.
 - Tekst `"templates/seed.yaml"` wskazuje plik względem korzenia historycznego
   drzewa Git wybranego do budowy. Tak samo działa konfiguracja v1.
 - Obiekt `{"source":"adapter","path":"templates/seed.yaml"}` w v2 wskazuje plik
-  względem katalogu zarządzającego, tak jak `hooks.module`. Opcja `--config`
+  względem wybranego adaptera, domyślnie zarządcy, tak jak `hooks.module`. Opcja `--config`
   nie zmienia tej podstawy. Silnik przed wyborem publikacji odczytuje zwykły
   plik bez dowiązań w ścieżce. Brak pliku lub niedozwolona ścieżka zatrzymuje
   operację. Podczas budowy wszystkie wywołania Compose korzystają z tych samych
@@ -447,7 +509,8 @@ export const commandPresets = {
 
 Wynik dostarcza pola pełnej komendy, bez `id`, `operation`, `operations` ani
 kolejnego `use`. Wpis `use` przyjmuje wyłącznie wymagane trzy pola. CLI sprawdza
-wersję i strukturę manifestu przed odczytem modułu w checkoucie zarządzającym.
+wersję i strukturę manifestu przed odczytem modułu z wybranego adaptera,
+domyślnie z checkoutu zarządzającego.
 Rozwija wpis na tej samej pozycji i stosuje zwykłe wartości domyślne, walidację
 komendy w postaci JSON oraz kontrolę eksportów hooków. Komunikaty wypisane
 podczas ładowania modułu i rozwijania presetów trafiają na stderr.
@@ -599,7 +662,27 @@ z `agent-tool phpactor`, aby zachować nadzór nad procesem i jego generacją.
 Argumenty globalne CLI podaj przed `--`. Hooki dowodów otrzymują efektywną
 deklarację kroku jako `evidence`, również po wybraniu innego `--config`.
 
-Zwykła aktywacja zachowuje sesje Sereny i Phpactora w projekcie bez CMM.
+Proces `index-build` ponownie czyta wybrane źródło przy starcie. Zmiana
+deklaracji w tym czasie może uniemożliwić indeksowanie. Przy poprawnej
+deklaracji `resolve` i `ls` pokazują `failed`, jeśli proces bieżącego zlecenia
+zakończył się przed przejęciem pracy. Odczyt nie zmienia pliku stanu.
+Przy braku pewnej tożsamości albo podczas oczekiwania pozostaje `queued`.
+Przy brakującym pliku sprawdź stan z main albo wskaż poprawny plik przez
+`--config` dla tego samego zarządcy, aliasu i rejestru. Po naprawie ponów
+aktywację z CMM, aby zlecić pracę ponownie.
+
+Aktywacja z CMM i niegotowym indeksem zatrzymuje także proces oczekujący
+podczas importu. Tak samo działają `down` i `destroy` z co najmniej jedną
+integracją narzędziową. Aktywacja z innym narzędziem bez CMM unieważnia
+zlecenie. Sesje Sereny i Phpactora zostają zachowane, chyba że jest już
+wpis `builder` lub niedokończona operacja `intent`. Wtedy silnik zatrzymuje
+wszystkie narzędzia tego worktree. Bez żadnej integracji aktywacja omija
+kontrolę i po zwolnieniu importu proces może rozpocząć pracę.
+Po usunięciu worktree odmówi jej z powodu braku rejestracji.
+Jeśli rodzic zakończy się przed zapisaniem tożsamości potomka, ten nie
+przejmie zlecenia. Zawieszony import w tym oknie lub po wyłączeniu CMM
+może wymagać ręcznego zakończenia procesu po potwierdzeniu jego tożsamości.
+
 Zatrzymanie, usuwanie lub odzyskanie przerwanej operacji wciąż może zamknąć
 sesje. Po błędzie usuń przyczynę i ponów właściwe polecenie cyklu życia.
 Po udanym zakończeniu ponownie uruchom klienta narzędzia. Celowa blokada
@@ -633,8 +716,8 @@ nakładki zachowują kolejność i pierwszeństwo. Jawny brakujący plik jest b�
 
 Zaufany moduł `hooks.module` może eksportować synchroniczną funkcję
 `composeBase(declaration, request)`. Użyj `loadProjectConfiguration` tak jak dla
-pozostałych funkcji adaptera. Silnik sprawdza położenie modułu w zarządzającym
-checkoucie. Przekazuje zamrożoną deklarację wybraną także przez `--config`,
+pozostałych funkcji adaptera. Silnik sprawdza położenie modułu w wybranym
+adapterze, domyślnie w checkoucie zarządzającym. Przekazuje zamrożoną deklarację wybraną także przez `--config`,
 przed przekształceniem pól stosu. Nie trzeba ponownie czytać pliku domyślnego.
 Wersja 1 zachowuje własny wybór.
 

@@ -1,9 +1,9 @@
 import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
 import {withLock} from "../../../.agents/skills/_shared/scripts/multienv/lock.mjs";
 import {spawn, spawnSync, execFileSync} from "node:child_process";
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
+import {symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath, pathToFileURL} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import path from "node:path";
 import {afterEach, beforeAll, describe, expect, it} from "vitest";
@@ -300,4 +300,52 @@ it.skipIf(!available && !required)("guards manual exec and run with a custom ent
         "sh", "-c", "test -t 0 && test -t 1 && test -t 2 && echo terminal-ok"];
     const command = [process.execPath, ...terminal].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(" ");
     expect(execFileSync("script", ["-qefc", command, "/dev/null"], {cwd: worktree, encoding: "utf8"})).toContain("terminal-ok");
+});
+
+it("checks writer origin before either generation changes and pins the admitted bytes", async () => {
+    const temp = () => {
+        const root = mkdtempSync(path.join(tmpdir(), "writer-delivery-"));
+        roots.push(root);
+        return root;
+    };
+    const f = checkout(), installed = installMultienv(temp);
+    const file = path.join(installed, SKILL, "assets/dependency-writer.sh");
+    const outside = path.join(temp(), "dependency-writer.sh");
+    writeFileSync(outside, "exit 86");
+    const load = name => import(pathToFileURL(path.join(installed, ".agents/skills/_shared/scripts/multienv", name + ".mjs")));
+    const {createEvidence} = await load("evidence");
+    const {createEngine} = await load("engine");
+    const {loadConfiguration} = await load("config");
+    const config = loadConfiguration(path.join(f.root, ".agents/config/multienv.json"));
+    const {modules, paths} = createEngine(config, {managementRoot: f.root, callerRoot: f.root});
+    const impl = createEvidence(modules, config);
+    const command = {...config.commands[1], mode: "service"};
+    const manual = () => impl.manualWriter(f.root, f.root, {stage: "deps", program: ["true"]});
+    let captured;
+    const automatic = () => impl.execute(command, {paths, worktree: f.root}, {
+        runtime: () => { writeFileSync(file, "exit 77"); return {image: "fixture", workingDirectory: f.root, user: "0:0"}; },
+        contract: runtime => runtime, hook: () => null, run: args => { captured = args[4]; },
+    });
+    impl.invalidate(f.root, "deps");
+    const generation = f.generation("deps");
+    rmSync(file);
+    for (const mode of ["missing", "empty", "file", "directory"]) {
+        if (mode === "empty") { writeFileSync(file, " "); }
+        if (mode === "file") { symlinkSync(outside, file); }
+        if (mode === "directory") {
+            rmSync(path.dirname(file), {recursive: true});
+            symlinkSync(path.dirname(outside), path.dirname(file));
+        }
+        expect(manual).toThrow(/dependency-writer/);
+        await expect(automatic()).rejects.toThrow(/dependency-writer/);
+        expect(f.generation("deps")).toBe(generation);
+        if (mode === "directory") { rmSync(path.dirname(file)); }
+        else { rmSync(file, {force: true}); }
+    }
+    mkdirSync(path.dirname(file));
+    writeFileSync(file, writer);
+    const argv = manual();
+    await automatic();
+    expect(captured).toBe(writer);
+    expect(argv).toContain(writer);
 });

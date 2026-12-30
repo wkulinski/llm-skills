@@ -1,4 +1,4 @@
-import {existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync} from "node:fs";
 import {execFileSync, spawnSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import path from "node:path";
@@ -639,4 +639,93 @@ describe("multienv configuration v1", () => {
         expect(file.content).toContain("FILER_PORT=20076\nAPP_IMAGE=app:dev\nAPP_IMAGE_TEST=app:test\n");
         expect(naming.migrationChanges("A\tmigrations/new.php\nM\tsrc/Core/Infrastructure/Doctrine/Migration/old.php")).toEqual({changed: true, files: ["src/Core/Infrastructure/Doctrine/Migration/old.php"]});
     });
+});
+
+it("loads hooks from a registered adapter and keeps initialization in the caller", async () => {
+    const main = repo(), caller = path.join(main, "caller"), adapter = path.join(main, "adapter");
+    for (const root of [caller, adapter]) { git(main, "worktree", "add", "-q", "--detach", root); }
+    const input = {version: 2, namespace: "selected", git: {baseRef: "origin/main"}, hooks: {module: "hook.mjs"}};
+    const preview = cli(main, ["--adapter-root", adapter, "compose", "--env", "dev", "--dry-run", "--", "ps"]);
+    expect(preview.stderr).toContain(".agents/config/multienv.json");
+    save(adapter, input);
+    writeFileSync(path.join(adapter, "hook.mjs"), "export const lifecycle = {};");
+    writeFileSync(path.join(main, "hook.mjs"), "throw Error('wrong checkout')");
+    const load = adapterRoot => loadProjectConfiguration(void 0, {managementRoot: main, adapterRoot});
+    expect((await load(adapter)).namespace).toBe("selected");
+    await expect(load(repo())).rejects.toThrow(/managing checkout/);
+    await expect(load(path.join(adapter, ".agents"))).rejects.toThrow(/registered/);
+    await expect(loadProjectConfiguration(void 0, {managementRoot: main, adapterRoot: adapter, configJson: "{}"})).rejects.toThrow(/one configuration/);
+    save(adapter, {...input, hooks: {module: "../hook.mjs"}});
+    await expect(load(adapter)).rejects.toThrow(/hooks.module/);
+    const init = (...args) => cli(main, ["--caller-root", caller, "init-config", ...args]);
+    const absolute = path.join(adapter, "other.json");
+    for (const args of [[], ["--config", absolute]]) {
+        expect(init("--adapter-root", adapter, ...args).stderr).toContain("--adapter-root");
+    }
+    const file = root => path.join(root, ".agents/config/multienv.json");
+    expect([file(main), file(caller), absolute].some(existsSync)).toBe(false);
+    expect(init().status).toBe(0);
+    expect(readFileSync(file(main))).toEqual(readFileSync(TEMPLATE));
+    for (const target of ["custom.json", absolute]) {
+        const name = path.resolve(main, target);
+        expect(init("--config", target, "--namespace", "picked").status).toBe(0);
+        const before = readFileSync(name);
+        expect(JSON.parse(before).namespace).toBe("picked");
+        expect(init("--config", target).status).toBe(1);
+        expect(readFileSync(name)).toEqual(before);
+    }
+    expect(existsSync(path.join(caller, "custom.json"))).toBe(false);
+});
+
+it("refuses a plain directory in the old place of a moved worktree before loading its hook", async () => {
+    const main = repo(), adapter = path.join(main, "adapter"), marker = path.join(main, "executed");
+    git(main, "worktree", "add", "-q", "--detach", adapter);
+    renameSync(adapter, path.join(main, "moved"));
+    mkdirSync(adapter);
+    save(adapter, {version: 2, namespace: "stale", git: {baseRef: "origin/main"}, hooks: {module: "hook.mjs"}});
+    writeFileSync(path.join(adapter, "hook.mjs"), `import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "");`);
+    await expect(loadProjectConfiguration(void 0, {managementRoot: main, adapterRoot: adapter})).rejects.toThrow(/registered/);
+    expect(existsSync(marker)).toBe(false);
+});
+
+it("reads both configuration layers from the selected adapter only", async () => {
+    const main = repo(), adapter = path.join(main, "adapter");
+    writeFileSync(path.join(main, ".gitignore"), ".agents/config/*.local.json\n");
+    git(main, "add", ".gitignore");
+    git(main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "ignore");
+    git(main, "worktree", "add", "-q", "--detach", adapter);
+    const team = path.join(adapter, ".agents/config/multienv.json"), local = team.replace(".json", ".local.json");
+    const input = {version: 2, namespace: "team", git: {baseRef: "origin/main"}};
+    save(main, input);
+    writeFileSync(path.join(main, ".agents/config/multienv.local.json"), JSON.stringify({namespace: "manager"}));
+    const load = () => loadProjectConfiguration(void 0, {managementRoot: main, adapterRoot: adapter});
+    await expect(load()).rejects.toMatchObject({code: "MULTIENV_ADAPTER_MISSING"});
+    save(adapter, input);
+    expect((await load()).namespace).toBe("team");
+    writeFileSync(local, JSON.stringify({git: {baseRef: "origin/release"}}));
+    expect(await load()).toMatchObject({namespace: "team", git: {baseRef: "origin/release"}, adapterRoot: adapter});
+    writeFileSync(local, JSON.stringify({...input, namespace: "private"}));
+    rmSync(team);
+    expect((await load()).namespace).toBe("private");
+    symlinkSync(path.join(main, ".agents/config/multienv.json"), team);
+    await expect(load()).rejects.toThrow("INVALID_PATH");
+});
+
+it("resolves a relative adapter from the invocation directory and reports an unused private layer", () => {
+    const main = repo(), adapter = path.join(main, "adapter");
+    git(main, "worktree", "add", "-q", "--detach", adapter);
+    writeFileSync(path.join(main, ".git/info/exclude"), ".agents/config/*.local.json\n");
+    save(adapter, {version: 2, namespace: "team", git: {baseRef: "origin/main"}});
+    save(main, {version: 2, namespace: "team", git: {baseRef: "origin/main"}});
+    const guard = (cwd, selected = "adapter") => cli(cwd, ["--caller-root", main, "--adapter-root", selected, "guard-runtime", "dev"]);
+    const privateLayer = root => path.join(root, ".agents/config/multienv.local.json");
+    expect(guard(main)).toMatchObject({status: 0, stderr: ""});
+    expect(guard(path.join(main, ".agents")).status).toBe(2);
+    writeFileSync(privateLayer(main), "{}");
+    const warned = guard(main);
+    expect(warned.status).toBe(0);
+    expect(warned.stderr).toContain(`Warning: ${privateLayer(main)} is not used.`);
+    expect(guard(main, ".")).toMatchObject({status: 0, stderr: ""});
+    writeFileSync(privateLayer(adapter), "{}");
+    expect(guard(main)).toMatchObject({status: 0, stderr: ""});
 });
