@@ -117,3 +117,42 @@ it("runs list through a symlink to the managing checkout", async () => {
     const engine = createEngine(syntheticConfiguration(), {managementRoot: link, callerRoot: link});
     await expect(engine.run("list")).resolves.toMatchObject({environments: []});
 });
+
+it("reports a lost queue owner only for the current ticket and rechecks completion", async () => {
+    const root = repo();
+    const engine = createEngine(syntheticConfiguration(), {managementRoot: root, callerRoot: root,
+        execute: async () => ({code: 0, stdout: '{"title":"fixture","state":"OPEN"}'})});
+    const {paths, modules: {registry, index_control}} = engine;
+    mkdirSync(paths.locks, {recursive: true});
+    await registry.installationId(paths);
+    await registry.upsertEnvironment(paths, {issue: 7, runtimeMode: "prepared", branch: "issue/7-test", worktree: path.join(root, ".worktree/i7")});
+    const state = {status: "queued", ticket: "current", generation: {id: "generation"}};
+    const owner = {...index_control.processIdentity(process.pid), ticket: "current", generation: "generation"};
+    const read = vi.spyOn(registry, "readIndexState").mockReturnValue(state);
+    const status = async () => (await engine.run("list")).environments[0].index;
+    expect(await status()).toBe("queued");
+    state.supervisors = [owner];
+    expect(await status()).toBe("queued");
+    const recycled = {...owner, started: "0"};
+    state.supervisors = [{...recycled, ticket: "old"}];
+    expect(await status()).toBe("queued");
+    state.supervisors = [recycled];
+    expect(await status()).toBe("failed");
+    state.builder = owner;
+    expect(await status()).toBe("queued");
+    state.builder = {...owner, ticket: "old"};
+    expect(await status()).toBe("failed");
+    state.builder = recycled;
+    expect(await status()).toBe("failed");
+    read.mockReturnValueOnce(state).mockReturnValueOnce({status: "ready"});
+    expect(await status()).toBe("ready");
+});
+
+it("reports project prerequisites without treating Compose program data as launcher flags", async () => {
+    const {requirements} = await import("../../../.agents/skills/_shared/scripts/multienv/cli.mjs");
+    expect(requirements({command: "compose", flags: {dryRun: true}})).toMatchObject({tools: [], preview: true, useCaller: true});
+    expect(requirements({command: "up"})).toMatchObject({tools: ["codebase-memory-mcp"], template: true});
+    expect(requirements({command: "agent-tool", rest: ["serena"]})).toMatchObject({tools: ["serena"], useCaller: true});
+    expect(requirements({command: "template", rest: ["build"]}).template).toBe(true);
+    expect(requirements({command: "resolve"}).tools).toEqual([]);
+});

@@ -3,11 +3,19 @@
 // Host CLI for projects outside issue lifecycle management.
 import {lstatSync, realpathSync} from "node:fs";
 import path from "node:path";
-import {requireRepositoryRoot} from "../../_shared/scripts/repo-root.mjs";
-import {exec} from "../../_shared/scripts/multienv/exec.mjs";
-import {managingCheckout} from "../../_shared/scripts/multienv/git.mjs";
-import {preparePhpactorCommand} from "../../_shared/scripts/multienv/phpactor.mjs";
-import {abortExitCode, installSignalHandlers, isAborted} from "../../_shared/scripts/multienv/signals.mjs";
+import {fileURLToPath} from "node:url";
+
+const adapter = new URL("./adapter.mjs", import.meta.url);
+if (realpathSync(adapter) !== fileURLToPath(adapter) || !lstatSync(adapter).isFile()) {
+    throw new Error("Invalid Multienv adapter location.");
+}
+const {checkModules} = await import(adapter.href);
+checkModules();
+const {requireRepositoryRoot} = await import("../../_shared/scripts/repo-root.mjs");
+const {exec} = await import("../../_shared/scripts/multienv/exec.mjs");
+const {managingCheckout} = await import("../../_shared/scripts/multienv/git.mjs");
+const {preparePhpactorCommand} = await import("../../_shared/scripts/multienv/phpactor.mjs");
+const {abortExitCode, installSignalHandlers, isAborted} = await import("../../_shared/scripts/multienv/signals.mjs");
 
 try {
     const [command, ...args] = process.argv.slice(2);

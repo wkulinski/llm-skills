@@ -1577,18 +1577,33 @@ export function createLifecycle(dependencies, configuration) {
         };
     }
 
+    function visibleIndexStatus(paths, issue) {
+        const state = registry.readIndexState(paths, issue);
+        if (state.status !== "queued" || !state.ticket || !state.generation?.id) { return state.status ?? "missing"; }
+        // A manual index-build takes over the ticket as builder after its background process has ended.
+        const owners = [...(state.supervisors ?? []), state.builder].filter(item => item?.ticket === state.ticket && item.generation === state.generation.id);
+        const identified = owner => Number.isSafeInteger(owner.pid) && owner.pid > 0 && owner.started && Number.isInteger(owner.uid);
+        if (!owners.length || !owners.every(identified)) { return "queued"; }
+        try {
+            if (owners.some(owner => dependencies.index_control.sameProcess(owner))) { return "queued"; }
+        } catch { return "queued"; }
+        // The worker might have finished after the first snapshot.
+        const latest = registry.readIndexState(paths, issue);
+        return latest.status === "queued" && latest.ticket === state.ticket && latest.generation?.id === state.generation.id
+            ? "failed" : latest.status ?? "missing";
+    }
+
     async function candidateStatus(paths, environment, worktree) {
         const issue = Number(environment.issue);
         const prepared = purePrepared(environment), present = existsSync(worktree);
         const status = prepared || !present ? null : await issueContainerStatus(issue, registry.readRegistry(paths).installationId, environment);
-        const index = registry.readIndexState(paths, issue);
         return {
             environment: present ? (prepared ? "prepared" : status.environment) : "missing",
             runtime_mode: environment.runtimeMode ?? "full",
             test_stack: status?.testStack ?? "stopped",
             residuals: status?.residuals ?? [],
             inspection_errors: status?.inspectionErrors ?? [],
-            index: index.status ?? "missing",
+            index: visibleIndexStatus(paths, issue),
             initialization: environment.initialization ?? {},
         };
     }

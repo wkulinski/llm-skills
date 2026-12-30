@@ -1,3 +1,4 @@
+import {installMultienv, SKILL} from "../../fixtures/multienv/selective-install.mjs";
 import {privateRuntime} from "../../fixtures/multienv/private-runtime.mjs";
 import {withProjectRuntime} from "../../../.agents/skills/multienv/scripts/project-runtime.mjs";
 import {projectOperation, socketExecutor} from "../../../.agents/skills/_shared/scripts/multienv/project-runtime.mjs";
@@ -738,4 +739,27 @@ it("resumes TEST only after admission and never forwards the manual request to a
     await expect(write("test")).resolves.toMatchObject({code: 0});
     expect(calls()).toHaveLength(2);
     expect(readFileSync(marker, "utf8")).not.toBe(previous);
+});
+
+it("rejects a missing writer before requesting TEST, changing edge or starting Docker via the public CLI", () => {
+    const f = mainFixture();
+    const installed = installMultienv(() => {
+        const directory = mkdtempSync(path.join(tmpdir(), "compose-install-"));
+        roots.push(directory);
+        return directory;
+    });
+    const data = JSON.parse(readFileSync(f.config));
+    data.commands = [{id: "deps", operation: "testDependencies", mode: "service", service: "app",
+        args: ["true"], evidence: evidence([]), completion: "Installed.", resume: "Retry."}];
+    data.edge = {composeFile: "edge.yaml", configEnvironment: "EXAMPLE_EDGE_CONFIG"};
+    writeFileSync(f.config, JSON.stringify(data));
+    rmSync(path.join(installed, SKILL, "assets/dependency-writer.sh"));
+    for (const args of [["compose", "--env", "test", "--dependency-write", "deps", "--", "exec", "app", "--", "true"],
+        ["test-start", "7"], ["up", "7"], ["edge", "enable"], ["edge", "disable"]]) {
+        const result = spawnSync(process.execPath, [path.join(installed, SKILL, "scripts/cli.mjs"), ...args],
+            {cwd: f.root, env: f.env, encoding: "utf8"});
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("dependency-writer.sh");
+        expect(existsSync(f.env.TRACE)).toBe(false);
+    }
 });

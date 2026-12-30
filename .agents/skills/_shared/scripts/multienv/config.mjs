@@ -1,4 +1,5 @@
-import {readFileSync, mkdirSync, writeFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
+import {lstatSync, realpathSync, readFileSync, mkdirSync, writeFileSync} from "node:fs";
 import path from "node:path";
 import {readDomainConfig} from "../consumer-config.mjs";
 import {createHooks, loadProjectHooks} from "./hooks.mjs";
@@ -7,6 +8,7 @@ import {dependencyWriterProtocol, installerCommands} from "./installers.mjs";
 
 // Only objects produced here may enter the engine. JSON data is immutable after validation.
 const normalized = new WeakSet();
+const selectedAdapter = Symbol("validated adapter checkout");
 export const INDEX_STORAGE_VERSION = 2;
 const optional = schema => ({optional: schema});
 const array = item => ({array: item});
@@ -563,7 +565,7 @@ function lifecycleCommands(commands, exports) {
     }
     return result;
 }
-export function validateConfiguration(input, {commandPresets, launcherName, projectHooks} = {}) {
+export function validateConfiguration(input, {commandPresets, launcherName, projectHooks, [selectedAdapter]: adapterRoot} = {}) {
     const errors = [];
     const project = staticProject(input, errors);
     if (errors.length) { return {valid: false, configuration: null, errors}; }
@@ -607,7 +609,7 @@ export function validateConfiguration(input, {commandPresets, launcherName, proj
     const capabilities = freeze({...features, indexing: features.cmm || features.serena || features.phpactor});
     // Keep the selected declaration, before the v2 projection flattens stack defaults.
     const declaration = composeBase && structuredClone(input);
-    const configuration = freeze({...data, features, baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
+    const configuration = freeze({...data, features, ...(adapterRoot ? {adapterRoot} : {}), baseRef: data.git.baseRef, branchPrefix: data.git.branchPrefix, naming, capabilities,
         ...(composeBase ? {composeBase, composeDeclaration: declaration} : {}),
         ...(input.version === 2 && projectHooks?.lifecycle !== undefined ? {adapterLifecycle: true} : {}),
         ...(input.version === 2 && projectHooks?.environmentFiles ? {projectEnvironmentFiles: projectHooks.environmentFiles} : {}),
@@ -677,16 +679,39 @@ function validatePresetManifest(input) {
     staticProject(input, errors);
     if (errors.length) { throw new ConfigurationError(errors); }
 }
+function adapterCheckout(managementRoot, directory) {
+    if (typeof directory !== "string" || !directory) { throw new Error("Missing adapter root."); }
+    const root = realpathSync(directory), main = realpathSync(managementRoot);
+    const relative = path.relative(main, root);
+    if (relative && !safePath(relative)) { throw new Error("Adapter must be inside the managing checkout."); }
+    // Query the chosen checkout itself. Git lists its manager first, followed by registered worktrees.
+    const git = (...args) => execFileSync("git", args, {cwd: root, encoding: "utf8"});
+    const entries = git("worktree", "list", "--porcelain", "-z").split("\0");
+    // A moved worktree stays on the list, so a plain directory in its old place must fail the root check.
+    if (entries[0] !== `worktree ${main}` || !entries.includes(`worktree ${root}`) || git("rev-parse", "--show-toplevel") !== `${root}\n`) {
+        throw new Error("Adapter must be a registered checkout root of the managing checkout.");
+    }
+    // Either layer can hold the declaration. The shared reader checks file types and private settings.
+    const layers = ["multienv.json", "multienv.local.json"].map(name => path.join(root, ".agents/config", name));
+    if (!layers.some(file => lstatSync(file, {throwIfNoEntry: false}))) {
+        throw Object.assign(new Error(`Missing adapter declaration: ${layers.join(" or ")}`), {code: "MULTIENV_ADAPTER_MISSING"});
+    }
+    return root;
+}
+
 // File loading for CLI presets is asynchronous; existing pure APIs stay synchronous.
-export async function loadProjectConfiguration(file, {managementRoot, launcherName, configJson}) {
-    const input = configJson === undefined ? readDomainConfig("multienv", settings(), managementRoot, file) : JSON.parse(configJson);
-    if (!(input?.version === 2 && input.hooks?.module) && (!Array.isArray(input?.commands) || !input.commands.some(usesPreset))) { return normalizeConfiguration(input, {launcherName}); }
+export async function loadProjectConfiguration(file, {managementRoot, launcherName, configJson, adapterRoot}) {
+    if (adapterRoot !== undefined && (configJson !== undefined || file !== undefined)) { throw new Error("Select only one configuration source."); }
+    const adapter = adapterRoot === undefined ? null : adapterCheckout(managementRoot, adapterRoot);
+    const sourceRoot = adapter ?? managementRoot;
+    const input = configJson === undefined ? readDomainConfig("multienv", settings(), sourceRoot, file) : JSON.parse(configJson);
+    if (!(input?.version === 2 && input.hooks?.module) && (!Array.isArray(input?.commands) || !input.commands.some(usesPreset))) { return normalizeConfiguration(input, {launcherName, [selectedAdapter]: adapter}); }
     validatePresetManifest(input);
     let exports;
-    try { exports = await loadProjectHooks(managementRoot, input.hooks.module); }
+    try { exports = await loadProjectHooks(sourceRoot, input.hooks.module); }
     catch (error) { throw new ConfigurationError([{path: "$.hooks.module", message: error instanceof Error ? error.message : String(error)}]); }
     if (exports.environmentFiles !== undefined && typeof exports.environmentFiles !== "function") { throw new ConfigurationError([{path: "$.hooks.environmentFiles", message: "Expected a synchronous file mapping function."}]); }
-    const configuration = normalizeConfiguration(input, {commandPresets: exports.commandPresets, launcherName, projectHooks: exports});
+    const configuration = normalizeConfiguration(input, {commandPresets: exports.commandPresets, launcherName, [selectedAdapter]: adapter, projectHooks: exports});
     await createHooks(configuration).load(managementRoot);
     return configuration;
 }

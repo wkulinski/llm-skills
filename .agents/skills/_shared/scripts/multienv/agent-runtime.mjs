@@ -1,9 +1,7 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {lstatSync, mkdirSync, realpathSync, rmSync} from "node:fs";
-import {fileURLToPath} from "node:url";
-
-const envLoader = fileURLToPath(new URL("../env-load.sh", import.meta.url));
+import {installationFile} from "./installation.mjs";
 
 function cmmRuntime(root) {
     const local = path.join(root, "var/agent/run/cmm");
@@ -74,6 +72,7 @@ export function prepareAgentDirectories(project, {cmm = false} = {}) {
 }
 
 export async function resolveAgentTool(exec, managementRoot, name) {
+    const envLoader = installationFile("_shared/scripts/env-load.sh");
     const {stdout} = await exec("bash", ["-c", 'source "$1" && resolve_tool_cmd "$2"', "multienv-tool", envLoader, name], {cwd: managementRoot});
     if (!stdout) { throw new Error(`Cannot resolve ${name} in the managing checkout.`); }
     return stdout.includes("/") ? path.resolve(managementRoot, stdout) : stdout;

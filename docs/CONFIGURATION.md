@@ -308,7 +308,7 @@ Failed profiles stay disabled for subsequent rounds of the same planning cycle; 
 
 ## Multienv settings
 
-The managing checkout supplies `.agents/config/multienv.json` and an optional ignored, untracked `.agents/config/multienv.local.json`. A complete local manifest also works alone. Override individual fields such as `git.baseRef`, replacing lists and named binding maps as units. An explicit `--config` path resolves from the invocation directory and replaces both files. The [engine](../.agents/skills/multienv/references/configuration.md) keeps the registry, locks and installation ID in the managing checkout in either mode.
+The managing checkout supplies `.agents/config/multienv.json` and an optional ignored, untracked `.agents/config/multienv.local.json`. A complete local manifest also works alone. Override individual fields such as `git.baseRef`, replacing lists and named binding maps as units. An explicit `--config` path resolves from the invocation directory and replaces both files. `--adapter-root` reads both files from the selected checkout instead, without inheriting private settings from the managing checkout. The [engine](../.agents/skills/multienv/references/configuration.md) keeps the registry, locks and installation ID in the managing checkout in every mode.
 
 ## QA and further configuration
 

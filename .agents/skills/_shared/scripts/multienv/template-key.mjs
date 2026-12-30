@@ -81,7 +81,7 @@ export function templateInputsFromGit(git, configuration, root, ref, kind) {
     const seeds = declaration.seedPaths.filter(seed => !seed.optional || entries.has(seed.path))
         .map(seed => [seed.path, entries.get(seed.path) ?? "absent"]);
     const seed = declaration.seedComposeFile;
-    const adapterSeed = seed?.source === "adapter" ? readAdapterSeed(root, kind, seed.path) : null;
+    const adapterSeed = seed?.source === "adapter" ? readAdapterSeed(configuration.adapterRoot ?? root, kind, seed.path) : null;
     const seedHash = adapterSeed === null ? git.digest(seeds)
         : git.digest(["adapter-compose-v1", seeds, createHash("sha256").update(adapterSeed).digest("hex")]);
     const key = git.digest([kind, image, migrations, seedHash, template.database, template.role]);

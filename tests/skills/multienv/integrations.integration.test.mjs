@@ -1,10 +1,11 @@
-import {execFileSync, spawnSync} from "node:child_process";
+import {execFileSync, spawn, spawnSync} from "node:child_process";
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
-import {afterEach, expect, it} from "vitest";
+import {afterEach, expect, it, vi} from "vitest";
 import {createEngine} from "../../../.agents/skills/_shared/scripts/multienv/engine.mjs";
+import * as processes from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {exec} from "../../../.agents/skills/_shared/scripts/multienv/exec.mjs";
 import {syntheticConfiguration} from "../../fixtures/multienv/config.mjs";
 
@@ -65,14 +66,14 @@ switch (fs.readFileSync(process.env.TEST_GH_STATE, 'utf8')) {
     const environment = {...process.env, PATH: `${directory}/bin${path.delimiter}${process.env.PATH}`, TEST_GH_LOG: ghLog, TEST_GH_STATE: ghState};
     const run = (binary, args, options) => exec(binary, args, {...options, env: {...environment, ...options?.env, PATH: environment.PATH}});
     const parameters = ["--config", configFile];
-    const cli = (args, {installation = skills, cwd = root, detachedProgram = null} = {}) => {
+    const cli = (args, {installation = skills, cwd = root, detachedProgram = null, source = parameters} = {}) => {
         const program = detachedProgram ? ["--input-type=module", "-e",
             `import {main} from ${JSON.stringify(pathToFileURL(path.join(installation, "_shared/scripts/multienv/cli.mjs")).href)}; process.execPath = ${JSON.stringify(detachedProgram)}; process.exitCode = await main(process.argv.slice(1));`, "--"]
             : [path.join(installation, "multienv/scripts/cli.mjs")];
-        return spawnSync(process.execPath, [...program, ...parameters, ...args],
+        return spawnSync(process.execPath, [...program, ...source, ...args],
             {cwd, env: environment, encoding: "utf8", timeout: 15000});
     };
-    return {directory, root, ghLog, ghState, cli, run, worktree: issue => path.join(root, ".worktree", `i${issue}`), config};
+    return {directory, root, environment, ghLog, ghState, cli, run, worktree: issue => path.join(root, ".worktree", `i${issue}`), config};
 }
 
 function payload(result) {
@@ -362,4 +363,182 @@ it("selects within the local checkout by pointer, open work, then first plan", (
     localPlan(worktree, "b", 7, done);
     localPlan(worktree, "c", 7, done);
     expect(resolve()).toMatchObject({plan: planPath("a"), next_wp: null});
+});
+
+it.each(["missing", "disabled"])("reports a detached index with %s configuration without changing the state", async change => {
+    const f = fixture({cmm: true});
+    fakeCmm(f.directory);
+    const adapter = path.join(f.root, "adapter");
+    git(f.root, "worktree", "add", "--detach", "-q", adapter);
+    const declaration = path.join(adapter, ".agents/config/multienv.json");
+    const source = ["--adapter-root", adapter];
+    const gate = put(f.directory, "wait", "waiting");
+    const detachedProgram = put(f.directory, "delayed", `#!/bin/sh
+while [ -f "${gate}" ]; do sleep 0.05; done
+exec "${process.execPath}" "$@"
+`, 0o700);
+    const prepare = ["prepare", "7", "--branch", "issue/7-fixture"];
+    const state = path.join(f.root, ".worktree/state/codebase-memory/7.json");
+    const read = () => JSON.parse(readFileSync(state, "utf8"));
+    try {
+        expect(payload(f.cli(prepare, {source, detachedProgram})).warnings).toEqual([]);
+        expect(read().status).toBe("queued");
+        if (change === "missing") { rmSync(declaration); }
+        else { writeFileSync(declaration, JSON.stringify({...f.config, features: {...f.config.features, cmm: false, serena: true}})); }
+    } finally { rmSync(gate, {force: true}); }
+    const {pid} = read().supervisors[0];
+    await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
+    const saved = readFileSync(state);
+    expect(payload(f.cli(["resolve", "7"])).index).toBe("failed");
+    expect(payload(f.cli(["ls"])).environments[0].index).toBe("failed");
+    expect(readFileSync(state)).toEqual(saved);
+    if (change === "missing") {
+        for (const args of [["resolve", "7"], ["ls"]]) { expect(f.cli(args, {source}).status).toBe(1); }
+    }
+    writeFileSync(declaration, JSON.stringify(f.config));
+    payload(f.cli(prepare, {source}));
+    await expect.poll(() => read().status, {timeout: 10000}).toBe("ready");
+    expect(read().supervisors).toHaveLength(1);
+    await expect.poll(() => existsSync(`/proc/${read().supervisors[0].pid}`)).toBe(false);
+}, 40000);
+
+it.each(["prepare", "destroy", "serena", "none"])("tracks the child suspended in hook import during %s", async action => {
+    const f = fixture();
+    fakeCmm(f.directory);
+    const adapter = path.join(f.root, "adapter");
+    git(f.root, "worktree", "add", "--detach", "-q", adapter);
+    const source = ["--adapter-root", adapter];
+    const configure = integrations => put(adapter, ".agents/config/multienv.json", JSON.stringify({
+        version: 2, namespace: "synthetic", git: {baseRef: "origin/main"}, integrations, hooks: {module: "hook.mjs"},
+    }));
+    configure(["cmm", "serena"]);
+    const gate = put(f.directory, "waiting", "");
+    const entered = path.join(f.directory, "entered");
+    put(adapter, "hook.mjs", `
+        import fs from "node:fs";
+        if (process.argv.includes("index-build") && fs.existsSync(${JSON.stringify(gate)})) {
+            fs.writeFileSync(${JSON.stringify(entered)}, String(process.pid));
+            while (fs.existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 30));
+        }
+    `);
+    const args = ["prepare", "7", "--branch", "issue/7-fixture"];
+    const read = () => JSON.parse(readFileSync(path.join(f.root, ".worktree/state/codebase-memory/7.json")));
+    const control = spawn("sleep", ["60"]);
+    let session;
+    try {
+        payload(f.cli(args, {source}));
+        await expect.poll(() => existsSync(entered)).toBe(true);
+        const pid = Number(readFileSync(entered)), snapshot = read();
+        expect(snapshot.supervisors).toMatchObject([{pid, ticket: snapshot.ticket, generation: snapshot.generation.id}]);
+        expect(snapshot.status).toBe("queued");
+        expect(snapshot.builder || snapshot.intent).toBeFalsy();
+        expect(payload(f.cli(["resolve", "7"], {source})).index).toBe("queued");
+        if (action === "serena") {
+            put(f.directory, "bin/serena", '#!/bin/sh\nwhile read line; do echo "$$ $line"; done\n', 0o700);
+            session = spawn(process.execPath, [path.join(skills, "multienv/scripts/cli.mjs"), ...source, "agent-tool", "serena"],
+                {cwd: f.worktree(7), env: f.environment});
+        }
+        const ping = () => new Promise(resolve => {
+            session.stdout.once("data", data => resolve(data.toString()));
+            session.stdin.write("ping\n");
+        });
+        const before = session && await ping();
+        if (action === "serena" || action === "none") { configure(action === "none" ? [] : ["serena"]); }
+        if (action === "prepare") { put(adapter, "hook.mjs", "export {};"); }
+        payload(f.cli(action === "destroy" ? ["destroy", "7", "--force"] : args, {source}));
+        expect(control.exitCode).toBeNull();
+        expect(control.signalCode).toBeNull();
+        if (action === "serena" || action === "none") {
+            expect(read().status).toBe(action === "none" ? "queued" : "deferred");
+            if (session) { expect(await ping()).toBe(before); }
+            rmSync(gate);
+        }
+        await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
+        if (action === "prepare" || action === "none") {
+            await expect.poll(() => read().status, {timeout: 10000}).toBe("ready");
+            await expect.poll(() => existsSync(`/proc/${read().supervisors.at(-1).pid}`)).toBe(false);
+        }
+        if (action === "serena") { expect(read().status).toBe("deferred"); }
+    } finally {
+        rmSync(gate, {force: true});
+        control.kill();
+        session?.stdin.end();
+        if (session && session.exitCode === null) { await new Promise(resolve => session.once("exit", resolve)); }
+    }
+}, 35000);
+
+it("uses the adapter in identity and index-build without reading either seed, then reads only TEST for its key", async () => {
+    const f = fixture();
+    fakeCmm(f.directory);
+    payload(f.cli(["prepare", "7", "--branch", "issue/7-fixture"]));
+    const adapter = path.join(f.root, "adapter"), caller = f.worktree(7);
+    git(f.root, "worktree", "add", "--detach", "-q", adapter);
+    const input = JSON.parse(readFileSync(path.join(skills, "multienv/examples/project/.agents/config/multienv-v2.json")));
+    input.namespace = f.config.namespace;
+    input.integrations = ["cmm"];
+    for (const kind of ["dev", "test"]) {
+        input.templates.kinds[kind].seedComposeFile = {source: "adapter", path: kind + ".yaml"};
+        put(adapter, kind + ".yaml", "services: {}");
+    }
+    put(adapter, ".agents/config/multienv.json", JSON.stringify(input));
+    const imported = path.join(f.directory, "imported");
+    put(adapter, "project-hooks.mjs", `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(imported)}, "x");`);
+    put(f.root, "compose.yaml", "services:\n  database:\n    image: postgres:18.6\n");
+    put(f.root, "database.env", "DB_HOST=db\nDB_PORT=5432\nDB_USER=user\nDB_NAME=example\n");
+    git(f.root, "add", "compose.yaml", "database.env");
+    git(f.root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "database");
+    const log = put(f.directory, "seeds", "");
+    const observer = put(f.directory, "observe.mjs", `
+        import fs from "node:fs";
+        import {syncBuiltinESMExports} from "node:module";
+        const read = fs.readFileSync;
+        fs.readFileSync = function (file, ...args) {
+            const name = typeof file === "number" ? fs.readlinkSync("/proc/self/fd/" + file) : String(file);
+            if (name.endsWith("/dev.yaml") || name.endsWith("/test.yaml")) fs.appendFileSync(${JSON.stringify(log)}, name);
+            return read.call(this, file, ...args);
+        };
+        syncBuiltinESMExports();
+    `);
+    const url = file => pathToFileURL(path.join(skills, file)).href;
+    const run = script => execFileSync(process.execPath, ["--import", observer, "--input-type=module", "-e", script],
+        {cwd: f.root, env: f.environment, encoding: "utf8"});
+    const options = JSON.stringify({callerRoot: caller, adapterRoot: adapter, operation: "identity"});
+    const identity = run(`
+        import {withProjectRuntime} from "${url("multienv/scripts/project-runtime.mjs")}";
+        await withProjectRuntime(${options}, info => console.log(info.issue));
+    `);
+    expect(identity.trim()).toBe("7");
+    const result = execFileSync(process.execPath, ["--import", observer, path.join(skills, "multienv/scripts/cli.mjs"),
+        "--adapter-root", adapter, "index-build", "7"], {cwd: caller, env: f.environment});
+    expect(JSON.parse(result).status).toBe("ready");
+    expect(readFileSync(imported, "utf8")).toBe("xx");
+    expect(readFileSync(log, "utf8")).toBe("");
+    run(`
+        import {loadProjectConfiguration} from "${url("_shared/scripts/multienv/config.mjs")}";
+        import {createEngine} from "${url("_shared/scripts/multienv/engine.mjs")}";
+        const managementRoot = process.cwd();
+        const config = await loadProjectConfiguration(undefined, {managementRoot, adapterRoot: "adapter"});
+        const engine = createEngine(config, {managementRoot, callerRoot: managementRoot});
+        engine.modules.templates.templateIdentity(managementRoot, "HEAD", "test");
+    `);
+    expect(readFileSync(log, "utf8")).toBe(path.join(adapter, "test.yaml"));
+}, 15000);
+
+it("records failure without a spawn warning when the child already exited before inspection", async () => {
+    const f = fixture({cmm: true});
+    const launched = vi.spyOn(processes, "spawnDetached").mockImplementationOnce(async () => {
+        const child = spawn(process.execPath, ["-e", ""]);
+        await new Promise(resolve => child.once("exit", resolve));
+        return child.pid;
+    });
+    try {
+        const engine = createEngine(syntheticConfiguration({features: {cmm: true}}), {
+            managementRoot: f.root, callerRoot: f.root, execute: f.run,
+            configFile: path.join(f.root, ".agents/config/multienv.json"),
+        });
+        const result = await engine.run("prepare", 7, {branch: "issue/7-fixture"});
+        expect(launched).toHaveBeenCalledOnce();
+        expect(result.warnings).toEqual([]);
+        expect(engine.modules.registry.readIndexState(engine.paths, 7)).toMatchObject({status: "failed", ticket: null});
+    } finally { launched.mockRestore(); }
 });

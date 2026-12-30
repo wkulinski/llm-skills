@@ -1,4 +1,4 @@
-import {existsSync, lstatSync} from "node:fs";
+import {existsSync, lstatSync, realpathSync} from "node:fs";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
 import {fileURLToPath} from "node:url";
@@ -57,13 +57,23 @@ export function createCmm({exec: {exec, spawnDetached}, git, lock: {withLock}, n
             const previousStatus = state.status;
             Object.assign(state, {status: "queued", ticket});
             try {
-                if (configFile === undefined || !lstatSync(cli, {throwIfNoEntry: false})?.isFile()) {
+                if ((!configuration.adapterRoot && configFile === undefined) || !lstatSync(cli, {throwIfNoEntry: false})?.isFile() || realpathSync(cli) !== cli) {
                     throw new Error("The installed multienv CLI or its configuration path is unavailable.");
                 }
-                await spawnDetached(process.execPath, [cli, "--management-root", paths.main, "--caller-root", worktree,
-                    ...(configFile === null ? [] : ["--config", configFile]), "index-build", String(issue)], {
+                const explicit = configFile ? ["--config", configFile] : [];
+                const source = configuration.adapterRoot ? ["--adapter-root", configuration.adapterRoot] : explicit;
+                const pid = await spawnDetached(process.execPath, [cli, "--management-root", paths.main, "--caller-root", worktree,
+                    ...source, "index-build", String(issue)], {
                     cwd: worktree, env: {...process.env, [INDEX_GENERATION]: generation, [INDEX_TICKET]: ticket},
                 });
+                // Admission is still locked. The child cannot claim this ticket yet.
+                const supervisor = processIdentity(pid);
+                if (!supervisor) {
+                    Object.assign(state, {status: "failed", ticket: null});
+                    return;
+                }
+                state.supervisors = (state.supervisors ?? []).filter(sameProcess);
+                state.supervisors.push({...supervisor, generation, ticket});
             } catch (error) {
                 Object.assign(state, {status: previousStatus, ticket: null});
                 return `Codebase Memory index was not queued: ${error.message}`;

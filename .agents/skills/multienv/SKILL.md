@@ -6,6 +6,7 @@ description: >-
   Użyj, gdy wybierasz worktree issue, przygotowujesz, uruchamiasz lub zatrzymujesz
   DEV albo TEST, diagnozujesz gotowość lub usuwasz środowisko.
 shared_files:
+  - multienv/scripts/adapter.mjs
   - _shared/references/runtime-core.md
   - _shared/references/skill-routing-policy.md
   - _shared/references/runtime-quality-procedures.md
@@ -15,6 +16,7 @@ shared_files:
   - _shared/scripts/multienv/evidence.mjs
   - multienv/assets/dependency-writer.sh
   - _shared/scripts/multienv/hooks.mjs
+  - _shared/scripts/multienv/installation.mjs
   - _shared/scripts/multienv/config.mjs
   - _shared/scripts/multienv/config-v2.mjs
   - _shared/scripts/multienv/installers.mjs
@@ -70,7 +72,7 @@ shared_files:
 
 # $multienv
 
-Skill dostarcza silnik i CLI. Konfigurację projektu wczytuje z
+Skill dostarcza silnik i CLI. Domyślnie konfigurację projektu wczytuje z
 `./.agents/config/multienv.json` i opcjonalnego, ignorowanego i nieśledzonego
 `./.agents/config/multienv.local.json` w kopii zarządzającej. Sam kompletny plik
 lokalny wystarcza. Jawny `--config` wybiera jeden plik względem katalogu
@@ -84,6 +86,12 @@ Odczyt planów, Tailscale, Codebase Memory, Serena i Phpactor są wbudowanymi
 integracjami włączanymi w konfiguracji.
 
 Stosuj `<skills_root>/_shared/references/skill-structure-contract.md`.
+
+Launcher projektu sprawdza położenie `<skill_dir>/scripts/adapter.mjs`,
+a po imporcie weryfikuje `adapterVersion === 1` i funkcję `ready`.
+Opcja `--adapter-root` lub pole `adapterRoot` wybiera checkout z obiema
+warstwami konfiguracji, modułem i plikami zasiewania adaptera. Zasady dla jawnych źródeł i kontroli
+instalacji opisuje [kontrakt adaptera](references/configuration.md#wejście-adaptera).
 
 ## Pierwsze użycie
 
@@ -227,7 +235,7 @@ gałąź. Przed rejestracją przy kilku pasujących gałęziach użyj
 ze wspólnego przodka wybranej gałęzi i bazy. Bez `seedComposeFile` Compose
 używa tylko generowanego modelu bazy. Ścieżka tekstowa wskazuje dodatkowy plik
 w tym historycznym drzewie. W v2 obiekt z `source: "adapter"` wskazuje przez
-`path` plik względem katalogu zarządzającego. Montowania względne nadal
+`path` plik względem wybranego adaptera, domyślnie katalogu zarządzającego. Montowania względne nadal
 odnoszą się do historycznego drzewa.
 
 `template ls` odczytuje metadane. `template gc` usuwa przestarzałe
